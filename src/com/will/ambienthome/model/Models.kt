@@ -159,7 +159,7 @@ data class SystemStatus(
     val shortLabel: String
         get() = when {
             ethernetConnected -> "LAN"
-            wifiConnected && ssid.isNotEmpty() -> ssid
+            wifiConnected && ssid.isNotBlank() -> ssid.trim()
             wifiConnected -> "Wi-Fi"
             else -> "Нет сети"
         }
@@ -194,11 +194,15 @@ data class SystemStatus(
     )
 
     companion object {
-        /** Очищает сырой SSID из Android WifiInfo от кавычек и плейсхолдеров. */
+        /** Очищает сырой SSID из Android WifiInfo от кавычек, управляющих символов и плейсхолдеров. */
         fun cleanSsid(raw: String?): String {
             if (raw.isNullOrEmpty()) return ""
-            val trimmed = raw.trim().removeSurrounding("\"").trim()
-            if (trimmed.isEmpty() || trimmed.equals("<unknown ssid>", ignoreCase = true) || trimmed == "0x") {
+            val cleaned = raw.filterNot { it.code < 0x20 || it.code == 0x7F }
+            val trimmed = cleaned.trim().removeSurrounding("\"").trim()
+            if (trimmed.isEmpty() ||
+                trimmed.equals("<unknown ssid>", ignoreCase = true) ||
+                trimmed.equals("0x", ignoreCase = true)
+            ) {
                 return ""
             }
             return trimmed
@@ -219,15 +223,21 @@ data class DiagnosticsSnapshot(
     /** Форматирует компактную строку телеметрии, скрывая недоступные/ограниченные Android датчики. */
     fun formatHardwareLine(): String {
         val parts = ArrayList<String>(5)
-        socTempC?.let { parts.add(String.format(java.util.Locale.US, "SoC: %.1f °C", it)) }
-        val gov = cpuGov.trim().takeIf { it.isNotEmpty() && it != "?" }
+        socTempC?.takeIf { it.isFinite() }?.let { raw ->
+            val normalized = if (kotlin.math.abs(raw) < 0.05f) 0f else raw
+            parts.add(String.format(java.util.Locale.US, "SoC: %.1f °C", normalized))
+        }
+        val gov = cpuGov
+            .filterNot { it.code < 0x20 || it.code == 0x7F }
+            .trim()
+            .takeIf { it.isNotEmpty() && it != "?" }
         when {
             gov != null && cpuFreqMhz > 0 -> parts.add("CPU: $gov @ $cpuFreqMhz МГц")
             cpuFreqMhz > 0 -> parts.add("CPU: $cpuFreqMhz МГц")
             gov != null -> parts.add("CPU: $gov")
         }
         if (gpuFreqMhz > 0) parts.add("GPU: $gpuFreqMhz МГц")
-        if (memTotalMb > 0L) parts.add("RAM: $memAvailMb/$memTotalMb МБ")
+        if (memTotalMb > 0L) parts.add("RAM: ${memAvailMb.coerceIn(0L, memTotalMb)}/$memTotalMb МБ")
         if (uptimeSec > 0L) parts.add("Uptime: ${uptimeSec / 3600L}ч ${(uptimeSec % 3600L) / 60L}м")
         return if (parts.isEmpty()) "Системные датчики ограничены Android" else parts.joinToString("  ·  ")
     }

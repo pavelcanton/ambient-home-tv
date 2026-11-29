@@ -9,7 +9,6 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
-import android.util.Log
 import com.will.ambienthome.model.NowPlayingState
 
 /**
@@ -41,24 +40,32 @@ class MediaSessionBridge(
 
     fun start() {
         if (started) return
-        started = true
         if (!isListenerGranted(appContext)) {
             emit(null)
             return
         }
-        val msm = appContext.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+        val msm = appContext.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+        if (msm == null) {
+            emit(null)
+            return
+        }
         val listener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
             if (!started) return@OnActiveSessionsChangedListener
             bindBestController(controllers.orEmpty())
         }
+        var registered = false
         try {
             msm.addOnActiveSessionsChangedListener(listener, listenerComponent, mainHandler)
+            registered = true
             sessionListener = listener
-            bindBestController(msm.getActiveSessions(listenerComponent))
+            started = true
+            bindBestController(msm.getActiveSessions(listenerComponent).orEmpty())
         } catch (_: SecurityException) {
+            rollbackStart(msm, listener, registered)
             emit(null)
         } catch (t: Throwable) {
-            Log.w(TAG, "MediaSessionBridge.start failed", t)
+            safeLogWarn(TAG, "MediaSessionBridge.start failed", t)
+            rollbackStart(msm, listener, registered)
             emit(null)
         }
     }
@@ -74,7 +81,7 @@ class MediaSessionBridge(
                 val msm = appContext.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
                 msm?.removeOnActiveSessionsChangedListener(l)
             } catch (t: Throwable) {
-                Log.w(TAG, "MediaSessionBridge.stop failed", t)
+                safeLogWarn(TAG, "MediaSessionBridge.stop failed", t)
             }
         }
     }
@@ -84,11 +91,16 @@ class MediaSessionBridge(
     fun togglePlayPause(): Boolean {
         val ctrl = activeController ?: return false
         return try {
-            val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
-            if (playing) ctrl.transportControls.pause() else ctrl.transportControls.play()
+            if (shouldPauseOnToggle(ctrl.playbackState?.state)) {
+                ctrl.transportControls.pause()
+            } else {
+                ctrl.transportControls.play()
+            }
             true
         } catch (t: Throwable) {
-            Log.w(TAG, "togglePlayPause failed", t)
+            safeLogWarn(TAG, "togglePlayPause failed", t)
+            detachController()
+            emit(null)
             false
         }
     }
@@ -99,8 +111,26 @@ class MediaSessionBridge(
             ctrl.transportControls.skipToNext()
             true
         } catch (t: Throwable) {
-            Log.w(TAG, "skipNext failed", t)
+            safeLogWarn(TAG, "skipNext failed", t)
+            detachController()
+            emit(null)
             false
+        }
+    }
+
+    private fun rollbackStart(
+        msm: MediaSessionManager,
+        listener: MediaSessionManager.OnActiveSessionsChangedListener,
+        registered: Boolean
+    ) {
+        started = false
+        detachController()
+        sessionListener = null
+        if (registered) {
+            try {
+                msm.removeOnActiveSessionsChangedListener(listener)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -112,7 +142,9 @@ class MediaSessionBridge(
             emit(null)
             return
         }
-        if (activeController?.sessionToken != chosen.sessionToken) {
+        val currentToken = safeSessionToken(activeController)
+        val chosenToken = safeSessionToken(chosen)
+        if (activeController == null || currentToken != chosenToken) {
             detachController()
             val cb = object : MediaController.Callback() {
                 override fun onPlaybackStateChanged(state: PlaybackState?) {
@@ -132,30 +164,35 @@ class MediaSessionBridge(
                 activeController = chosen
                 controllerCallback = cb
             } catch (t: Throwable) {
-                Log.w(TAG, "registerCallback failed", t)
+                safeLogWarn(TAG, "registerCallback failed", t)
+                emit(null)
+                return
             }
         }
         refreshFromController(chosen)
     }
 
     private fun pickBestController(controllers: List<MediaController>): MediaController? {
-        val playing = controllers.firstOrNull { isPlayingState(it.playbackState?.state) }
+        val playing = controllers.firstOrNull { isPlayingState(safePlaybackState(it)) }
         if (playing != null) return playing
-        return controllers.firstOrNull { isResumableState(it.playbackState?.state) && hasTitle(it) }
+        return controllers.firstOrNull { isResumableState(safePlaybackState(it)) && hasTitle(it) }
     }
 
     private fun refreshFromController(ctrl: MediaController) {
         if (!started) return
-        val st = ctrl.playbackState?.state
+        val st = safePlaybackState(ctrl)
         if (!isPlayingState(st) && !isResumableState(st)) {
             emit(null)
             return
         }
-        val meta = ctrl.metadata
-        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
-        val artist = (meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST))?.trim().orEmpty()
-        val pkg = ctrl.packageName.orEmpty()
+        val meta = safeMetadata(ctrl)
+        val title = sanitizeMediaField(safeMetaString(meta, MediaMetadata.METADATA_KEY_TITLE), MAX_TITLE_LEN)
+        val artist = sanitizeMediaField(
+            safeMetaString(meta, MediaMetadata.METADATA_KEY_ARTIST)
+                ?: safeMetaString(meta, MediaMetadata.METADATA_KEY_ALBUM_ARTIST),
+            MAX_ARTIST_LEN
+        )
+        val pkg = safePackageName(ctrl)
         if (pkg.isEmpty() || (title.isEmpty() && !isPlayingState(st))) {
             emit(null)
             return
@@ -185,35 +222,89 @@ class MediaSessionBridge(
 
     private fun resolveAppLabel(pkg: String): String {
         if (pkg == cachedLabelPkg && cachedLabelValue.isNotEmpty()) return cachedLabelValue
-        val label = try {
+        val raw = try {
             val ai = appContext.packageManager.getApplicationInfo(pkg, 0)
-            appContext.packageManager.getApplicationLabel(ai).toString().trim().ifEmpty { pkg }
+            appContext.packageManager.getApplicationLabel(ai).toString()
         } catch (_: Throwable) {
             pkg
+        }
+        val label = sanitizeMediaField(raw, MAX_APP_LABEL_LEN).ifEmpty {
+            sanitizeMediaField(pkg, MAX_APP_LABEL_LEN)
         }
         cachedLabelPkg = pkg
         cachedLabelValue = label
         return label
     }
 
-    private fun hasTitle(ctrl: MediaController): Boolean =
-        !ctrl.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank()
+    private fun safePlaybackState(ctrl: MediaController): Int? = try {
+        ctrl.playbackState?.state
+    } catch (_: Throwable) {
+        null
+    }
 
-    private fun isPlayingState(state: Int?): Boolean =
-        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+    private fun safeMetadata(ctrl: MediaController): MediaMetadata? = try {
+        ctrl.metadata
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun safeMetaString(meta: MediaMetadata?, key: String): String? = try {
+        meta?.getString(key)
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun safePackageName(ctrl: MediaController): String = try {
+        ctrl.packageName.orEmpty()
+    } catch (_: Throwable) {
+        ""
+    }
+
+    private fun safeSessionToken(ctrl: MediaController?): Any? = if (ctrl == null) {
+        null
+    } else {
+        try {
+            ctrl.sessionToken
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun hasTitle(ctrl: MediaController): Boolean =
+        sanitizeMediaField(safeMetaString(safeMetadata(ctrl), MediaMetadata.METADATA_KEY_TITLE), MAX_TITLE_LEN).isNotEmpty()
 
     private fun isResumableState(state: Int?): Boolean =
         state == PlaybackState.STATE_PAUSED
 
     companion object {
         private const val TAG = "AmbientHome"
+        private const val MAX_TITLE_LEN = 96
+        private const val MAX_ARTIST_LEN = 96
+        private const val MAX_APP_LABEL_LEN = 64
+
+        internal fun isPlayingState(state: Int?): Boolean =
+            state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+
+        internal fun shouldPauseOnToggle(playbackState: Int?): Boolean = isPlayingState(playbackState)
+
+        internal fun sanitizeMediaField(raw: String?, maxLen: Int): String =
+            if (raw == null) "" else LauncherStore.sanitizeTextField(raw, maxLen)
+
+        internal fun isListenerGrantedInFlat(flat: String?, fullName: String, shortName: String): Boolean {
+            if (flat.isNullOrEmpty()) return false
+            for (token in flat.split(':')) {
+                if (token.isEmpty()) continue
+                if (token.any { it.code <= 0x20 || it.code == 0x7F }) continue
+                if (token == fullName || token == shortName) return true
+            }
+            return false
+        }
 
         fun isListenerGranted(ctx: Context): Boolean {
             return try {
                 val flat = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners")
-                    ?: return false
                 val cn = ComponentName(ctx, AmbientNotificationListener::class.java)
-                flat.contains(cn.flattenToString()) || flat.contains(cn.flattenToShortString())
+                isListenerGrantedInFlat(flat, cn.flattenToString(), cn.flattenToShortString())
             } catch (_: Throwable) {
                 false
             }

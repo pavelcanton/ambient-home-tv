@@ -9,15 +9,10 @@ import android.widget.TextView
 import android.widget.Toast
 import com.will.ambienthome.data.AppRepository
 import com.will.ambienthome.data.LauncherStore
-import com.will.ambienthome.data.MediaSessionBridge
-import com.will.ambienthome.data.RootBridgeClient
 import com.will.ambienthome.data.SettingsBackupCodec
 import com.will.ambienthome.data.SleepTimerController
-import com.will.ambienthome.data.SystemStatusHelper
 import com.will.ambienthome.data.WeatherClient
-import com.will.ambienthome.data.WolSender
 import com.will.ambienthome.model.AmbientClockStyle
-import com.will.ambienthome.model.CustomShortcuts
 import com.will.ambienthome.model.LauncherState
 import com.will.ambienthome.model.NightMode
 import com.will.ambienthome.model.NightSchedule
@@ -26,7 +21,7 @@ import com.will.ambienthome.ui.FeatureDialogs
 import java.util.Calendar
 
 /**
- * Помощник расширенных секций настроек Ambient Home 3.0.0:
+ * Помощник расширенных секций настроек Ambient Home 3.0.2:
  * Ночной режим, Стили часов, Таймер сна, Погода, Автозапуск, Web-пульт, Wake-on-LAN и JSON-бэкап.
  */
 internal class SettingsExtraHelper(
@@ -34,6 +29,7 @@ internal class SettingsExtraHelper(
     private val store: LauncherStore,
     private val mainHandler: Handler,
     private val ioRunner: (() -> Unit) -> Unit,
+    private val netRunner: (() -> Unit) -> Unit,
     private val host: Host
 ) {
 
@@ -42,14 +38,22 @@ internal class SettingsExtraHelper(
         fun addRow(onClick: () -> Unit): TextView
         fun currentState(): LauncherState
         fun currentIp(): String
+        fun isBridgeAvailable(): Boolean
+        fun isNotifListenerGranted(): Boolean
+        fun bootAppLabel(): String
+        fun isResumedNow(): Boolean
         fun onStateChanged(next: LauncherState)
-        fun onDialogShown(dlg: Dialog)
-        fun onDialogDismissed(dlg: Dialog)
+        fun showManagedDialog(build: (() -> Unit) -> Dialog): Dialog?
+        fun nextDialogGen(): Long
+        fun invalidateDialogGen()
+        fun isDialogGenCurrent(gen: Long): Boolean
+        fun markExternalSettingsOpened()
+        fun onBootLabelResolved(pkg: String, label: String)
+        fun onBackupImported(applied: LauncherState)
     }
 
-    private companion object {
-        val NIGHT_WINDOWS = listOf(22 to 7, 21 to 7, 23 to 8, 20 to 6)
-    }
+    private val citySearchGen = GenerationGate()
+    private val backupGen = GenerationGate()
 
     private lateinit var rowClockStyle: TextView
     private lateinit var rowNightMode: TextView
@@ -65,6 +69,11 @@ internal class SettingsExtraHelper(
 
     private var backupNote: String = ""
 
+    fun onPause() {
+        citySearchGen.invalidate()
+        backupGen.invalidate()
+    }
+
     fun buildNightAndAmbientRows() {
         rowClockStyle = host.addRow {
             val next = store.updateAppearance { it.copy(clockStyle = AmbientClockStyle.next(it.clockStyle)) }
@@ -78,8 +87,7 @@ internal class SettingsExtraHelper(
         }
         rowNightWindow = host.addRow {
             val cur = host.currentState().features.night
-            val idx = NIGHT_WINDOWS.indexOfFirst { it.first == cur.startHour && it.second == cur.endHour }
-            val (s, e) = NIGHT_WINDOWS[(idx + 1) % NIGHT_WINDOWS.size]
+            val (s, e) = nextNightWindow(cur.startHour, cur.endHour)
             val next = store.updateFeatures { f -> f.copy(night = f.night.copy(startHour = s, endHour = e)) }
             host.onStateChanged(next)
         }
@@ -105,47 +113,52 @@ internal class SettingsExtraHelper(
         val st = host.currentState()
         val cal = Calendar.getInstance()
         val nightNow = NightSchedule.isNightActive(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), st.features.night)
-        rowClockStyle.text = line("Стиль Ambient-часов", "${st.appearance.clockStyle.label} (4-corner hop 15 мин)")
-        rowNightMode.text = line("Ночной кино-режим", NightSchedule.describeStatus(st.features.night, nightNow))
-        rowNightWindow.text = line("Расписание ночного режима", "${NightSchedule.formatSchedule(st.features.night)} · dim ${st.features.night.nightDimPercent}%")
+        rowClockStyle.text = settingsLine("Стиль Ambient-часов", "${st.appearance.clockStyle.label} (4-corner hop 15 мин)")
+        rowNightMode.text = settingsLine("Ночной кино-режим", NightSchedule.describeStatus(st.features.night, nightNow))
+        rowNightWindow.text = settingsLine("Расписание ночного режима", "${NightSchedule.formatSchedule(st.features.night)} · dim ${st.features.night.nightDimPercent}%")
         val sleep = SleepTimerController.currentState()
-        val sleepVal = if (sleep.active) "осталось ${sleep.badgeText}" else "Выкл"
-        val bridgeOk = RootBridgeClient.isAvailable(activity)
-        val sleepModeVal = if (bridgeOk && st.features.sleepHdmiOff) "HDMI-off через мост" else "чёрный экран"
-        rowSleepTimer.text = line("Таймер сна", "$sleepVal ($sleepModeVal)")
+        val sleepVal = formatSleepLabel(sleep)
+        val sleepModeVal = if (host.isBridgeAvailable() && st.features.sleepHdmiOff) "HDMI-off через мост" else "чёрный экран"
+        rowSleepTimer.text = settingsLine("Таймер сна", "$sleepVal ($sleepModeVal)")
 
         val w = st.features.weather
-        rowWeather.text = line("Погода (Open-Meteo)", if (w.isConfigured) w.cityName else "Выкл (нажмите для выбора города)")
-        val npGranted = MediaSessionBridge.isListenerGranted(activity)
-        rowNowPlaying.text = line("Пилюля «Сейчас играет»", if (npGranted) "Активна (0% в простое)" else "Нет гранта NotificationListener")
+        rowWeather.text = settingsLine("Погода (Open-Meteo)", if (w.isConfigured) w.cityName else "Выкл (нажмите для выбора города)")
+        rowNowPlaying.text = settingsLine("Пилюля «Сейчас играет»", if (host.isNotifListenerGranted()) "Активна (0% в простое)" else "Нет гранта NotificationListener")
         val boot = st.features.bootAutoLaunch
-        rowBootLaunch.text = line("Автозапуск после ребута", if (boot.enabled && boot.packageName.isNotEmpty()) boot.packageName else "Выкл")
+        rowBootLaunch.text = settingsLine(
+            "Автозапуск после ребута",
+            formatBootLaunchRowValue(boot.enabled, boot.packageName, host.bootAppLabel())
+        )
 
         val web = st.features.webRemote
-        val pin = LanWebRemoteService.ensurePinGenerated(store)
-        val ip = host.currentIp().ifEmpty { "<IP ТВ>" }
-        rowWebRemote.text = line("LAN Web-пульт", if (web.enabled) "http://$ip:${web.port}  ·  PIN $pin" else "Выкл")
+        val url = formatWebRemoteUrl(host.currentIp(), web.port)
+        val pinText = web.pin.ifEmpty { "…" }
+        rowWebRemote.text = settingsLine("LAN Web-пульт", if (web.enabled) "$url  ·  PIN $pinText" else "Выкл")
         val wol = st.features.wol
-        rowWol.text = line("Wake-on-LAN ПК", if (wol.isConfigured) "${wol.name} (${wol.mac})" else "Не настроен (нажмите для ввода MAC)")
+        rowWol.text = settingsLine("Wake-on-LAN ПК", if (wol.isConfigured) "${wol.name} (${wol.mac})" else "Не настроен (нажмите для ввода MAC)")
         rowBackupExport.text = if (backupNote.isEmpty()) "Экспорт настроек в JSON" else "Экспорт JSON · $backupNote"
         rowBackupImport.text = "Импорт настроек из JSON (ambient_home_backup.json)"
     }
 
     private fun openSleepDialog() {
+        host.invalidateDialogGen()
         val st = host.currentState()
-        showManaged { onDismiss ->
+        val appCtx = activity.applicationContext
+        host.showManagedDialog { onDismiss ->
             FeatureDialogs.showSleepTimerPicker(
                 ctx = activity,
                 current = SleepTimerController.currentState(),
                 hdmiOffEnabled = st.features.sleepHdmiOff,
-                bridgeAvailable = RootBridgeClient.isAvailable(activity),
+                bridgeAvailable = host.isBridgeAvailable(),
                 onPickMinutes = { mins ->
-                    SleepTimerController.startTimer(activity, mins)
+                    SleepTimerController.startTimer(appCtx, mins)
+                    toast(if (mins > 0) "Таймер сна: $mins мин" else "Таймер сна выключен")
                     bindRows()
                 },
                 onToggleHdmiOff = {
                     val next = store.updateFeatures { it.copy(sleepHdmiOff = !it.sleepHdmiOff) }
                     host.onStateChanged(next)
+                    openSleepDialog()
                 },
                 onDismiss = onDismiss
             )
@@ -153,9 +166,10 @@ internal class SettingsExtraHelper(
     }
 
     private fun openNowPlayingDialog() {
-        val granted = MediaSessionBridge.isListenerGranted(activity)
+        host.invalidateDialogGen()
+        val granted = host.isNotifListenerGranted()
         val cmd = "adb shell cmd notification allow_listener ${activity.packageName}/${activity.packageName}.data.AmbientNotificationListener"
-        showManaged { onDismiss ->
+        host.showManagedDialog { onDismiss ->
             FeatureDialogs.showNotificationAccessInfo(
                 ctx = activity,
                 granted = granted,
@@ -167,6 +181,7 @@ internal class SettingsExtraHelper(
     }
 
     private fun openNotificationListenerSettings() {
+        host.markExternalSettingsOpened()
         try {
             activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         } catch (_: Throwable) {
@@ -175,17 +190,20 @@ internal class SettingsExtraHelper(
     }
 
     private fun openCityPicker() {
-        showManaged { onDismiss ->
+        host.invalidateDialogGen()
+        host.showManagedDialog { onDismiss ->
             FeatureDialogs.showCityPicker(
                 ctx = activity,
                 presets = WeatherClient.RU_CITY_PRESETS,
                 currentCity = host.currentState().features.weather.cityName,
                 onPick = { city ->
+                    citySearchGen.invalidate()
                     val next = store.updateFeatures { it.copy(weather = WeatherConfig(city.name, city.lat, city.lon)) }
                     host.onStateChanged(next)
                 },
                 onSearchPrompt = { openCitySearch() },
                 onDisable = {
+                    citySearchGen.invalidate()
                     val next = store.updateFeatures { it.copy(weather = WeatherConfig()) }
                     host.onStateChanged(next)
                 },
@@ -195,23 +213,34 @@ internal class SettingsExtraHelper(
     }
 
     private fun openCitySearch() {
-        showManaged { onDismiss ->
+        host.invalidateDialogGen()
+        host.showManagedDialog { onDismiss ->
             FeatureDialogs.showTextInput(
                 ctx = activity,
                 title = "Поиск города (Open-Meteo)",
                 hint = "Введите название города",
                 initialValue = host.currentState().features.weather.cityName,
-                onSubmit = { query ->
-                    if (query.length < 2) return@showTextInput
-                    ioRunner {
+                onSubmit = { raw ->
+                    val query = validateCitySearchQuery(raw)
+                    if (query == null) {
+                        toast("Введите минимум 2 символа")
+                        return@showTextInput
+                    }
+                    toast("Поиск города…")
+                    val gen = citySearchGen.next()
+                    netRunner {
                         val found = WeatherClient.searchCity(query).firstOrNull()
                         mainHandler.post {
-                            if (activity.isFinishing || activity.isDestroyed) return@post
+                            if (!host.isResumedNow() || activity.isFinishing || activity.isDestroyed || !citySearchGen.isCurrent(gen)) return@post
                             if (found != null) {
-                                val next = store.updateFeatures { it.copy(weather = WeatherConfig(found.name, found.lat, found.lon)) }
+                                val next = store.updateFeatures {
+                                    it.copy(weather = WeatherConfig(found.name, found.lat, found.lon))
+                                }
                                 host.onStateChanged(next)
                                 toast("Выбран город: ${found.name}")
-                            } else toast("Город не найден")
+                            } else {
+                                toast("Город не найден")
+                            }
                         }
                     }
                 },
@@ -221,14 +250,23 @@ internal class SettingsExtraHelper(
     }
 
     private fun openBootAppPicker() {
+        val gen = host.nextDialogGen()
+        val appCtx = activity.applicationContext
         ioRunner {
-            val apps = AppRepository.loadAll(activity.applicationContext).sortedBy { it.label.lowercase() }
-            val choices = ArrayList<Pair<String, String>>(apps.size + 1)
+            val apps = AppRepository.loadLightweight(appCtx)
+            val sorted = sortByRussianLabel(apps.map { it.packageName to it.label })
+            val labelsByPkg = HashMap<String, String>(sorted.size * 2)
+            val choices = ArrayList<Pair<String, String>>(sorted.size + 1)
             choices.add("" to "Выкл (оставаться на Ambient Home)")
-            for (a in apps) choices.add(a.packageName to "${a.label}  (${a.packageName})")
+            for ((pkg, label) in sorted) {
+                labelsByPkg[pkg] = label
+                choices.add(pkg to "$label  ($pkg)")
+            }
             mainHandler.post {
-                if (activity.isFinishing || activity.isDestroyed) return@post
-                showManaged { onDismiss ->
+                if (!host.isResumedNow() || activity.isFinishing || activity.isDestroyed || !host.isDialogGenCurrent(gen)) {
+                    return@post
+                }
+                host.showManagedDialog { onDismiss ->
                     FeatureDialogs.showChoiceList(
                         ctx = activity,
                         title = "Автозапуск после холодного ребута",
@@ -238,6 +276,7 @@ internal class SettingsExtraHelper(
                                 f.copy(bootAutoLaunch = f.bootAutoLaunch.copy(enabled = pkg.isNotEmpty(), packageName = pkg))
                             }
                             host.onStateChanged(next)
+                            host.onBootLabelResolved(pkg, labelsByPkg[pkg].orEmpty())
                         },
                         onDismiss = onDismiss
                     )
@@ -247,25 +286,29 @@ internal class SettingsExtraHelper(
     }
 
     private fun openWebRemoteDialog() {
+        host.invalidateDialogGen()
         val st = host.currentState()
-        val pin = LanWebRemoteService.ensurePinGenerated(store)
-        val ip = host.currentIp().ifEmpty { "<IP ТВ>" }
-        showManaged { onDismiss ->
+        val pin = st.features.webRemote.pin.ifBlank { LanWebRemoteService.ensurePinGenerated(store) }
+        val url = formatWebRemoteUrl(host.currentIp(), st.features.webRemote.port)
+        host.showManagedDialog { onDismiss ->
             FeatureDialogs.showWebRemoteInfo(
                 ctx = activity,
                 enabled = st.features.webRemote.enabled,
-                url = "http://$ip:${st.features.webRemote.port}",
+                url = url,
                 pin = pin,
                 onToggleEnabled = {
                     val next = store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = !f.webRemote.enabled)) }
-                    LanWebRemoteService.syncRunning(activity, next.features.webRemote.enabled)
+                    LanWebRemoteService.syncRunning(activity.applicationContext, next.features.webRemote.enabled)
                     host.onStateChanged(next)
+                    toast(if (next.features.webRemote.enabled) "Web-пульт включён" else "Web-пульт выключен")
+                    openWebRemoteDialog()
                 },
                 onRotatePin = {
                     val newPin = LauncherStore.generatePin()
                     val next = store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(pin = newPin)) }
                     host.onStateChanged(next)
                     toast("Новый PIN: $newPin")
+                    openWebRemoteDialog()
                 },
                 onDismiss = onDismiss
             )
@@ -273,30 +316,28 @@ internal class SettingsExtraHelper(
     }
 
     private fun openWolDialog() {
+        host.invalidateDialogGen()
         val cur = host.currentState().features.wol
-        showManaged { onDismiss ->
+        host.showManagedDialog { onDismiss ->
             FeatureDialogs.showTextInput(
                 ctx = activity,
                 title = "Wake-on-LAN MAC-адрес ПК",
                 hint = "AA:BB:CC:DD:EE:FF (пусто — убрать плитку)",
                 initialValue = cur.mac,
                 onSubmit = { raw ->
-                    if (raw.isEmpty()) {
-                        val next = store.updateFeatures { f -> f.copy(wol = f.wol.copy(mac = "")) }
-                        host.onStateChanged(next)
-                        toast("Плитка WOL скрыта")
-                        return@showTextInput
-                    }
-                    val norm = CustomShortcuts.normalizeMac(raw)
-                    if (norm == null) {
-                        toast("Некорректный MAC-адрес")
-                        return@showTextInput
-                    }
-                    val next = store.updateFeatures { f -> f.copy(wol = f.wol.copy(mac = norm)) }
-                    host.onStateChanged(next)
-                    ioRunner {
-                        val res = WolSender.send(next.features.wol, SystemStatusHelper.readSystemStatus(activity).ip)
-                        mainHandler.post { toast("Сохранено · ${res.message}") }
+                    when (val action = classifyWolInput(raw, cur.mac)) {
+                        WolInputAction.NoOp -> Unit
+                        WolInputAction.Clear -> {
+                            val next = store.updateFeatures { f -> f.copy(wol = f.wol.copy(mac = "")) }
+                            host.onStateChanged(next)
+                            toast("Плитка WOL скрыта")
+                        }
+                        WolInputAction.Invalid -> toast("Некорректный MAC-адрес")
+                        is WolInputAction.Save -> {
+                            val next = store.updateFeatures { f -> f.copy(wol = f.wol.copy(mac = action.normalizedMac)) }
+                            host.onStateChanged(next)
+                            toast("MAC сохранён: ${action.normalizedMac} · плитка WOL на главном экране")
+                        }
                     }
                 },
                 onDismiss = onDismiss
@@ -306,10 +347,12 @@ internal class SettingsExtraHelper(
 
     private fun exportBackup() {
         val snapshot = host.currentState()
+        val gen = backupGen.next()
+        val appCtx = activity.applicationContext
         ioRunner {
-            val res = SettingsBackupCodec.exportToDisk(activity.applicationContext, snapshot)
+            val res = SettingsBackupCodec.exportToDisk(appCtx, snapshot)
             mainHandler.post {
-                if (activity.isFinishing || activity.isDestroyed) return@post
+                if (!host.isResumedNow() || activity.isFinishing || activity.isDestroyed || !backupGen.isCurrent(gen)) return@post
                 backupNote = res.message
                 toast(res.message)
                 bindRows()
@@ -319,32 +362,28 @@ internal class SettingsExtraHelper(
 
     private fun importBackup() {
         val current = host.currentState()
+        val gen = backupGen.next()
+        val appCtx = activity.applicationContext
         ioRunner {
-            val res = SettingsBackupCodec.importFromDisk(activity.applicationContext, current)
+            val res = SettingsBackupCodec.importFromDisk(appCtx, current)
             mainHandler.post {
-                if (activity.isFinishing || activity.isDestroyed) return@post
+                if (!host.isResumedNow() || activity.isFinishing || activity.isDestroyed || !backupGen.isCurrent(gen)) return@post
                 val restored = res.state
                 if (res.success && restored != null) {
                     val applied = SettingsBackupCodec.applyImportedState(store, restored)
-                    LanWebRemoteService.syncRunning(activity, applied.features.webRemote.enabled)
-                    host.onStateChanged(applied)
+                    LanWebRemoteService.syncRunning(appCtx, applied.features.webRemote.enabled)
+                    host.onBackupImported(applied)
                 }
                 toast(res.message)
             }
         }
     }
 
-    private fun showManaged(build: (() -> Unit) -> Dialog) {
-        var dlg: Dialog? = null
-        dlg = build { dlg?.let { host.onDialogDismissed(it) } }
-        host.onDialogShown(dlg)
-    }
-
-    private fun line(name: String, value: String): String = "$name    ·   $value"
-
     private fun toast(msg: String) {
-        if (!activity.isFinishing && !activity.isDestroyed) {
-            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+        if (!host.isResumedNow() || activity.isFinishing || activity.isDestroyed) return
+        try {
+            Toast.makeText(activity.applicationContext, msg, Toast.LENGTH_LONG).show()
+        } catch (_: Throwable) {
         }
     }
 }

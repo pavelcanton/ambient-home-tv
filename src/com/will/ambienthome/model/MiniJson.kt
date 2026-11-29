@@ -34,7 +34,7 @@ object MiniJson {
 
     fun stringify(value: Any?, pretty: Boolean = false): String {
         val sb = StringBuilder(128)
-        writeValue(sb, value, pretty, 0)
+        writeValue(sb, value, pretty, 0, ArrayList(8))
         return sb.toString()
     }
 
@@ -47,9 +47,6 @@ object MiniJson {
     fun asDouble(v: Any?): Double? {
         val d = when (v) {
             is Double -> v
-            is Long -> v.toDouble()
-            is Int -> v.toDouble()
-            is Float -> v.toDouble()
             is Number -> v.toDouble()
             else -> return null
         }
@@ -59,16 +56,33 @@ object MiniJson {
     fun asInt(v: Any?): Int? = when (v) {
         is Int -> v
         is Long -> if (v in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) v.toInt() else null
-        is Double -> if (v.isFinite() && v >= Int.MIN_VALUE.toDouble() && v <= Int.MAX_VALUE.toDouble()) v.toInt() else null
-        is Float -> if (v.isFinite() && v >= Int.MIN_VALUE.toFloat() && v <= Int.MAX_VALUE.toFloat()) v.toInt() else null
         is Number -> {
             val d = v.toDouble()
-            if (d.isFinite() && d >= Int.MIN_VALUE.toDouble() && d <= Int.MAX_VALUE.toDouble()) d.toInt() else null
+            if (d.isFinite() && d % 1.0 == 0.0 && d >= Int.MIN_VALUE.toDouble() && d <= Int.MAX_VALUE.toDouble()) {
+                d.toInt()
+            } else {
+                null
+            }
         }
         else -> null
     }
 
-    private fun writeValue(sb: StringBuilder, value: Any?, pretty: Boolean, depth: Int) {
+    private fun pushActive(active: ArrayList<Any>, container: Any) {
+        for (i in 0 until active.size) {
+            if (active[i] === container) {
+                throw IllegalArgumentException("Cyclic structure in MiniJson.stringify")
+            }
+        }
+        active.add(container)
+    }
+
+    private fun writeValue(
+        sb: StringBuilder,
+        value: Any?,
+        pretty: Boolean,
+        depth: Int,
+        active: ArrayList<Any>
+    ) {
         when (value) {
             null -> sb.append("null")
             is Boolean -> sb.append(if (value) "true" else "false")
@@ -77,45 +91,75 @@ object MiniJson {
                 if (d.isNaN() || d.isInfinite()) sb.append("null") else sb.append(value.toString())
             }
             is String -> appendEscaped(sb, value)
-            is Map<*, *> -> writeObject(sb, value, pretty, depth)
-            is Iterable<*> -> writeArray(sb, value, pretty, depth)
+            is Map<*, *> -> writeObject(sb, value, pretty, depth, active)
+            is Iterable<*> -> writeArray(sb, value, pretty, depth, active)
             else -> appendEscaped(sb, value.toString())
         }
     }
 
-    private fun writeObject(sb: StringBuilder, map: Map<*, *>, pretty: Boolean, depth: Int) {
-        if (map.isEmpty()) {
-            sb.append("{}")
-            return
+    private fun writeObject(
+        sb: StringBuilder,
+        map: Map<*, *>,
+        pretty: Boolean,
+        depth: Int,
+        active: ArrayList<Any>
+    ) {
+        if (depth >= MAX_DEPTH) {
+            throw IllegalArgumentException("Max JSON nesting depth ($MAX_DEPTH) exceeded")
         }
-        sb.append('{')
-        var first = true
-        for ((k, v) in map) {
-            if (!first) sb.append(',')
-            first = false
-            if (pretty) appendIndent(sb, depth + 1)
-            appendEscaped(sb, k.toString())
-            sb.append(if (pretty) ": " else ":")
-            writeValue(sb, v, pretty, depth + 1)
+        pushActive(active, map)
+        try {
+            if (map.isEmpty()) {
+                sb.append("{}")
+                return
+            }
+            sb.append('{')
+            var first = true
+            for ((k, v) in map) {
+                if (!first) sb.append(',')
+                first = false
+                if (pretty) appendIndent(sb, depth + 1)
+                appendEscaped(sb, k.toString())
+                sb.append(if (pretty) ": " else ":")
+                writeValue(sb, v, pretty, depth + 1, active)
+            }
+            if (pretty) appendIndent(sb, depth)
+            sb.append('}')
+        } finally {
+            active.removeAt(active.size - 1)
         }
-        if (pretty) appendIndent(sb, depth)
-        sb.append('}')
     }
 
-    private fun writeArray(sb: StringBuilder, items: Iterable<*>, pretty: Boolean, depth: Int) {
-        val list = items as? List<*> ?: items.toList()
-        if (list.isEmpty()) {
-            sb.append("[]")
-            return
+    private fun writeArray(
+        sb: StringBuilder,
+        items: Iterable<*>,
+        pretty: Boolean,
+        depth: Int,
+        active: ArrayList<Any>
+    ) {
+        if (depth >= MAX_DEPTH) {
+            throw IllegalArgumentException("Max JSON nesting depth ($MAX_DEPTH) exceeded")
         }
-        sb.append('[')
-        for (i in list.indices) {
-            if (i > 0) sb.append(',')
-            if (pretty) appendIndent(sb, depth + 1)
-            writeValue(sb, list[i], pretty, depth + 1)
+        pushActive(active, items)
+        try {
+            val iter = items.iterator()
+            if (!iter.hasNext()) {
+                sb.append("[]")
+                return
+            }
+            sb.append('[')
+            var first = true
+            while (iter.hasNext()) {
+                if (!first) sb.append(',')
+                first = false
+                if (pretty) appendIndent(sb, depth + 1)
+                writeValue(sb, iter.next(), pretty, depth + 1, active)
+            }
+            if (pretty) appendIndent(sb, depth)
+            sb.append(']')
+        } finally {
+            active.removeAt(active.size - 1)
         }
-        if (pretty) appendIndent(sb, depth)
-        sb.append(']')
     }
 
     private fun appendIndent(sb: StringBuilder, depth: Int) {
@@ -125,21 +169,31 @@ object MiniJson {
 
     private fun appendEscaped(sb: StringBuilder, s: String) {
         sb.append('"')
-        for (ch in s) {
-            when (ch) {
-                '"' -> sb.append("\\\"")
-                '\\' -> sb.append("\\\\")
-                '\b' -> sb.append("\\b")
-                '\u000C' -> sb.append("\\f")
-                '\n' -> sb.append("\\n")
-                '\r' -> sb.append("\\r")
-                '\t' -> sb.append("\\t")
-                else -> if (ch.code < 0x20) {
+        var i = 0
+        val len = s.length
+        while (i < len) {
+            val ch = s[i++]
+            when {
+                ch == '"' -> sb.append("\\\"")
+                ch == '\\' -> sb.append("\\\\")
+                ch == '\b' -> sb.append("\\b")
+                ch == '\u000C' -> sb.append("\\f")
+                ch == '\n' -> sb.append("\\n")
+                ch == '\r' -> sb.append("\\r")
+                ch == '\t' -> sb.append("\\t")
+                ch.code < 0x20 -> {
                     sb.append("\\u")
                     sb.append(ch.code.toString(16).padStart(4, '0'))
-                } else {
-                    sb.append(ch)
                 }
+                ch.isHighSurrogate() -> {
+                    if (i < len && s[i].isLowSurrogate()) {
+                        sb.append(ch).append(s[i++])
+                    } else {
+                        sb.append('\uFFFD')
+                    }
+                }
+                ch.isLowSurrogate() -> sb.append('\uFFFD')
+                else -> sb.append(ch)
             }
         }
         sb.append('"')
@@ -169,6 +223,7 @@ object MiniJson {
         }
 
         private fun readObject(depth: Int): Map<String, Any?> {
+            if (depth > MAX_DEPTH) fail()
             pos++
             val map = LinkedHashMap<String, Any?>()
             skipWs()
@@ -196,6 +251,7 @@ object MiniJson {
         }
 
         private fun readArray(depth: Int): List<Any?> {
+            if (depth > MAX_DEPTH) fail()
             pos++
             val list = ArrayList<Any?>()
             skipWs()
@@ -223,24 +279,43 @@ object MiniJson {
                 val ch = s[pos++]
                 when {
                     ch == '"' -> return sb.toString()
-                    ch == '\\' -> sb.append(readEscape())
+                    ch == '\\' -> readEscapeInto(sb)
                     ch.code < 0x20 -> fail()
+                    ch.isLowSurrogate() -> fail()
+                    ch.isHighSurrogate() -> {
+                        if (pos >= s.length) fail()
+                        val low = s[pos++]
+                        if (!low.isLowSurrogate()) fail()
+                        sb.append(ch).append(low)
+                    }
                     else -> sb.append(ch)
                 }
             }
             fail()
         }
 
-        private fun readEscape(): Char {
+        private fun readEscapeInto(sb: StringBuilder) {
             if (pos >= s.length) fail()
-            return when (val e = s[pos++]) {
-                '"', '\\', '/' -> e
-                'b' -> '\b'
-                'f' -> '\u000C'
-                'n' -> '\n'
-                'r' -> '\r'
-                't' -> '\t'
-                'u' -> readUnicodeEscape()
+            when (val e = s[pos++]) {
+                '"', '\\', '/' -> sb.append(e)
+                'b' -> sb.append('\b')
+                'f' -> sb.append('\u000C')
+                'n' -> sb.append('\n')
+                'r' -> sb.append('\r')
+                't' -> sb.append('\t')
+                'u' -> {
+                    val c1 = readUnicodeEscape()
+                    if (c1.isLowSurrogate()) fail()
+                    if (c1.isHighSurrogate()) {
+                        if (pos + 6 > s.length || s[pos] != '\\' || s[pos + 1] != 'u') fail()
+                        pos += 2
+                        val c2 = readUnicodeEscape()
+                        if (!c2.isLowSurrogate()) fail()
+                        sb.append(c1).append(c2)
+                    } else {
+                        sb.append(c1)
+                    }
+                }
                 else -> fail()
             }
         }

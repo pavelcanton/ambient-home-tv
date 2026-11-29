@@ -1,5 +1,7 @@
 package com.will.ambienthome.model
 
+import java.util.Locale
+
 /**
  * Детерминированная логика упорядочивания и сдвига плиток приложений (без Android-зависимостей).
  * Поддерживает строгую границу между закреплёнными (★) и обычными приложениями.
@@ -48,10 +50,14 @@ object AppOrdering {
         pinnedCount: Int,
         isPinned: Boolean
     ): MoveBounds {
-        if (index !in 0 until visibleSize) return MoveBounds(false, false)
-        val canLeft = if (isPinned) index > 0 else index > pinnedCount
-        val canRight = if (isPinned) index < pinnedCount - 1 else index < visibleSize - 1
-        return MoveBounds(canLeft, canRight)
+        val safeSize = visibleSize.coerceAtLeast(0)
+        val safePinned = pinnedCount.coerceIn(0, safeSize)
+        if (isPinned) {
+            if (index !in 0 until safePinned) return MoveBounds(false, false)
+            return MoveBounds(canMoveLeft = index > 0, canMoveRight = index < safePinned - 1)
+        }
+        if (index !in safePinned until safeSize) return MoveBounds(false, false)
+        return MoveBounds(canMoveLeft = index > safePinned, canMoveRight = index < safeSize - 1)
     }
 
     /**
@@ -65,19 +71,26 @@ object AppOrdering {
         pkg: String,
         delta: Int
     ): ShiftResult? {
+        if (delta == 0 || visiblePkgs.isEmpty()) return null
+        val seen = HashSet<String>(visiblePkgs.size)
+        for (p in visiblePkgs) {
+            if (!seen.add(p)) return null
+        }
         val idx = visiblePkgs.indexOf(pkg)
-        if (idx < 0 || delta == 0) return null
+        if (idx < 0) return null
 
         val pinnedSet = allPinned.toSet()
         val pinnedCount = visiblePkgs.count { it in pinnedSet }
+        if (!(0 until pinnedCount).all { visiblePkgs[it] in pinnedSet }) return null
         val isPinned = pkg in pinnedSet
-        val target = idx + delta
+        val targetLong = idx.toLong() + delta.toLong()
 
         return if (isPinned) {
-            shiftPinned(visiblePkgs, allPinned, idx, target, pinnedCount)
+            if (targetLong !in 0L until pinnedCount.toLong()) return null
+            shiftPinned(visiblePkgs, allPinned, idx, targetLong.toInt(), pinnedCount)
         } else {
-            if (idx < pinnedCount || target !in pinnedCount until visiblePkgs.size) return null
-            ShiftResult(newDockOrder = moveElement(visiblePkgs, idx, target), newPinnedOrder = null)
+            if (idx < pinnedCount || targetLong !in pinnedCount.toLong() until visiblePkgs.size.toLong()) return null
+            ShiftResult(newDockOrder = moveElement(visiblePkgs, idx, targetLong.toInt()), newPinnedOrder = null)
         }
     }
 
@@ -112,7 +125,7 @@ object AppOrdering {
     ) {
         val rest = visibleByPkg.entries
             .filter { it.key !in added }
-            .sortedWith(compareBy<Map.Entry<String, String>> { it.value.lowercase() }.thenBy { it.key })
+            .sortedWith(compareBy<Map.Entry<String, String>> { it.value.lowercase(Locale.ROOT) }.thenBy { it.key })
         for (entry in rest) {
             out.add(entry.key)
         }
@@ -127,7 +140,8 @@ object AppOrdering {
     ): ShiftResult? {
         if (idx !in 0 until pinnedCount || target !in 0 until pinnedCount) return null
         val visiblePinned = moveElement(visiblePkgs.subList(0, pinnedCount), idx, target)
-        val offscreenPinned = allPinned.filter { it !in visiblePinned }
+        val visiblePinnedSet = visiblePinned.toSet()
+        val offscreenPinned = allPinned.filter { it !in visiblePinnedSet }.distinct()
         return ShiftResult(
             newDockOrder = moveElement(visiblePkgs, idx, target),
             newPinnedOrder = visiblePinned + offscreenPinned

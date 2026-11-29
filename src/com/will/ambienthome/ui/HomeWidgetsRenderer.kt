@@ -2,175 +2,195 @@ package com.will.ambienthome.ui
 
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import com.will.ambienthome.model.HomeMode
 import com.will.ambienthome.model.HomeNavigation
 import com.will.ambienthome.model.NowPlayingState
+import kotlin.math.roundToInt
 
 /**
- * Рендерер компактных виджетов на HOME:
- * 1) Матовая пилюля «Сейчас играет» (Now Playing + Open / Play-Pause / Next, 100% D-pad + air-mouse);
- * 2) Отменяемый баннер обратного отсчёта (15с Таймер сна / 3с Автозапуск после ребута).
- * Гарантирует 0 аллокаций в draw().
+ * Renders Home widgets with pre-baked obsidian glass frames (0 per-frame HWUI SDF shaders, 0 steady-state allocs):
+ * 1) Now Playing card (Open / Play-Pause / Next, Canvas vector glyphs, left accent bar, 7.04:1 subtitle);
+ * 2) Collision-free ellipsized Countdown Banner (sleep warning / cold-boot auto-launch).
+ * Geometry is computed via UiDesignSpec in both draw() and hitTestMedia().
  */
 internal class HomeWidgetsRenderer(
+    private val surfaceCache: HomeSurfaceCache,
     private val tfLight: Typeface,
     private val tfMedium: Typeface
 ) {
 
+    private val bmpPaint = Paint()
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    private val tmpFm = Paint.FontMetrics()
 
-    private val mediaCardRect = RectF()
-    private val openBtnRect = RectF()
-    private val playBtnRect = RectF()
-    private val nextBtnRect = RectF()
-    private val bannerRect = RectF()
+    private var cachedNpLayout: UiDesignSpec.NowPlayingLayoutSpec = UiDesignSpec.computeNowPlayingLayout(0, 0)
+    private var lastNpLayoutW: Int = -1
+    private var lastNpLayoutH: Int = -1
 
     private var cachedTitle: String = ""
-    private var cachedSubtitleLine: String = ""
+    private var cachedSubtitle: String = ""
     private var lastTitleRaw: String = ""
     private var lastSubRaw: String = ""
-    private var lastU: Float = 0f
-    private var lastMaxW: Float = 0f
+    private var lastNpU: Float = 0f
+    private var lastNpMaxW: Float = 0f
 
-    fun draw(canvas: Canvas, frame: HomeRenderFrame, u: Float) {
-        val np = frame.nowPlaying
-        if (np != null && frame.nav.mode == HomeMode.DOCK) {
-            drawNowPlayingCard(canvas, np, frame.nav, frame.chromeAlpha, u)
+    private var cachedBannerRect: UiDesignSpec.RectSpec = UiDesignSpec.RectSpec.EMPTY
+    private var cachedBannerText: String = ""
+    private var lastBannerRaw: String = ""
+    private var lastBannerW: Int = -1
+    private var lastBannerH: Int = -1
+    private var lastBannerMode: HomeMode? = null
+    private var lastBannerClockX: Float = -1f
+    private var lastBannerHasNp: Boolean = false
+    private var lastBannerU: Float = 0f
+
+    fun draw(canvas: Canvas, frame: HomeRenderFrame, u: Float, clockRightX: Float) {
+        val np = if (frame.nav.mode == HomeMode.DOCK) frame.nowPlaying else null
+        if (np != null) {
+            drawNowPlayingCard(canvas, frame.width, frame.height, np, frame.nav, frame.chromeAlpha, u)
         }
         val banner = frame.countdownBanner
         if (banner.isNotEmpty()) {
-            drawCountdownBanner(canvas, banner, frame.width, frame.chromeAlpha, u)
+            drawCountdownBanner(canvas, banner, frame.width, frame.height, frame.nav.mode, clockRightX, np != null, frame.chromeAlpha, u)
         }
     }
 
     fun hitTestMedia(x: Float, y: Float, frame: HomeRenderFrame): HomeRenderer.HitTarget? {
         if (frame.nowPlaying == null || frame.nav.mode != HomeMode.DOCK) return null
-        if (!mediaCardRect.contains(x, y)) return null
+        if (!x.isFinite() || !y.isFinite()) return null
+        val layout = getNowPlayingLayout(frame.width, frame.height)
+        if (!layout.cardRect.contains(x, y)) return null
         return when {
-            nextBtnRect.contains(x, y) -> HomeRenderer.HitTarget.MediaControl(HomeNavigation.MEDIA_BTN_NEXT)
-            playBtnRect.contains(x, y) -> HomeRenderer.HitTarget.MediaControl(HomeNavigation.MEDIA_BTN_PLAY_PAUSE)
+            layout.nextRect.contains(x, y) -> HomeRenderer.HitTarget.MediaControl(HomeNavigation.MEDIA_BTN_NEXT)
+            layout.playRect.contains(x, y) -> HomeRenderer.HitTarget.MediaControl(HomeNavigation.MEDIA_BTN_PLAY_PAUSE)
             else -> HomeRenderer.HitTarget.MediaControl(HomeNavigation.MEDIA_BTN_OPEN)
         }
     }
 
+    private fun getNowPlayingLayout(w: Int, h: Int): UiDesignSpec.NowPlayingLayoutSpec {
+        if (lastNpLayoutW != w || lastNpLayoutH != h) {
+            cachedNpLayout = UiDesignSpec.computeNowPlayingLayout(w, h)
+            lastNpLayoutW = w
+            lastNpLayoutH = h
+        }
+        return cachedNpLayout
+    }
+
     private fun drawNowPlayingCard(
         c: Canvas,
+        w: Int,
+        h: Int,
         np: NowPlayingState,
         nav: HomeNavigation.NavState,
         alpha: Int,
         u: Float
     ) {
-        val left = 76f * u
-        val top = 224f * u
-        val cardW = 500f * u
-        val cardH = 76f * u
-        mediaCardRect.set(left, top, left + cardW, top + cardH)
-
-        val btnSz = 46f * u
-        val btnTop = top + (cardH - btnSz) / 2f
-        val nextLeft = mediaCardRect.right - 16f * u - btnSz
-        val playLeft = nextLeft - 10f * u - btnSz
-        nextBtnRect.set(nextLeft, btnTop, nextLeft + btnSz, btnTop + btnSz)
-        playBtnRect.set(playLeft, btnTop, playLeft + btnSz, btnTop + btnSz)
-        openBtnRect.set(left, top, playLeft - 8f * u, top + cardH)
-
+        val layout = getNowPlayingLayout(w, h)
+        if (layout.cardRect.isEmpty) return
         val inMedia = nav.row == HomeNavigation.ROW_MEDIA
-        fillPaint.color = scaleAlpha(0xBA0C111A.toInt(), alpha)
-        c.drawRoundRect(mediaCardRect, 22f * u, 22f * u, fillPaint)
-        strokePaint.strokeWidth = if (inMedia && nav.mediaFocus == HomeNavigation.MEDIA_BTN_OPEN) 3f * u else 1.3f * u
-        strokePaint.color = scaleAlpha(
-            if (inMedia && nav.mediaFocus == HomeNavigation.MEDIA_BTN_OPEN) 0xFFFFFFFF.toInt() else 0x30FFFFFF,
-            alpha
-        )
-        c.drawRoundRect(mediaCardRect, 22f * u, 22f * u, strokePaint)
+        val openFocused = inMedia && nav.mediaFocus == HomeNavigation.MEDIA_BTN_OPEN
 
-        drawNowPlayingText(c, np, left + 22f * u, top, openBtnRect.width() - 32f * u, alpha, u)
-        drawMediaButton(c, playBtnRect, if (np.isPlaying) "❚❚" else "▶", inMedia && nav.mediaFocus == HomeNavigation.MEDIA_BTN_PLAY_PAUSE, alpha, u)
-        drawMediaButton(c, nextBtnRect, "⏭", inMedia && nav.mediaFocus == HomeNavigation.MEDIA_BTN_NEXT, alpha, u)
+        val cardBmp = surfaceCache.nowPlayingCard(
+            layout.cardRect.width.roundToInt(),
+            layout.cardRect.height.roundToInt(),
+            openFocused,
+            np.isPlaying,
+            u
+        )
+        bmpPaint.alpha = alpha
+        c.drawBitmap(cardBmp, layout.cardRect.left, layout.cardRect.top, bmpPaint)
+
+        val textLeft = layout.cardRect.left + 24f * u
+        val maxTextW = (layout.openRect.right - textLeft - 10f * u).coerceAtLeast(24f * u)
+        drawNowPlayingText(c, np, textLeft, layout.cardRect.top, layout.cardRect.height, maxTextW, alpha, u)
+
+        val btnPx = layout.playRect.width.roundToInt().coerceAtLeast(8)
+        val playKind = if (np.isPlaying) 1 else 0
+        val playBmp = surfaceCache.mediaButton(playKind, inMedia && nav.mediaFocus == HomeNavigation.MEDIA_BTN_PLAY_PAUSE, btnPx, u)
+        val nextBmp = surfaceCache.mediaButton(2, inMedia && nav.mediaFocus == HomeNavigation.MEDIA_BTN_NEXT, btnPx, u)
+        c.drawBitmap(playBmp, layout.playRect.left, layout.playRect.top, bmpPaint)
+        c.drawBitmap(nextBmp, layout.nextRect.left, layout.nextRect.top, bmpPaint)
+        bmpPaint.alpha = 255
     }
 
     private fun drawNowPlayingText(
         c: Canvas,
         np: NowPlayingState,
         x: Float,
-        top: Float,
+        cardTop: Float,
+        cardH: Float,
         maxW: Float,
         alpha: Int,
         u: Float
     ) {
-        if (lastTitleRaw != np.displayTitle || lastSubRaw != np.displaySubtitle || lastU != u || lastMaxW != maxW) {
+        val noteSlotW = 18f * u
+        val subMaxW = (maxW - noteSlotW).coerceAtLeast(16f * u)
+        if (lastTitleRaw != np.displayTitle || lastSubRaw != np.displaySubtitle || lastNpU != u || lastNpMaxW != maxW) {
             textPaint.typeface = tfMedium
-            textPaint.textSize = 21f * u
-            cachedTitle = ellipsize(np.displayTitle, textPaint, maxW)
+            textPaint.textSize = 20.5f * u
+            cachedTitle = UiVectorIcons.ellipsize(np.displayTitle, textPaint, maxW)
             textPaint.typeface = tfLight
             textPaint.textSize = 16f * u
-            cachedSubtitleLine = ellipsize("♫  ${np.displaySubtitle}", textPaint, maxW)
+            cachedSubtitle = UiVectorIcons.ellipsize(np.displaySubtitle, textPaint, subMaxW)
             lastTitleRaw = np.displayTitle
             lastSubRaw = np.displaySubtitle
-            lastU = u
-            lastMaxW = maxW
+            lastNpU = u
+            lastNpMaxW = maxW
         }
+
         textPaint.textAlign = Paint.Align.LEFT
         textPaint.typeface = tfMedium
-        textPaint.textSize = 21f * u
-        textPaint.color = scaleAlpha(0xFFFFFFFF.toInt(), alpha)
-        c.drawText(cachedTitle, x, top + 33f * u, textPaint)
+        textPaint.textSize = 20.5f * u
+        textPaint.color = UiVectorIcons.scaleAlpha(UiDesignSpec.NOW_PLAYING_TITLE, alpha)
+        textPaint.getFontMetrics(tmpFm)
+        val titleCy = cardTop + cardH * 0.34f
+        c.drawText(cachedTitle, x, titleCy - (tmpFm.ascent + tmpFm.descent) * 0.5f, textPaint)
 
+        val subCy = cardTop + cardH * 0.70f
+        val subCol = UiVectorIcons.scaleAlpha(UiDesignSpec.NOW_PLAYING_SUB, alpha)
+        UiVectorIcons.drawMusicNote(c, x + 5.5f * u, subCy, 6.2f * u, subCol, fillPaint, strokePaint)
         textPaint.typeface = tfLight
         textPaint.textSize = 16f * u
-        textPaint.color = scaleAlpha(0xB87FD8A0.toInt(), alpha)
-        c.drawText(cachedSubtitleLine, x, top + 58f * u, textPaint)
+        textPaint.color = subCol
+        textPaint.getFontMetrics(tmpFm)
+        c.drawText(cachedSubtitle, x + noteSlotW, subCy - (tmpFm.ascent + tmpFm.descent) * 0.5f, textPaint)
     }
 
-    private fun drawMediaButton(c: Canvas, rect: RectF, glyph: String, focused: Boolean, alpha: Int, u: Float) {
-        fillPaint.color = scaleAlpha(if (focused) 0xE6223044.toInt() else 0x80151D29.toInt(), alpha)
-        c.drawRoundRect(rect, 14f * u, 14f * u, fillPaint)
-        strokePaint.strokeWidth = if (focused) 2.8f * u else 1.2f * u
-        strokePaint.color = scaleAlpha(if (focused) 0xFFFFFFFF.toInt() else 0x33FFFFFF, alpha)
-        c.drawRoundRect(rect, 14f * u, 14f * u, strokePaint)
-        textPaint.typeface = tfMedium
-        textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = 18f * u
-        textPaint.color = scaleAlpha(0xFFFFFFFF.toInt(), alpha)
-        c.drawText(glyph, rect.centerX(), rect.centerY() + 6f * u, textPaint)
-    }
-
-    private fun drawCountdownBanner(c: Canvas, text: String, viewW: Int, alpha: Int, u: Float) {
-        textPaint.typeface = tfMedium
-        textPaint.textSize = 22f * u
-        textPaint.textAlign = Paint.Align.CENTER
-        val tw = textPaint.measureText(text)
-        val bw = (tw + 56f * u).coerceIn(360f * u, viewW - 140f * u)
-        val bh = 54f * u
-        val cx = viewW / 2f
-        val top = 148f * u
-        bannerRect.set(cx - bw / 2f, top, cx + bw / 2f, top + bh)
-        fillPaint.color = scaleAlpha(0xE81B1210.toInt(), alpha)
-        c.drawRoundRect(bannerRect, 18f * u, 18f * u, fillPaint)
-        strokePaint.strokeWidth = 2f * u
-        strokePaint.color = scaleAlpha(0xCCFBBF24.toInt(), alpha)
-        c.drawRoundRect(bannerRect, 18f * u, 18f * u, strokePaint)
-        textPaint.color = scaleAlpha(0xFFFFFFFF.toInt(), alpha)
-        c.drawText(text, cx, bannerRect.centerY() + 7f * u, textPaint)
-    }
-
-    private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
-        if (text.isEmpty() || paint.measureText(text) <= maxWidth) return text
-        val ellipsis = "…"
-        val avail = (maxWidth - paint.measureText(ellipsis)).coerceAtLeast(0f)
-        var count = paint.breakText(text, true, avail, null).coerceIn(0, text.length)
-        if (count > 0 && count < text.length && Character.isHighSurrogate(text[count - 1])) {
-            count--
+    private fun drawCountdownBanner(
+        c: Canvas,
+        rawText: String,
+        w: Int,
+        h: Int,
+        mode: HomeMode,
+        clockRightX: Float,
+        hasNowPlaying: Boolean,
+        alpha: Int,
+        u: Float
+    ) {
+        if (lastBannerRaw != rawText || lastBannerW != w || lastBannerH != h ||
+            lastBannerMode != mode || lastBannerClockX != clockRightX ||
+            lastBannerHasNp != hasNowPlaying || lastBannerU != u
+        ) {
+            textPaint.typeface = tfMedium
+            textPaint.textSize = 20.5f * u
+            textPaint.fontFeatureSettings = "tnum"
+            val rawW = textPaint.measureText(rawText)
+            val rect = UiDesignSpec.computeCountdownBannerRect(w, h, mode, rawW, clockRightX, hasNowPlaying)
+            val maxTextW = (rect.width - 40f * u).coerceAtLeast(16f * u)
+            cachedBannerRect = rect
+            cachedBannerText = if (rect.isEmpty) "" else UiVectorIcons.ellipsize(rawText, textPaint, maxTextW)
+            textPaint.fontFeatureSettings = null
+            lastBannerRaw = rawText; lastBannerW = w; lastBannerH = h
+            lastBannerMode = mode; lastBannerClockX = clockRightX; lastBannerHasNp = hasNowPlaying; lastBannerU = u
         }
-        return if (count <= 0) ellipsis else text.substring(0, count) + ellipsis
-    }
-
-    private fun scaleAlpha(argb: Int, masterAlpha: Int): Int {
-        val outA = (((argb ushr 24) and 0xFF) * masterAlpha) / 255
-        return (outA shl 24) or (argb and 0x00FFFFFF)
+        val rect = cachedBannerRect
+        if (rect.isEmpty) return
+        val bmp = surfaceCache.countdownBanner(cachedBannerText, rect.width.roundToInt(), rect.height.roundToInt(), u)
+        bmpPaint.alpha = alpha
+        c.drawBitmap(bmp, rect.left, rect.top, bmpPaint)
+        bmpPaint.alpha = 255
     }
 }

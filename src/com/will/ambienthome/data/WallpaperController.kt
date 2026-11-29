@@ -3,7 +3,6 @@ package com.will.ambienthome.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
-import android.util.Log
 import com.will.ambienthome.model.LauncherState
 import com.will.ambienthome.model.NightSchedule
 import com.will.ambienthome.model.WallpaperSource
@@ -42,13 +41,18 @@ class WallpaperController(
     private var screenW: Int = 1920
     private var screenH: Int = 1080
     private var resumed: Boolean = false
+
+    @Volatile
     private var alive: Boolean = true
 
+    @Volatile
     private var requestGen: Long = 0L
+
     private var appliedKey: WpRequestKey? = null
     private var appliedWasFallback: Boolean = false
     private var pendingBaseKey: WpRequestKey? = null
     private var pendingPersist: Boolean = false
+    private var pendingAdvance: Boolean = false
     private var lastNightActive: Boolean = false
 
     private val rotateTask = object : Runnable {
@@ -60,10 +64,21 @@ class WallpaperController(
     }
 
     fun syncState(newState: LauncherState, width: Int = screenW, height: Int = screenH) {
+        val prevSource = state.appearance.wallpaperSource
+        val prevInterval = state.appearance.wallpaperIntervalMin
         state = newState
         if (width > 0) screenW = width
         if (height > 0) screenH = height
-        lastNightActive = isNightNow()
+        if (resumed && alive) {
+            if (newState.appearance.wallpaperIntervalMin != prevInterval) {
+                scheduleRotation()
+            }
+            if (newState.appearance.wallpaperSource == WallpaperSource.ONLINE_DAILY &&
+                prevSource != WallpaperSource.ONLINE_DAILY
+            ) {
+                maybeRefreshDailyOnline()
+            }
+        }
     }
 
     fun onResume(newState: LauncherState) {
@@ -107,29 +122,41 @@ class WallpaperController(
     }
 
     fun requestIfNeeded(advance: Boolean, persistImmediately: Boolean, forceReload: Boolean = false) {
+        if (!alive) return
         val baseKey = buildBaseKey()
         val appliedSnap = appliedKey
         val baseChanged = appliedSnap?.copy(customSignature = "") != baseKey
         val dynamicSig = baseKey.hasMediaPerm || baseKey.source == WallpaperSource.ONLINE_DAILY
         if (!advance && !forceReload && !dynamicSig && !baseChanged && pendingBaseKey == null) return
-        if (!advance && !forceReload && pendingBaseKey == baseKey) {
+        if (!advance && !forceReload && !dynamicSig && pendingBaseKey == baseKey) {
             pendingPersist = pendingPersist || persistImmediately
             return
         }
-        val sameSource = pendingBaseKey?.source == baseKey.source
+        val prevGen = requestGen
+        val prevBase = pendingBaseKey
+        val prevPersist = pendingPersist
+        val prevAdvance = pendingAdvance
+
+        val sameSource = prevBase?.source == baseKey.source
+        val effectiveAdvance = advance || (sameSource && prevAdvance)
+        val effectivePersist = if (sameSource) prevPersist || persistImmediately else persistImmediately
         pendingBaseKey = baseKey
-        pendingPersist = if (sameSource) pendingPersist || persistImmediately else persistImmediately
-        val gen = ++requestGen
+        pendingPersist = effectivePersist
+        pendingAdvance = effectiveAdvance
+        val gen = prevGen + 1L
+        requestGen = gen
         val startIdx = store.wallpaperIndexFor(baseKey.source)
         val wasFallback = appliedWasFallback
         val nightCfg = state.features.night
 
         val submitted = ioRunner {
-            executeBake(gen, baseKey, appliedSnap, startIdx, advance, forceReload, wasFallback, nightCfg)
+            executeBake(gen, baseKey, appliedSnap, startIdx, effectiveAdvance, forceReload, wasFallback, nightCfg)
         }
         if (!submitted) {
-            pendingBaseKey = null
-            pendingPersist = false
+            requestGen = prevGen
+            pendingBaseKey = prevBase
+            pendingPersist = prevPersist
+            pendingAdvance = prevAdvance
         }
     }
 
@@ -143,6 +170,7 @@ class WallpaperController(
         wasFallback: Boolean,
         nightCfg: com.will.ambienthome.model.NightConfig
     ) {
+        if (!alive || gen != requestGen) return
         var fullKey = baseKey
         var result: WallpaperRepository.BakedWallpaper? = null
         try {
@@ -151,6 +179,7 @@ class WallpaperController(
                 baseKey.hasMediaPerm -> WallpaperRepository.customFilesSignature()
                 else -> ""
             }
+            if (!alive || gen != requestGen) return
             fullKey = baseKey.copy(customSignature = sig)
             val keyChanged = forceReload || fullKey != appliedSnap
             if (advance || keyChanged) {
@@ -169,10 +198,17 @@ class WallpaperController(
                 )
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "wallpaper load failed", t)
+            safeLogWarn(TAG, "wallpaper load failed", t)
             result = null
         } finally {
-            mainHandler.post { onBakeFinished(gen, fullKey, result) }
+            val posted = try {
+                mainHandler.post { onBakeFinished(gen, fullKey, result) }
+            } catch (_: Throwable) {
+                false
+            }
+            if (!posted && result != null && !result.bitmap.isRecycled) {
+                result.bitmap.recycle()
+            }
         }
     }
 
@@ -185,6 +221,7 @@ class WallpaperController(
             if (gen == requestGen) {
                 pendingBaseKey = null
                 pendingPersist = false
+                pendingAdvance = false
             }
             return
         }
@@ -195,8 +232,10 @@ class WallpaperController(
         val shouldPersist = pendingPersist || !resumed
         pendingBaseKey = null
         pendingPersist = false
+        pendingAdvance = false
         appliedKey = reqKey
         appliedWasFallback = result.isFallback
+        lastNightActive = reqKey.nightActive
         store.recordWallpaperIndex(reqKey.source, result.resolvedIndex, persistImmediately = shouldPersist)
         onWallpaperReady(result.bitmap, result.caption)
     }
@@ -210,7 +249,11 @@ class WallpaperController(
             source = ap.wallpaperSource,
             dimPercent = if (ap.wallpaperSource == WallpaperSource.GRADIENT) 0 else ap.dimPercent,
             nightActive = nightActive,
-            nightDim = state.features.night.nightDimPercent,
+            nightDim = if (nightActive && ap.wallpaperSource != WallpaperSource.GRADIENT) {
+                state.features.night.nightDimPercent
+            } else {
+                0
+            },
             hasMediaPerm = hasPerm,
             customSignature = "",
             width = screenW,
@@ -231,7 +274,7 @@ class WallpaperController(
             val changed = OnlineWallpaperProvider.refreshIfDue(appContext)
             if (changed) {
                 mainHandler.post {
-                    if (alive && resumed) {
+                    if (alive && resumed && state.appearance.wallpaperSource == WallpaperSource.ONLINE_DAILY) {
                         requestIfNeeded(advance = false, persistImmediately = false, forceReload = true)
                     }
                 }

@@ -1,4 +1,4 @@
-﻿# build.ps1 — сборка Ambient Home 3.0.2 (Kotlin unit tests + Pure Kotlin 2.1.10 + R8 shrinking + aapt2 + true STORED DEX + zipalign + apksigner).
+﻿# build.ps1 — сборка Ambient Home 3.1.0 (Kotlin unit tests + Pure Kotlin 2.1.10 + R8 shrinking + aapt2 + true STORED DEX + zipalign + apksigner).
 param(
     [switch]$SkipTests
 )
@@ -67,22 +67,30 @@ if ($SkipTests) {
 } else {
     $testDir = Join-Path $root 'test'
     if (-not (Test-Path -LiteralPath $testDir)) { throw "Каталог unit-тестов не найден: $testDir" }
-    Write-Host "== 0. Kotlin unit tests (5 suites, Ambient Home $verName) =="
+    Write-Host "== 0. Kotlin unit tests (8 suites, Ambient Home $verName) =="
     $modelSources = Get-ChildItem (Join-Path $root 'src\com\will\ambienthome\model') -Recurse -Filter *.kt | ForEach-Object { $_.FullName }
     $dataTestSources = @(
-        'LauncherStore.kt',
-        'SettingsBackupCodec.kt',
-        'WeatherClient.kt',
-        'OnlineWallpaperProvider.kt',
+        'AppRepository.kt',
+        'AudioDeviceObserver.kt',
         'LanWebRemoteRouter.kt',
         'LanWebRemoteServer.kt',
+        'LauncherStore.kt',
+        'MediaSessionBridge.kt',
+        'OnlineWallpaperProvider.kt',
         'RootBridgeClient.kt',
+        'SettingsBackupCodec.kt',
         'SleepTimerController.kt',
-        'SystemStatusHelper.kt'
+        'SystemStatusHelper.kt',
+        'WeatherClient.kt',
+        'WolSender.kt'
     ) | ForEach-Object { Join-Path $root "src\com\will\ambienthome\data\$_" }
+    $extraTestSources = @(
+        (Join-Path $root 'src\com\will\ambienthome\AppLifecyclePolicy.kt'),
+        (Join-Path $root 'src\com\will\ambienthome\ui\UiDesignSpec.kt')
+    )
     $testSources  = @(Get-ChildItem $testDir -Recurse -Filter *.kt | ForEach-Object { $_.FullName })
     if ($testSources.Count -eq 0) { throw "В $testDir не найдено файлов unit-тестов (*.kt)" }
-    $testInputs   = @($modelSources) + @($dataTestSources) + @($testSources)
+    $testInputs   = @($modelSources) + @($dataTestSources) + @($extraTestSources) + @($testSources)
     $testCp = "$jar;$kt\lib\kotlin-stdlib.jar"
     & "$jdk\bin\java.exe" -Xmx1024m -cp "$kt\lib\kotlin-compiler.jar" `
         org.jetbrains.kotlin.cli.jvm.K2JVMCompiler `
@@ -93,10 +101,24 @@ if ($SkipTests) {
         'com.will.ambienthome.model.HomeNavigationTest',
         'com.will.ambienthome.model.AmbientFeaturesTest',
         'com.will.ambienthome.data.LauncherStoreTest',
-        'com.will.ambienthome.data.DataAndRemoteTest'
+        'com.will.ambienthome.data.DataServicesHardTest',
+        'com.will.ambienthome.data.DataAndRemoteTest',
+        'com.will.ambienthome.AppLifecycleHardTest',
+        'com.will.ambienthome.ui.UiGeometryHardTest'
     )) {
         & "$jdk\bin\java.exe" -cp "$out\test-classes;$kt\lib\kotlin-stdlib.jar;$jar" $suite
         if ($LASTEXITCODE -ne 0) { throw "$suite failed" }
+    }
+    $webRemoteTest = Join-Path $testDir 'web_remote_test.mjs'
+    if (Test-Path -LiteralPath $webRemoteTest) {
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if ($nodeCmd) {
+            Write-Host '== 0b. Web Remote JS/PWA tests (node test/web_remote_test.mjs) =='
+            & $nodeCmd.Source $webRemoteTest
+            if ($LASTEXITCODE -ne 0) { throw 'web_remote_test.mjs failed' }
+        } else {
+            Write-Host '== 0b. Web Remote JS/PWA tests (SKIPPED: node binary not found in PATH) =='
+        }
     }
 }
 

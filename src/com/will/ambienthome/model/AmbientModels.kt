@@ -68,8 +68,7 @@ data class WeatherConfig(
     val longitude: Double = Double.NaN
 ) {
     val isConfigured: Boolean
-        get() = cityName.isNotBlank() && !latitude.isNaN() && !longitude.isNaN() &&
-            latitude in -90.0..90.0 && longitude in -180.0..180.0
+        get() = cityName.isNotBlank() && latitude in -90.0..90.0 && longitude in -180.0..180.0
 }
 
 data class HourlyForecast(
@@ -99,7 +98,11 @@ data class WeatherSnapshot(
 ) {
     val pillTempText: String = if (tempC > 0) "+${tempC}°" else "${tempC}°"
 
-    val ambientSummary: String = "$pillTempText · $condition"
+    val ambientSummary: String = if (condition.isBlank()) {
+        pillTempText
+    } else {
+        "$pillTempText · ${condition.trim()}"
+    }
 }
 
 data class CityPreset(
@@ -116,12 +119,17 @@ data class NowPlayingState(
     val artist: String,
     val isPlaying: Boolean
 ) {
-    val displayTitle: String = title.ifBlank { appLabel }
+    val displayTitle: String = when {
+        title.isNotBlank() -> title.trim()
+        appLabel.isNotBlank() -> appLabel.trim()
+        else -> ""
+    }
 
     val displaySubtitle: String = when {
-        artist.isNotBlank() && appLabel.isNotBlank() -> "$artist · $appLabel"
-        artist.isNotBlank() -> artist
-        else -> appLabel
+        artist.isNotBlank() && appLabel.isNotBlank() -> "${artist.trim()} · ${appLabel.trim()}"
+        artist.isNotBlank() -> artist.trim()
+        appLabel.isNotBlank() -> appLabel.trim()
+        else -> ""
     }
 }
 
@@ -133,7 +141,7 @@ data class SleepTimerState(
     val badgeText: String = when {
         !active || remainingSec <= 0 -> ""
         remainingSec <= 60 -> "${remainingSec}с"
-        else -> "${(remainingSec + 59) / 60}м"
+        else -> "${(remainingSec.toLong() + 59L) / 60L}м"
     }
 }
 
@@ -209,14 +217,17 @@ data class AmbientClockLayout(
 ) {
     companion object {
         fun compute(canvasW: Float, canvasH: Float, tickCount: Int, style: AmbientClockStyle): AmbientClockLayout {
-            val u = (canvasH / 1080f).coerceAtLeast(0.5f)
-            val corner = (tickCount.coerceAtLeast(0) / 15) % 4
-            val driftX = (kotlin.math.sin(tickCount * 0.45) * 24.0).toFloat() * u
-            val driftY = (kotlin.math.cos(tickCount * 0.35) * 18.0).toFloat() * u
+            val safeW = if (canvasW.isFinite() && canvasW > 0f) canvasW.coerceIn(1f, 1e6f) else 1920f
+            val safeH = if (canvasH.isFinite() && canvasH > 0f) canvasH.coerceIn(1f, 1e6f) else 1080f
+            val safeTick = tickCount.coerceAtLeast(0)
+            val u = minOf(safeH / 1080f, safeW / 1280f)
+            val corner = (safeTick / 15) % 4
+            val driftX = (kotlin.math.sin(safeTick * 0.45) * 24.0).toFloat() * u
+            val driftY = (kotlin.math.cos(safeTick * 0.35) * 18.0).toFloat() * u
             val rightAligned = corner == 2 || corner == 3
             val topAnchored = corner == 1 || corner == 2
-            val anchorX = (if (rightAligned) canvasW - 96f * u else 96f * u) + driftX
-            val anchorY = (if (topAnchored) 232f * u else canvasH - 220f * u) + driftY
+            val anchorX = (if (rightAligned) safeW - 96f * u else 96f * u) + driftX
+            val anchorY = (if (topAnchored) 232f * u else safeH - 220f * u) + driftY
             val radius = 84f * u
             val analogCx = if (rightAligned) anchorX - radius else anchorX + radius
             val analogCy = anchorY - 76f * u
@@ -226,7 +237,7 @@ data class AmbientClockLayout(
                 AmbientClockStyle.MINIMAL -> anchorY + 78f * u
                 AmbientClockStyle.ANALOG -> analogCy + radius + 74f * u
             }
-            val availW = (if (rightAligned) anchorX - 64f * u else canvasW - anchorX - 64f * u)
+            val availW = (if (rightAligned) anchorX - 64f * u else safeW - anchorX - 64f * u)
                 .coerceAtLeast(240f * u)
             return AmbientClockLayout(
                 corner = corner,
@@ -240,7 +251,7 @@ data class AmbientClockLayout(
                 analogCy = analogCy,
                 subY = subY,
                 nowPlayingY = subY + 34f * u,
-                maxTextWidth = minOf(availW, canvasW * 0.58f)
+                maxTextWidth = minOf(availW, safeW * 0.58f)
             )
         }
     }

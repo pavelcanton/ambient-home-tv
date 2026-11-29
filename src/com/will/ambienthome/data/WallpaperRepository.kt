@@ -13,12 +13,12 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
-import android.util.Log
 import com.will.ambienthome.R
 import com.will.ambienthome.model.NightConfig
 import com.will.ambienthome.model.NightSchedule
 import com.will.ambienthome.model.WallpaperSource
 import java.io.File
+import java.util.Locale
 
 /**
  * Загрузка и полное фоновое запекание обоев (1920x1080 + затемнение + ночной янтарный оттенок + скримы)
@@ -27,6 +27,9 @@ import java.io.File
 object WallpaperRepository {
 
     private const val TAG = "AmbientHome"
+    private const val MAX_CUSTOM_SCAN_FILES = 500
+    private const val FNV64_OFFSET: Long = -3750763034362895579L
+    private const val FNV64_PRIME: Long = 1099511628211L
 
     data class BakedWallpaper(
         val bitmap: Bitmap,
@@ -102,25 +105,49 @@ object WallpaperRepository {
     fun listCustomFiles(): List<File> {
         val found = ArrayList<File>()
         forEachCustomImageFile(verifyHeader = true) { file, _, _ -> found.add(file) }
-        found.sortBy { it.name.lowercase() }
+        found.sortWith(compareBy<File> { it.name.lowercase(Locale.ROOT) }.thenBy { it.absolutePath })
         return found
     }
 
     fun customFilesSignature(): String {
-        var count = 0
-        var maxMod = 0L
-        var modXor = 0L
-        var totalBytes = 0L
-        var pathXor = 0
+        val entries = ArrayList<Triple<String, Long, Long>>()
         forEachCustomImageFile(verifyHeader = false) { file, len, path ->
-            count++
-            val mod = file.lastModified()
-            if (mod > maxMod) maxMod = mod
-            modXor = modXor xor mod
-            totalBytes += len
-            pathXor = pathXor xor path.hashCode()
+            entries.add(Triple(path, len, file.lastModified()))
         }
-        return if (count == 0) "0:0:0:0:0" else "$count:$maxMod:$modXor:$totalBytes:$pathXor"
+        if (entries.isEmpty()) return "0:0"
+        entries.sortBy { it.first }
+        var hash = FNV64_OFFSET
+        for ((path, len, mod) in entries) {
+            hash = fnvUpdateString(hash, path)
+            hash = fnvUpdateLong(hash, len)
+            hash = fnvUpdateLong(hash, mod)
+        }
+        return "${entries.size}:${java.lang.Long.toUnsignedString(hash, 16)}"
+    }
+
+    internal fun isDecodeWithinPixelBudget(outW: Int, outH: Int, sampleSize: Int): Boolean {
+        if (outW <= 0 || outH <= 0 || sampleSize <= 0) return false
+        val sw = (outW.toLong() / sampleSize).coerceAtLeast(1L)
+        val sh = (outH.toLong() / sampleSize).coerceAtLeast(1L)
+        return sw <= WallpaperSource.MAX_DECODE_PIXELS / sh
+    }
+
+    private fun fnvUpdateString(seed: Long, s: String): Long {
+        var h = seed
+        for (i in 0 until s.length) {
+            val ch = s[i].code
+            h = (h xor (ch and 0xFF).toLong()) * FNV64_PRIME
+            h = (h xor ((ch ushr 8) and 0xFF).toLong()) * FNV64_PRIME
+        }
+        return (h xor 0xFFL) * FNV64_PRIME
+    }
+
+    private fun fnvUpdateLong(seed: Long, v: Long): Long {
+        var h = seed
+        for (shift in 0 until 64 step 8) {
+            h = (h xor ((v ushr shift) and 0xFFL)) * FNV64_PRIME
+        }
+        return h
     }
 
     fun loadAndBakeStep(
@@ -160,15 +187,17 @@ object WallpaperRepository {
     private fun forEachCustomImageFile(verifyHeader: Boolean, visit: (File, Long, String) -> Unit) {
         val seen = HashSet<String>()
         for (dirPath in CUSTOM_DIRS) {
+            if (seen.size >= MAX_CUSTOM_SCAN_FILES) return
             val children = try {
                 File(dirPath).listFiles()
             } catch (t: Throwable) {
-                Log.w(TAG, "listFiles failed for $dirPath", t)
+                safeLogWarn(TAG, "listFiles failed for $dirPath", t)
                 null
             } ?: continue
             for (f in children) {
+                if (seen.size >= MAX_CUSTOM_SCAN_FILES) return
                 if (!f.isFile || !f.canRead()) continue
-                if (f.extension.lowercase() !in IMAGE_EXTS) continue
+                if (f.extension.lowercase(Locale.ROOT) !in IMAGE_EXTS) continue
                 val len = f.length()
                 if (len !in 64L..35_000_000L) continue
                 if (verifyHeader && !LanWebRemoteRouter.hasValidImageFileHeader(f)) continue
@@ -217,8 +246,8 @@ object WallpaperRepository {
         targetW: Int,
         targetH: Int
     ): Pair<Bitmap, Boolean> {
-        val w = targetW.coerceAtLeast(640)
-        val h = targetH.coerceAtLeast(360)
+        val w = targetW.coerceIn(640, 3840)
+        val h = targetH.coerceIn(360, 2160)
         val bmpConfig = if (item is WallpaperItem.Gradient) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
         val out = Bitmap.createBitmap(w, h, bmpConfig)
         try {
@@ -242,7 +271,7 @@ object WallpaperRepository {
         warmTintArgb: Int,
         nightActive: Boolean
     ) {
-        if (item is WallpaperItem.Gradient) {
+        if (item is WallpaperItem.Gradient || fellBack) {
             if (nightActive) {
                 canvas.drawColor(Color.argb(90, 8, 5, 2))
                 if (warmTintArgb != 0) canvas.drawColor(warmTintArgb)
@@ -250,7 +279,7 @@ object WallpaperRepository {
             return
         }
         val dim = dimPercent.coerceIn(0, 82)
-        if (dim > 0 && !fellBack) {
+        if (dim > 0) {
             canvas.drawColor(Color.argb(dim * 255 / 100, 0, 0, 0))
         }
         if (warmTintArgb != 0) {
@@ -304,6 +333,7 @@ object WallpaperRepository {
     private fun drawCenterCrop(canvas: Canvas, bmp: Bitmap, w: Int, h: Int) {
         val bw = bmp.width.toFloat()
         val bh = bmp.height.toFloat()
+        if (bw <= 0f || bh <= 0f) return
         val scale = maxOf(w / bw, h / bh)
         val dw = bw * scale
         val dh = bh * scale
@@ -333,13 +363,16 @@ object WallpaperRepository {
         return try {
             val probe = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeResource(ctx.resources, resId, probe)
+            if (probe.outWidth <= 0 || probe.outHeight <= 0) return null
+            val sample = WallpaperSource.computeSampleSize(probe.outWidth, probe.outHeight, reqW, reqH)
+            if (!isDecodeWithinPixelBudget(probe.outWidth, probe.outHeight, sample)) return null
             val opts = BitmapFactory.Options().apply {
-                inSampleSize = WallpaperSource.computeSampleSize(probe.outWidth, probe.outHeight, reqW, reqH)
+                inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             BitmapFactory.decodeResource(ctx.resources, resId, opts)
         } catch (t: Throwable) {
-            Log.w(TAG, "decodeResourceScaled failed for resId=$resId", t)
+            safeLogWarn(TAG, "decodeResourceScaled failed for resId=$resId", t)
             null
         }
     }
@@ -350,13 +383,15 @@ object WallpaperRepository {
             val probe = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, probe)
             if (probe.outWidth <= 0 || probe.outHeight <= 0) return null
+            val sample = WallpaperSource.computeSampleSize(probe.outWidth, probe.outHeight, reqW, reqH)
+            if (!isDecodeWithinPixelBudget(probe.outWidth, probe.outHeight, sample)) return null
             val opts = BitmapFactory.Options().apply {
-                inSampleSize = WallpaperSource.computeSampleSize(probe.outWidth, probe.outHeight, reqW, reqH)
+                inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             BitmapFactory.decodeFile(file.absolutePath, opts)
         } catch (t: Throwable) {
-            Log.w(TAG, "decodeFileScaled failed for ${file.name}", t)
+            safeLogWarn(TAG, "decodeFileScaled failed for ${file.name}", t)
             null
         }
     }

@@ -4,22 +4,32 @@ import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.text.InputType
 import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import com.will.ambienthome.model.CityPreset
+import com.will.ambienthome.model.DailyForecast
+import com.will.ambienthome.model.HourlyForecast
 import com.will.ambienthome.model.SleepTimerState
 import com.will.ambienthome.model.WeatherSnapshot
+import java.util.Locale
 
 /**
- * Диалоги новых функций Ambient Home 3.0.0:
- * Прогноз погоды 24ч/3 дня, выбор города, таймер сна, Web-пульт (URL+PIN), списки выбора и ввод текста.
+ * Feature modal dialogs for Ambient Home 3.0.2:
+ * Structured 24h/3-day Weather Forecast, City Picker, Sleep Timer, LAN Web Remote,
+ * NotificationListener Access, Choice List, and Focus-Reactive Text Input.
+ * All widths & heights clamped via UiDesignSpec, zero raw emoji, single-shot click guard, safeShow().
  */
 object FeatureDialogs {
+
+    private val LOCALE_RU: Locale = Locale.forLanguageTag("ru")
 
     fun showWeatherForecast(
         ctx: Context,
@@ -28,35 +38,48 @@ object FeatureDialogs {
         onChangeCity: () -> Unit,
         onDismiss: () -> Unit
     ): Dialog {
+        val padH = 26
+        val contentW = TvDialogs.contentWidthPx(ctx, 540, padH)
         val dialog = TvDialogs.createDialog(ctx, onDismiss)
-        val card = TvDialogs.createCard(ctx, padH = 28, padV = 22, radiusDp = 22)
-        card.addView(TvDialogs.createTitleView(ctx, "${snap.cityName}  ·  ${snap.pillTempText}  ${snap.condition}", 23f, 6))
-        card.addView(subtitleView(ctx, "Ощущается ${formatTemp(snap.feelsLikeC)}  ·  Ветер ${snap.windKmh} км/ч", 540, 14))
+        val card = TvDialogs.createCard(ctx, padH = padH, padV = 20, radiusDp = 22)
+        card.addView(TvDialogs.createTitleView(ctx, "${snap.cityName}  ·  ${snap.pillTempText}  ${snap.condition}", 22f, 4, contentW))
+        card.addView(subtitleView(ctx, "Ощущается ${formatTemp(snap.feelsLikeC)}  ·  Ветер ${snap.windKmh} км/ч", contentW, 10))
+        card.addView(TvDialogs.createDivider(ctx, contentW, bottomDp = 12))
 
+        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         if (snap.hourly.isNotEmpty()) {
-            val hourlyLine = snap.hourly.joinToString("   ") { "${it.hourLabel} ${formatTemp(it.tempC)}" }
-            card.addView(infoBox(ctx, "Ближайшие 24 ч", hourlyLine, 540))
+            body.addView(buildHourlyStripBox(ctx, snap.hourly, contentW))
         }
         if (snap.daily.isNotEmpty()) {
-            val dailyText = snap.daily.take(3).joinToString("\n") {
-                "${it.dayLabel}:  ${formatTemp(it.tempMinC)} … ${formatTemp(it.tempMaxC)}  ·  ${it.condition}"
-            }
-            card.addView(infoBox(ctx, "Прогноз на 3 дня", dailyText, 540))
+            body.addView(buildDailyRowsBox(ctx, snap.daily, contentW))
         }
 
-        val refreshRow = TvDialogs.createActionRow(ctx, "↻   Обновить прогноз сейчас", 540, 18f, 18, 12) {
-            dialog.dismiss()
+        var acted = false
+        val refreshRow = TvDialogs.createActionRowPx(
+            ctx, "Обновить прогноз сейчас", contentW, 17.5f, 18, 11,
+            UiVectorIcons.DialogGlyph.REFRESH, TvDialogs.TINT_MINT
+        ) {
+            if (acted) return@createActionRowPx
+            acted = true
+            TvDialogs.safeDismiss(dialog)
             onRefresh()
         }
-        val cityRow = TvDialogs.createActionRow(ctx, "📍   Сменить город", 540, 18f, 18, 12) {
-            dialog.dismiss()
+        val cityRow = TvDialogs.createActionRowPx(
+            ctx, "Сменить город", contentW, 17.5f, 18, 11,
+            UiVectorIcons.DialogGlyph.PIN_LOC, TvDialogs.TINT_WHITE
+        ) {
+            if (acted) return@createActionRowPx
+            acted = true
+            TvDialogs.safeDismiss(dialog)
             onChangeCity()
         }
-        card.addView(refreshRow)
-        card.addView(cityRow)
+        body.addView(refreshRow)
+        body.addView(cityRow)
+        TvDialogs.trimLastBottomMargin(body)
+
+        card.addView(TvDialogs.wrapMaxHeightScroll(ctx, body, reservedDp = 136))
         dialog.setContentView(card)
-        dialog.show()
-        refreshRow.requestFocus()
+        TvDialogs.safeShow(ctx, dialog, refreshRow)
         return dialog
     }
 
@@ -69,33 +92,52 @@ object FeatureDialogs {
         onDisable: () -> Unit,
         onDismiss: () -> Unit
     ): Dialog {
+        val padH = 26
+        val contentW = TvDialogs.contentWidthPx(ctx, 500, padH)
         val dialog = TvDialogs.createDialog(ctx, onDismiss)
-        val card = TvDialogs.createCard(ctx, padH = 26, padV = 20, radiusDp = 20)
+        val card = TvDialogs.createCard(ctx, padH = padH, padV = 20, radiusDp = 20)
         val cur = currentCity.ifBlank { "Выключено" }
-        card.addView(TvDialogs.createTitleView(ctx, "Город погоды (сейчас: $cur)", 21f, 12))
+        card.addView(TvDialogs.createTitleView(ctx, "Город погоды (сейчас: $cur)", 20.5f, 10, contentW))
+        card.addView(TvDialogs.createDivider(ctx, contentW, bottomDp = 12))
 
         val listBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val searchRow = TvDialogs.createActionRow(ctx, "🔍   Найти любой город (Open-Meteo)…", 500, 17f, 18, 11) {
-            dialog.dismiss()
+        var acted = false
+        val searchRow = TvDialogs.createActionRowPx(
+            ctx, "Найти любой город (Open-Meteo)…", contentW, 17f, 18, 11,
+            UiVectorIcons.DialogGlyph.SEARCH, TvDialogs.TINT_MINT
+        ) {
+            if (acted) return@createActionRowPx
+            acted = true
+            TvDialogs.safeDismiss(dialog)
             onSearchPrompt()
         }
         listBox.addView(searchRow)
         for (city in presets) {
             val label = if (city.region.isNotEmpty()) "${city.name}  ·  ${city.region}" else city.name
-            listBox.addView(TvDialogs.createActionRow(ctx, label, 500, 17f, 18, 11) {
-                dialog.dismiss()
+            listBox.addView(TvDialogs.createActionRowPx(
+                ctx, label, contentW, 17f, 18, 11,
+                UiVectorIcons.DialogGlyph.PIN_LOC, TvDialogs.TINT_WHITE
+            ) {
+                if (acted) return@createActionRowPx
+                acted = true
+                TvDialogs.safeDismiss(dialog)
                 onPick(city)
             })
         }
-        listBox.addView(TvDialogs.createActionRow(ctx, "⊘   Отключить погоду", 500, 17f, 18, 11) {
-            dialog.dismiss()
+        listBox.addView(TvDialogs.createActionRowPx(
+            ctx, "Отключить погоду", contentW, 17f, 18, 11,
+            UiVectorIcons.DialogGlyph.HIDE, TvDialogs.TINT_CORAL
+        ) {
+            if (acted) return@createActionRowPx
+            acted = true
+            TvDialogs.safeDismiss(dialog)
             onDisable()
         })
 
-        card.addView(wrapScroll(ctx, listBox, 58))
+        TvDialogs.trimLastBottomMargin(listBox)
+        card.addView(TvDialogs.wrapMaxHeightScroll(ctx, listBox, reservedDp = 120))
         dialog.setContentView(card)
-        dialog.show()
-        searchRow.requestFocus()
+        TvDialogs.safeShow(ctx, dialog, searchRow)
         return dialog
     }
 
@@ -108,33 +150,53 @@ object FeatureDialogs {
         onToggleHdmiOff: () -> Unit,
         onDismiss: () -> Unit
     ): Dialog {
+        val padH = 26
+        val contentW = TvDialogs.contentWidthPx(ctx, 460, padH)
         val dialog = TvDialogs.createDialog(ctx, onDismiss)
-        val card = TvDialogs.createCard(ctx, padH = 26, padV = 22, radiusDp = 20)
+        val card = TvDialogs.createCard(ctx, padH = padH, padV = 20, radiusDp = 20)
         val header = if (current.active) "Таймер сна (осталось ${current.badgeText})" else "Таймер сна"
-        card.addView(TvDialogs.createTitleView(ctx, header, 22f, 12))
+        card.addView(TvDialogs.createTitleView(ctx, header, 21f, 10, contentW))
+        card.addView(TvDialogs.createDivider(ctx, contentW, bottomDp = 12))
 
+        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         var first: TextView? = null
+        var acted = false
         val options = listOf(0 to "Выключить таймер", 15 to "15 минут", 30 to "30 минут", 60 to "60 минут", 90 to "90 минут")
         for ((min, label) in options) {
-            val row = TvDialogs.createActionRow(ctx, "🌙   $label", 460, 18f, 18, 12) {
-                dialog.dismiss()
+            val glyph = if (min == 0) UiVectorIcons.DialogGlyph.STOP else UiVectorIcons.DialogGlyph.MOON
+            val tint = if (min == 0) TvDialogs.TINT_CORAL else TvDialogs.TINT_AMBER
+            val row = TvDialogs.createActionRowPx(ctx, label, contentW, 17.5f, 18, 11, glyph, tint) {
+                if (acted) return@createActionRowPx
+                acted = true
+                TvDialogs.safeDismiss(dialog)
                 onPickMinutes(min)
             }
             if (first == null) first = row
-            card.addView(row)
+            body.addView(row)
         }
         if (bridgeAvailable) {
             val hdmiLabel = if (hdmiOffEnabled) "Режим HDMI-выкл (через root-мост): Вкл" else "Режим HDMI-выкл (через root-мост): Выкл"
-            card.addView(TvDialogs.createActionRow(ctx, hdmiLabel, 460, 16f, 18, 11) {
-                dialog.dismiss()
+            body.addView(TvDialogs.createActionRowPx(
+                ctx, hdmiLabel, contentW, 16f, 18, 11,
+                UiVectorIcons.DialogGlyph.GEAR, TvDialogs.TINT_WHITE
+            ) {
+                if (acted) return@createActionRowPx
+                acted = true
+                TvDialogs.safeDismiss(dialog)
                 onToggleHdmiOff()
             })
         } else {
-            card.addView(subtitleView(ctx, "Режим сна: пауза медиа и чёрный экран (HDMI-выкл требует опциональный root-мост)", 460, 4))
+            body.addView(subtitleView(
+                ctx,
+                "Режим сна: пауза медиа и чёрный экран (HDMI-выкл требует опциональный root-мост)",
+                contentW,
+                0
+            ))
         }
+        TvDialogs.trimLastBottomMargin(body)
+        card.addView(TvDialogs.wrapMaxHeightScroll(ctx, body, reservedDp = 120))
         dialog.setContentView(card)
-        dialog.show()
-        first?.requestFocus()
+        TvDialogs.safeShow(ctx, dialog, first)
         return dialog
     }
 
@@ -147,37 +209,53 @@ object FeatureDialogs {
         onRotatePin: () -> Unit,
         onDismiss: () -> Unit
     ): Dialog {
+        val padH = 26
+        val contentW = TvDialogs.contentWidthPx(ctx, 520, padH)
         val dialog = TvDialogs.createDialog(ctx, onDismiss)
-        val card = TvDialogs.createCard(ctx, padH = 28, padV = 22, radiusDp = 22)
-        card.addView(TvDialogs.createTitleView(ctx, "LAN Web-пульт (Телефон / ПК)", 22f, 8))
+        val card = TvDialogs.createCard(ctx, padH = padH, padV = 20, radiusDp = 22)
+        card.addView(TvDialogs.createTitleView(ctx, "LAN Web-пульт (Телефон / ПК)", 21f, 10, contentW))
+        card.addView(TvDialogs.createDivider(ctx, contentW, bottomDp = 12))
+
+        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val detail = if (enabled) {
             "Адрес в браузере:  $url\nPIN-код доступа (X-Auth-Token):  $pin\nРаботает в вашей локальной сети (LAN) даже поверх плееров."
         } else {
             "Сервер Web-пульта выключен (0% ресурсов)."
         }
-        card.addView(infoBox(ctx, "Подключение", detail, 520))
+        body.addView(infoBox(ctx, "Подключение", detail, contentW))
 
-        val toggleRow = TvDialogs.createActionRow(
+        var acted = false
+        val toggleRow = TvDialogs.createActionRowPx(
             ctx,
-            if (enabled) "⏹   Выключить Web-пульт" else "▶   Включить Web-пульт",
-            520,
-            18f,
+            if (enabled) "Выключить Web-пульт" else "Включить Web-пульт",
+            contentW,
+            17.5f,
             18,
-            12
+            11,
+            if (enabled) UiVectorIcons.DialogGlyph.STOP else UiVectorIcons.DialogGlyph.PLAY,
+            if (enabled) TvDialogs.TINT_CORAL else TvDialogs.TINT_MINT
         ) {
-            dialog.dismiss()
+            if (acted) return@createActionRowPx
+            acted = true
+            TvDialogs.safeDismiss(dialog)
             onToggleEnabled()
         }
-        card.addView(toggleRow)
+        body.addView(toggleRow)
         if (enabled) {
-            card.addView(TvDialogs.createActionRow(ctx, "🔑   Сгенерировать новый PIN", 520, 18f, 18, 12) {
-                dialog.dismiss()
+            body.addView(TvDialogs.createActionRowPx(
+                ctx, "Сгенерировать новый PIN", contentW, 17.5f, 18, 11,
+                UiVectorIcons.DialogGlyph.KEY, TvDialogs.TINT_AMBER
+            ) {
+                if (acted) return@createActionRowPx
+                acted = true
+                TvDialogs.safeDismiss(dialog)
                 onRotatePin()
             })
         }
+        TvDialogs.trimLastBottomMargin(body)
+        card.addView(TvDialogs.wrapMaxHeightScroll(ctx, body, reservedDp = 120))
         dialog.setContentView(card)
-        dialog.show()
-        toggleRow.requestFocus()
+        TvDialogs.safeShow(ctx, dialog, toggleRow)
         return dialog
     }
 
@@ -188,30 +266,50 @@ object FeatureDialogs {
         onOpenSettings: () -> Unit,
         onDismiss: () -> Unit
     ): Dialog {
+        val padH = 26
+        val contentW = TvDialogs.contentWidthPx(ctx, 560, padH)
         val dialog = TvDialogs.createDialog(ctx, onDismiss)
-        val card = TvDialogs.createCard(ctx, padH = 28, padV = 22, radiusDp = 22)
-        card.addView(TvDialogs.createTitleView(ctx, "Пилюля «Сейчас играет»", 22f, 8))
+        val card = TvDialogs.createCard(ctx, padH = padH, padV = 20, radiusDp = 22)
+        card.addView(TvDialogs.createTitleView(ctx, "Пилюля «Сейчас играет»", 21f, 10, contentW))
+        card.addView(TvDialogs.createDivider(ctx, contentW, bottomDp = 12))
+
+        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val detail = if (granted) {
             "Доступ к медиасессиям (NotificationListener) выдан.\nПилюля автоматически появится на HOME при воспроизведении."
         } else {
             "Требуется разрешение NotificationListener (0% нагрузки в простое).\n\n1. Попробуйте открыть системные настройки ниже.\n2. Если на Android TV нет этого пункта, выполните через ADB:\n$adbCommand"
         }
-        card.addView(infoBox(ctx, if (granted) "Статус" else "Как включить", detail, 560))
+        body.addView(infoBox(ctx, if (granted) "Статус" else "Как включить", detail, contentW))
         var first: TextView? = null
+        var acted = false
         if (!granted) {
-            val openRow = TvDialogs.createActionRow(ctx, "⚙   Открыть настройки доступа к уведомлениям", 560, 17f, 18, 12) {
-                dialog.dismiss()
+            val openRow = TvDialogs.createActionRowPx(
+                ctx, "Открыть настройки доступа к уведомлениям", contentW, 17f, 18, 11,
+                UiVectorIcons.DialogGlyph.GEAR, TvDialogs.TINT_MINT
+            ) {
+                if (acted) return@createActionRowPx
+                acted = true
+                TvDialogs.safeDismiss(dialog)
                 onOpenSettings()
             }
             first = openRow
-            card.addView(openRow)
+            body.addView(openRow)
         }
-        val closeRow = TvDialogs.createActionRow(ctx, "Закрыть", 560, 18f, 18, 12) { dialog.dismiss() }
+        val closeRow = TvDialogs.createActionRowPx(
+            ctx, "Закрыть", contentW, 17.5f, 18, 11,
+            UiVectorIcons.DialogGlyph.CLOSE, TvDialogs.TINT_WHITE
+        ) {
+            if (acted) return@createActionRowPx
+            acted = true
+            TvDialogs.safeDismiss(dialog)
+        }
         if (first == null) first = closeRow
-        card.addView(closeRow)
+        body.addView(closeRow)
+        TvDialogs.trimLastBottomMargin(body)
+
+        card.addView(TvDialogs.wrapMaxHeightScroll(ctx, body, reservedDp = 120))
         dialog.setContentView(card)
-        dialog.show()
-        first.requestFocus()
+        TvDialogs.safeShow(ctx, dialog, first)
         return dialog
     }
 
@@ -222,23 +320,40 @@ object FeatureDialogs {
         onPick: (String) -> Unit,
         onDismiss: () -> Unit
     ): Dialog {
+        val padH = 26
+        val contentW = TvDialogs.contentWidthPx(ctx, 500, padH)
         val dialog = TvDialogs.createDialog(ctx, onDismiss)
-        val card = TvDialogs.createCard(ctx, padH = 26, padV = 20, radiusDp = 20)
-        card.addView(TvDialogs.createTitleView(ctx, title, 21f, 12))
+        val card = TvDialogs.createCard(ctx, padH = padH, padV = 20, radiusDp = 20)
+        card.addView(TvDialogs.createTitleView(ctx, title, 20.5f, 10, contentW))
+        card.addView(TvDialogs.createDivider(ctx, contentW, bottomDp = 12))
+
         val listBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         var first: TextView? = null
-        for ((key, label) in items) {
-            val row = TvDialogs.createActionRow(ctx, label, 500, 17f, 18, 11) {
-                dialog.dismiss()
-                onPick(key)
+        var acted = false
+        if (items.isEmpty()) {
+            listBox.addView(subtitleView(ctx, "Список пуст", contentW, 12))
+            val closeRow = TvDialogs.createActionRowPx(
+                ctx, "Закрыть", contentW, 17.5f, 18, 11,
+                UiVectorIcons.DialogGlyph.CLOSE, TvDialogs.TINT_WHITE
+            ) { TvDialogs.safeDismiss(dialog) }
+            first = closeRow
+            listBox.addView(closeRow)
+        } else {
+            for ((key, label) in items) {
+                val row = TvDialogs.createActionRowPx(ctx, label, contentW, 17f, 18, 11) {
+                    if (acted) return@createActionRowPx
+                    acted = true
+                    TvDialogs.safeDismiss(dialog)
+                    onPick(key)
+                }
+                if (first == null) first = row
+                listBox.addView(row)
             }
-            if (first == null) first = row
-            listBox.addView(row)
         }
-        card.addView(wrapScroll(ctx, listBox, 58))
+        TvDialogs.trimLastBottomMargin(listBox)
+        card.addView(TvDialogs.wrapMaxHeightScroll(ctx, listBox, reservedDp = 120))
         dialog.setContentView(card)
-        dialog.show()
-        first?.requestFocus()
+        TvDialogs.safeShow(ctx, dialog, first)
         return dialog
     }
 
@@ -250,85 +365,193 @@ object FeatureDialogs {
         onSubmit: (String) -> Unit,
         onDismiss: () -> Unit
     ): Dialog {
+        val padH = 26
+        val contentW = TvDialogs.contentWidthPx(ctx, 480, padH)
         val dialog = TvDialogs.createDialog(ctx, onDismiss)
-        val card = TvDialogs.createCard(ctx, padH = 28, padV = 22, radiusDp = 20)
-        card.addView(TvDialogs.createTitleView(ctx, title, 21f, 12))
-        val input = EditText(ctx).apply {
+        val card = TvDialogs.createCard(ctx, padH = padH, padV = 20, radiusDp = 20)
+        card.addView(TvDialogs.createTitleView(ctx, title, 20.5f, 10, contentW))
+        card.addView(TvDialogs.createDivider(ctx, contentW, bottomDp = 12))
+
+        var acted = false
+        lateinit var input: EditText
+        fun submitNow() {
+            if (acted) return
+            acted = true
+            val value = input.text?.toString()?.trim().orEmpty()
+            TvDialogs.safeDismiss(dialog)
+            onSubmit(value)
+        }
+
+        input = EditText(ctx).apply {
             setText(initialValue)
             this.hint = hint
             setTextColor(Color.WHITE)
-            setHintTextColor(0x88FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setHintTextColor(UiDesignSpec.DIALOG_SECONDARY_TEXT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_DONE
             setSingleLine(true)
             setPadding(TvDialogs.dp(ctx, 16), TvDialogs.dp(ctx, 12), TvDialogs.dp(ctx, 16), TvDialogs.dp(ctx, 12))
-            background = GradientDrawable().apply {
-                setColor(0xFF192230.toInt())
-                cornerRadius = TvDialogs.dp(ctx, 12).toFloat()
-                setStroke(TvDialogs.dp(ctx, 1), 0x667FD8A0)
-            }
-            layoutParams = LinearLayout.LayoutParams(TvDialogs.dp(ctx, 480), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            background = buildInputSelector(ctx)
+            layoutParams = LinearLayout.LayoutParams(contentW, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = TvDialogs.dp(ctx, 14)
+            }
+            setOnEditorActionListener { _, actionId, event ->
+                if (actionId == EditorInfo.IME_ACTION_DONE ||
+                    actionId == EditorInfo.IME_ACTION_GO ||
+                    (actionId == EditorInfo.IME_NULL && event?.action == KeyEvent.ACTION_UP)
+                ) {
+                    submitNow()
+                    true
+                } else false
             }
         }
         card.addView(input)
-        card.addView(TvDialogs.createActionRow(ctx, "Сохранить", 480, 18f, 18, 12) {
-            val value = input.text?.toString()?.trim().orEmpty()
-            dialog.dismiss()
-            onSubmit(value)
+        card.addView(TvDialogs.createActionRowPx(
+            ctx, "Сохранить", contentW, 17.5f, 18, 11,
+            UiVectorIcons.DialogGlyph.CHECK, TvDialogs.TINT_MINT
+        ) { submitNow() })
+        card.addView(TvDialogs.createActionRowPx(
+            ctx, "Отмена", contentW, 17.5f, 18, 11,
+            UiVectorIcons.DialogGlyph.CLOSE, TvDialogs.TINT_WHITE
+        ) {
+            if (acted) return@createActionRowPx
+            acted = true
+            TvDialogs.safeDismiss(dialog)
         })
-        card.addView(TvDialogs.createActionRow(ctx, "Отмена", 480, 18f, 18, 12) { dialog.dismiss() })
+        TvDialogs.trimLastBottomMargin(card)
         dialog.setContentView(card)
-        dialog.show()
-        input.requestFocus()
+        TvDialogs.safeShow(ctx, dialog, input)
         return dialog
     }
 
-    private fun subtitleView(ctx: Context, text: String, widthDp: Int, bottomDp: Int): TextView =
-        TextView(ctx).apply {
-            this.text = text
-            setTextColor(0xB8FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            layoutParams = LinearLayout.LayoutParams(TvDialogs.dp(ctx, widthDp), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = TvDialogs.dp(ctx, bottomDp)
-            }
-            setPadding(TvDialogs.dp(ctx, 4), 0, TvDialogs.dp(ctx, 4), 0)
-        }
+    // ------------------------------------------------------------ Structured Weather & Helper Views
 
-    private fun infoBox(ctx: Context, heading: String, body: String, widthDp: Int): LinearLayout =
+    private fun buildHourlyStripBox(ctx: Context, hourly: List<HourlyForecast>, widthPx: Int): LinearLayout {
+        val box = createInfoContainer(ctx, "Ближайшие 24 ч", widthPx)
+        val strip = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val items = hourly.take(6)
+        for (h in items) {
+            val col = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(TextView(ctx).apply {
+                text = h.hourLabel
+                setTextColor(UiDesignSpec.DIALOG_SECONDARY_TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                gravity = Gravity.CENTER
+            })
+            col.addView(TextView(ctx).apply {
+                text = formatTemp(h.tempC)
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                fontFeatureSettings = "tnum"
+                gravity = Gravity.CENTER
+                setPadding(0, TvDialogs.dp(ctx, 4), 0, 0)
+            })
+            strip.addView(col)
+        }
+        box.addView(strip)
+        return box
+    }
+
+    private fun buildDailyRowsBox(ctx: Context, daily: List<DailyForecast>, widthPx: Int): LinearLayout {
+        val box = createInfoContainer(ctx, "Прогноз на 3 дня", widthPx)
+        val items = daily.take(3)
+        for (idx in items.indices) {
+            val d = items[idx]
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (idx < items.lastIndex) bottomMargin = TvDialogs.dp(ctx, 6)
+                }
+            }
+            row.addView(TextView(ctx).apply {
+                text = d.dayLabel
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                layoutParams = LinearLayout.LayoutParams(TvDialogs.dp(ctx, 96), ViewGroup.LayoutParams.WRAP_CONTENT)
+            })
+            row.addView(TextView(ctx).apply {
+                text = d.condition
+                setTextColor(UiDesignSpec.DIALOG_SECONDARY_TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            row.addView(TextView(ctx).apply {
+                text = "${formatTemp(d.tempMinC)} … ${formatTemp(d.tempMaxC)}"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                fontFeatureSettings = "tnum"
+                gravity = Gravity.END
+            })
+            box.addView(row)
+        }
+        return box
+    }
+
+    private fun createInfoContainer(ctx: Context, heading: String, widthPx: Int): LinearLayout =
         LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(TvDialogs.dp(ctx, 16), TvDialogs.dp(ctx, 12), TvDialogs.dp(ctx, 16), TvDialogs.dp(ctx, 12))
             background = GradientDrawable().apply {
                 setColor(0xFF141C28.toInt())
                 cornerRadius = TvDialogs.dp(ctx, 14).toFloat()
-                setStroke(TvDialogs.dp(ctx, 1), 0x26FFFFFF)
+                setStroke(TvDialogs.dp(ctx, 1).coerceAtLeast(1), 0x2AFFFFFF)
             }
-            layoutParams = LinearLayout.LayoutParams(TvDialogs.dp(ctx, widthDp), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = TvDialogs.dp(ctx, 12)
             }
             addView(TextView(ctx).apply {
-                text = heading.uppercase()
-                setTextColor(0xFF7FD8A0.toInt())
+                text = heading.uppercase(LOCALE_RU)
+                setTextColor(TvDialogs.TINT_MINT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                letterSpacing = 0.06f
                 setPadding(0, 0, 0, TvDialogs.dp(ctx, 6))
-            })
-            addView(TextView(ctx).apply {
-                text = body
-                setTextColor(0xE6FFFFFF.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             })
         }
 
-    private fun wrapScroll(ctx: Context, content: LinearLayout, maxHeightPct: Int): ScrollView {
-        val maxH = (ctx.resources.displayMetrics.heightPixels * maxHeightPct) / 100
-        return ScrollView(ctx).apply {
-            isVerticalScrollBarEnabled = true
-            addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                if (content.childCount >= 6) maxH else ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+    private fun subtitleView(ctx: Context, text: String, widthPx: Int, bottomDp: Int): TextView =
+        TextView(ctx).apply {
+            this.text = text
+            setTextColor(UiDesignSpec.DIALOG_SECONDARY_TEXT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            layoutParams = LinearLayout.LayoutParams(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = TvDialogs.dp(ctx, bottomDp)
+            }
+            setPadding(TvDialogs.dp(ctx, 4), 0, TvDialogs.dp(ctx, 4), 0)
+        }
+
+    private fun infoBox(ctx: Context, heading: String, body: String, widthPx: Int): LinearLayout =
+        createInfoContainer(ctx, heading, widthPx).apply {
+            addView(TextView(ctx).apply {
+                text = body
+                setTextColor(0xEBFFFFFF.toInt())
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            })
+        }
+
+    private fun buildInputSelector(ctx: Context): StateListDrawable {
+        val rad = TvDialogs.dp(ctx, 12).toFloat()
+        val focused = GradientDrawable().apply {
+            setColor(0xFF223044.toInt())
+            cornerRadius = rad
+            setStroke(TvDialogs.dp(ctx, 2).coerceAtLeast(2), Color.WHITE)
+        }
+        val idle = GradientDrawable().apply {
+            setColor(UiDesignSpec.DIALOG_INPUT_BG)
+            cornerRadius = rad
+            setStroke(TvDialogs.dp(ctx, 1).coerceAtLeast(1), 0x667FD8A0)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(IntArray(0), idle)
         }
     }
 

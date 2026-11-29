@@ -22,7 +22,6 @@ import com.will.ambienthome.data.WallpaperController
 import com.will.ambienthome.model.AmbientOverlayData
 import com.will.ambienthome.model.AppEntry
 import com.will.ambienthome.model.AppOrdering
-import com.will.ambienthome.model.AppsLayoutState
 import com.will.ambienthome.model.CustomShortcuts
 import com.will.ambienthome.model.HomeMode
 import com.will.ambienthome.model.HomeNavigation
@@ -31,17 +30,14 @@ import com.will.ambienthome.model.NowPlayingState
 import com.will.ambienthome.model.SleepTimerState
 import com.will.ambienthome.model.SystemStatus
 import com.will.ambienthome.model.TopAction
-import com.will.ambienthome.model.WolTarget
 import com.will.ambienthome.ui.HomeCanvasView
 import com.will.ambienthome.ui.TvDialogs
 import com.will.ambienthome.ui.WallpaperSurfaceView
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 
 /**
- * Ambient Home 3.0.0 — главная активность лаунчера на чистом Kotlin.
- * Оркестрация обоев выделена в WallpaperController, фичи и диалоги — в MainFeatureCoordinator.
+ * Ambient Home 3.0.2 — главная активность лаунчера на чистом Kotlin.
+ * Оркестрация обоев выделена в WallpaperController, фичи и диалоги — в MainFeatureCoordinator,
+ * чистые политики жизненного цикла — в AppLifecyclePolicy.
  */
 class MainActivity : Activity(), HomeCanvasView.Host {
 
@@ -51,9 +47,14 @@ class MainActivity : Activity(), HomeCanvasView.Host {
         const val NETWORK_DEBOUNCE_MS = 400L
     }
 
+    private data class PendingSettingsReturn(val rotateExtra: Boolean, val skipRefreshExtra: Boolean)
+
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val localIo = Executors.newSingleThreadExecutor { r -> Thread(r, "ambient-local-io").apply { isDaemon = true } }
-    private val netIo = Executors.newSingleThreadExecutor { r -> Thread(r, "ambient-net-io").apply { isDaemon = true } }
+    private val localIo = newDaemonSingleExecutor("ambient-local-io")
+    private val netIo = newDaemonSingleExecutor("ambient-net-io")
+    private val sleepMachine = SleepBlackoutMachine(requireArmedGate = true)
+    private val appRefresh = AppRefreshTracker()
+    private val dialogSlot = SafeDialogSlot<Dialog>({ d -> try { d.dismiss() } catch (_: Throwable) {} }) { resetAmbientTimer() }
 
     private lateinit var store: LauncherStore
     private lateinit var wallpaperView: WallpaperSurfaceView
@@ -72,20 +73,12 @@ class MainActivity : Activity(), HomeCanvasView.Host {
     private var sleepState: SleepTimerState = SleepTimerState()
     private var nowPlaying: NowPlayingState? = null
     private var ambientCaption: String = ""
-    private var ambientBlackout: Boolean = false
-    private var pendingSleepBlackout: Boolean = false
 
     @Volatile
     private var resumed: Boolean = false
-    @Volatile
-    private var lastPkgSeq: Int = -1
     private var loadedOnce: Boolean = false
-    private var skipNextResumeAppRefresh: Boolean = false
-    private var modeBeforeSettings: HomeMode = HomeMode.DOCK
-    private var lastLoadedWol: WolTarget? = null
-    private var lastAppliedLayout: AppsLayoutState? = null
-
-    private var activeDialog: Dialog? = null
+    private var stateBeforeSettings: LauncherState? = null
+    private var pendingSettingsReturn: PendingSettingsReturn? = null
 
     private val clockTickTask = object : Runnable {
         override fun run() {
@@ -97,12 +90,11 @@ class MainActivity : Activity(), HomeCanvasView.Host {
     }
 
     private val ambientIdleTask = Runnable {
-        if (!resumed || ambientBlackout || state.appearance.ambientTimeoutMin <= 0) return@Runnable
-        if (activeDialog?.isShowing == true) {
+        if (!resumed || sleepMachine.ambientBlackout || state.appearance.ambientTimeoutMin <= 0) return@Runnable
+        if (sleepMachine.shouldSuppressAmbientIdle(dialogSlot.isShowing, features.bootBannerText, sleepState.warningActive)) {
             resetAmbientTimer()
             return@Runnable
         }
-        ambientBlackout = false
         homeView.setAmbientMode(true)
     }
 
@@ -111,7 +103,7 @@ class MainActivity : Activity(), HomeCanvasView.Host {
         runLocalIo {
             val st = SystemStatusHelper.readSystemStatus(applicationContext)
             mainHandler.post {
-                if (!isFinishing && !isDestroyed) {
+                if (resumed && !isFinishing && !isDestroyed) {
                     lastStatus = st
                     homeView.setSystemStatus(st)
                 }
@@ -127,32 +119,23 @@ class MainActivity : Activity(), HomeCanvasView.Host {
         val initH = resources.displayMetrics.heightPixels.coerceAtLeast(720)
 
         initViewsAndControllers(initW, initH)
-        consumeSleepBlackoutExtra(intent)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        sleepMachine.onCreateIntent(consumeSleepBlackoutExtra(intent))
+        updateKeepScreenOn(!sleepMachine.pendingSleepBlackout)
         applyImmersive()
 
         LanWebRemoteService.ensurePinGenerated(store)
         LanWebRemoteService.syncRunning(this, state.features.webRemote.enabled)
-        refreshAppsAsync(preservePkg = null)
+        refreshAppsAsync(preservePkg = null, onlyIfChanged = false)
         features.checkColdBootAutoLaunch { pkg -> allApps.firstOrNull { it.packageName == pkg }?.label ?: pkg }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        activeDialog?.dismiss()
-        activeDialog = null
         state = store.readState()
-        if (consumeSleepBlackoutExtra(intent)) {
-            if (resumed) {
-                pendingSleepBlackout = false
-                enterSleepBlackout()
-            }
-            return
-        }
-        ambientBlackout = false
-        homeView.onHomePressed(state.appearance.homeMode)
-        resetAmbientTimer()
+        val hasBlackoutExtra = consumeSleepBlackoutExtra(intent)
+        if (!hasBlackoutExtra) SleepTimerController.consumePendingBlackout()
+        applyBlackoutDecision(sleepMachine.onNewIntent(hasBlackoutExtra, resumed = resumed))
     }
 
     override fun onResume() {
@@ -160,35 +143,58 @@ class MainActivity : Activity(), HomeCanvasView.Host {
         val first = !loadedOnce
         loadedOnce = true
         resumed = true
-        val blackoutOnResume = pendingSleepBlackout || consumeSleepBlackoutExtra(intent)
-        pendingSleepBlackout = false
-        ambientBlackout = blackoutOnResume
         state = store.readState()
 
+        val dec = sleepMachine.onResume(consumeSleepBlackoutExtra(intent))
+        if (dec.dismissDialog) dialogSlot.dismissCurrent()
+        updateKeepScreenOn(dec.keepScreenOn)
+
+        val settingsRet = pendingSettingsReturn
+        pendingSettingsReturn = null
+        val prevSettingsState = stateBeforeSettings
+        stateBeforeSettings = null
+        val settingsPlan = settingsRet?.let {
+            planSettingsReturn(prevSettingsState, state, it.rotateExtra, it.skipRefreshExtra, allApps.isNotEmpty())
+        }
+
         applyImmersive()
-        homeView.setAmbientMode(blackoutOnResume, forceSync = blackoutOnResume)
+        homeView.setAmbientMode(dec.enterAmbient, forceSync = dec.forceSyncAmbient)
         homeView.updateClockText()
-        homeView.applyAppearance(state.appearance.homeMode, state.appearance.showClock, forceMode = false, resetTopFocus = !first)
+        homeView.applyAppearance(
+            state.appearance.homeMode, state.appearance.showClock,
+            forceMode = settingsPlan?.forceMode == true, resetTopFocus = settingsPlan?.shouldResetTopFocus ?: !first
+        )
         homeView.requestFocus()
 
-        val skipRefresh = skipNextResumeAppRefresh
-        skipNextResumeAppRefresh = false
-        if (!first && !skipRefresh) refreshAppsAsync(preservePkg = null, onlyIfChanged = true)
+        if (settingsPlan?.syncWebRemote == true) LanWebRemoteService.syncRunning(this, state.features.webRemote.enabled)
+        when {
+            settingsPlan != null -> when {
+                settingsPlan.needsFullAppReload -> refreshAppsAsync(preservePkg = null, onlyIfChanged = false)
+                settingsPlan.needsLayoutReapplyOnly -> applyOrderedApps(preservePkg = null)
+            }
+            !first -> refreshAppsAsync(preservePkg = null, onlyIfChanged = true)
+        }
 
         wallpaperController.onResume(state)
+        if (settingsPlan?.rotateWallpaper == true) {
+            wallpaperController.requestIfNeeded(advance = true, persistImmediately = true)
+        }
         audioObserver.start()
         mediaBridge.start()
         features.onResume()
         SleepTimerController.attachListeners(
             onState = { st -> sleepState = st; pushWidgetsState() },
-            onBlackout = { enterSleepBlackout() }
+            onBlackout = {
+                SleepTimerController.consumePendingBlackout()
+                applyBlackoutDecision(sleepMachine.onSleepTimerBlackout())
+            }
         )
         LanWebRemoteService.setUiEventListener { evt -> mainHandler.post { handleRemoteEvent(evt) } }
 
         systemObservers.start()
         scheduleNetworkStatusRefresh()
         scheduleNextMinuteTick()
-        if (blackoutOnResume) mainHandler.removeCallbacks(ambientIdleTask) else resetAmbientTimer()
+        if (dec.cancelAmbientIdle) mainHandler.removeCallbacks(ambientIdleTask) else resetAmbientTimer()
         pushWidgetsState()
     }
 
@@ -207,9 +213,13 @@ class MainActivity : Activity(), HomeCanvasView.Host {
         super.onPause()
     }
 
+    override fun onStop() {
+        dialogSlot.dismissCurrent()
+        super.onStop()
+    }
+
     override fun onDestroy() {
-        activeDialog?.dismiss()
-        activeDialog = null
+        dialogSlot.dismissCurrent()
         mainHandler.removeCallbacksAndMessages(null)
         wallpaperController.onDestroy()
         features.onDestroy()
@@ -235,17 +245,9 @@ class MainActivity : Activity(), HomeCanvasView.Host {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_SETTINGS) {
-            state = store.readState()
-            val modeChanged = state.appearance.homeMode != modeBeforeSettings
-            homeView.applyAppearance(state.appearance.homeMode, state.appearance.showClock, forceMode = modeChanged, resetTopFocus = true)
-            LanWebRemoteService.syncRunning(this, state.features.webRemote.enabled)
-            skipNextResumeAppRefresh = data?.getBooleanExtra(SettingsActivity.EXTRA_SKIP_APP_REFRESH, false) == true
-            refreshAppsAsync(preservePkg = null)
-            val rotateNow = resultCode == RESULT_OK && data?.getBooleanExtra(SettingsActivity.EXTRA_ROTATE_WALLPAPER, false) == true
-            wallpaperController.syncState(state)
-            wallpaperController.requestIfNeeded(advance = rotateNow, persistImmediately = rotateNow)
-            features.refreshWeatherIfDue(force = false)
-            pushWidgetsState()
+            val skipRefresh = safeBooleanExtra(data, SettingsActivity.EXTRA_SKIP_APP_REFRESH, false)
+            val rotateNow = resultCode == RESULT_OK && safeBooleanExtra(data, SettingsActivity.EXTRA_ROTATE_WALLPAPER, false)
+            pendingSettingsReturn = PendingSettingsReturn(rotateExtra = rotateNow, skipRefreshExtra = skipRefresh)
         }
     }
 
@@ -256,7 +258,7 @@ class MainActivity : Activity(), HomeCanvasView.Host {
             features.perform(MainFeatureCoordinator.Action.WOL)
             return
         }
-        if (!AppRepository.launch(this, entry)) refreshAppsAsync(preservePkg = null)
+        if (!AppRepository.launch(this, entry)) refreshAppsAsync(preservePkg = null, onlyIfChanged = false)
     }
 
     override fun onOpenAppMenu(entry: AppEntry) {
@@ -266,16 +268,13 @@ class MainActivity : Activity(), HomeCanvasView.Host {
         val pinnedCount = visibleApps.count { it.packageName in pinnedSet }
         val isPinned = entry.packageName in pinnedSet
         val bounds = AppOrdering.computeMoveBounds(idx, visibleApps.size, pinnedCount, isPinned)
-
-        activeDialog?.dismiss()
-        var dlg: Dialog? = null
-        dlg = TvDialogs.showAppContext(
-            ctx = this, entry = entry, isPinned = isPinned,
-            canMoveLeft = bounds.canMoveLeft, canMoveRight = bounds.canMoveRight,
-            onDismiss = { if (activeDialog === dlg) { activeDialog = null; resetAmbientTimer() } },
-            listener = buildAppMenuListener()
-        )
-        activeDialog = dlg
+        dialogSlot.show(::canShowDialog) { onDismiss ->
+            TvDialogs.showAppContext(
+                ctx = this, entry = entry, isPinned = isPinned,
+                canMoveLeft = bounds.canMoveLeft, canMoveRight = bounds.canMoveRight,
+                onDismiss = onDismiss, listener = buildAppMenuListener()
+            )
+        }
     }
 
     override fun onTopAction(action: TopAction) {
@@ -286,11 +285,7 @@ class MainActivity : Activity(), HomeCanvasView.Host {
             TopAction.WIFI -> AppRepository.openWifiSettings(this)
             TopAction.QUICK_CONTROLS -> features.perform(MainFeatureCoordinator.Action.QUICK_CONTROLS)
             TopAction.ANDROID_SETTINGS -> AppRepository.openAndroidSettings(this)
-            TopAction.LAUNCHER_SETTINGS -> {
-                modeBeforeSettings = state.appearance.homeMode
-                @Suppress("DEPRECATION")
-                startActivityForResult(Intent(this, SettingsActivity::class.java), REQ_SETTINGS)
-            }
+            TopAction.LAUNCHER_SETTINGS -> openLauncherSettings()
         }
     }
 
@@ -304,17 +299,13 @@ class MainActivity : Activity(), HomeCanvasView.Host {
 
     override fun onHomeEvent(event: HomeCanvasView.HomeEvent) {
         when (event) {
-            HomeCanvasView.HomeEvent.PERSIST_DOCK_MODE -> {
-                state = store.updateAppearance { it.copy(homeMode = HomeMode.DOCK) }
-            }
+            HomeCanvasView.HomeEvent.PERSIST_DOCK_MODE -> state = store.updateAppearance { it.copy(homeMode = HomeMode.DOCK) }
             HomeCanvasView.HomeEvent.USER_ACTIVITY -> {
-                ambientBlackout = false
-                resetAmbientTimer()
+                SleepTimerController.consumePendingBlackout()
+                applyBlackoutDecision(sleepMachine.onUserActivity())
             }
             HomeCanvasView.HomeEvent.CANCEL_COUNTDOWN -> {
-                if (!features.cancelBootAutoLaunch() && sleepState.warningActive) {
-                    SleepTimerController.cancel(this)
-                }
+                if (!features.cancelBootAutoLaunch() && sleepState.warningActive) SleepTimerController.cancel(this)
             }
         }
     }
@@ -325,15 +316,12 @@ class MainActivity : Activity(), HomeCanvasView.Host {
     }
 
     override fun onAmbientClockUpdate(active: Boolean, time: String, date: String, tickCount: Int) {
+        sleepMachine.onAmbientModeReported(active)
         val overlay = AmbientOverlayData(
-            clockStyle = state.appearance.clockStyle,
-            showClock = state.appearance.showClock,
-            nightActive = wallpaperController.isNightNow(),
-            blackout = ambientBlackout,
-            weatherSummary = features.weatherSnapshot?.ambientSummary.orEmpty(),
-            sleepBadge = sleepState.badgeText,
-            caption = ambientCaption,
-            nowPlayingLine = nowPlaying?.let { "${it.displayTitle} · ${it.appLabel}" }.orEmpty()
+            clockStyle = state.appearance.clockStyle, showClock = state.appearance.showClock,
+            nightActive = wallpaperController.isNightNow(), blackout = sleepMachine.ambientBlackout,
+            weatherSummary = features.weatherSnapshot?.ambientSummary.orEmpty(), sleepBadge = sleepState.badgeText,
+            caption = ambientCaption, nowPlayingLine = formatNowPlayingAmbientLine(nowPlaying)
         )
         wallpaperView.setAmbientClock(active, time, date, tickCount, overlay)
     }
@@ -343,143 +331,139 @@ class MainActivity : Activity(), HomeCanvasView.Host {
     private fun initViewsAndControllers(initW: Int, initH: Int) {
         wallpaperView = WallpaperSurfaceView(this)
         homeView = HomeCanvasView(this, this, state.appearance.homeMode, state.appearance.showClock)
-        val root = FrameLayout(this).apply {
-            addView(wallpaperView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(homeView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        }
-        setContentView(root)
+        val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        setContentView(FrameLayout(this).apply {
+            addView(wallpaperView, lp)
+            addView(homeView, FrameLayout.LayoutParams(lp))
+        })
 
         wallpaperController = WallpaperController(applicationContext, store, mainHandler, ::runLocalIo, ::runNetIo) { bmp, cap ->
+            val captionChanged = cap != ambientCaption
             ambientCaption = cap
             wallpaperView.setWallpaper(bmp)
+            if (captionChanged && sleepMachine.inAmbientMode) homeView.setAmbientMode(true, forceSync = true)
         }
         wallpaperController.syncState(state, initW, initH)
-        audioObserver = AudioDeviceObserver(applicationContext, mainHandler) { bt ->
-            btAudioConnected = bt
-            pushWidgetsState()
-        }
-        mediaBridge = MediaSessionBridge(applicationContext, mainHandler) { np ->
-            nowPlaying = np
-            pushWidgetsState()
-        }
+        audioObserver = AudioDeviceObserver(applicationContext, mainHandler) { bt -> btAudioConnected = bt; pushWidgetsState() }
+        mediaBridge = MediaSessionBridge(applicationContext, mainHandler) { np -> nowPlaying = np; pushWidgetsState() }
         features = MainFeatureCoordinator(this, store, mainHandler, ::runLocalIo, ::runNetIo, buildFeatureCallbacks())
         systemObservers = MainSystemObservers(
-            context = this,
-            onPackagesChanged = { refreshAppsAsync(preservePkg = null) },
+            context = applicationContext, mainHandler = mainHandler,
+            onPackagesChanged = { refreshAppsAsync(preservePkg = null, onlyIfChanged = false) },
             onNetworkChanged = { scheduleNetworkStatusRefresh() }
         )
     }
 
-    private fun buildFeatureCallbacks(): MainFeatureCoordinator.Callbacks =
-        object : MainFeatureCoordinator.Callbacks {
-            override fun currentState(): LauncherState = state
-            override fun currentStatus(): SystemStatus = lastStatus
-            override fun isNightNow(): Boolean = wallpaperController.isNightNow()
-            override fun onStateMutated(next: LauncherState, refreshApps: Boolean) {
-                state = next
-                wallpaperController.syncState(state)
-                wallpaperController.requestIfNeeded(advance = false, persistImmediately = false)
-                if (refreshApps) refreshAppsAsync(preservePkg = null)
-                pushWidgetsState()
-            }
-            override fun onDialogShown(dialog: Dialog) {
-                if (activeDialog !== dialog) activeDialog?.dismiss()
-                activeDialog = dialog
-            }
-            override fun onDialogDismissed(dialog: Dialog) {
-                if (activeDialog === dialog) {
-                    activeDialog = null
-                    resetAmbientTimer()
-                }
-            }
-            override fun onEvent(event: MainFeatureCoordinator.Event, arg: String) {
-                when (event) {
-                    MainFeatureCoordinator.Event.AMBIENT_NOW -> {
-                        ambientBlackout = false
-                        homeView.setAmbientMode(true, forceSync = true)
-                    }
-                    MainFeatureCoordinator.Event.NEXT_WALLPAPER -> wallpaperController.requestIfNeeded(advance = true, persistImmediately = true)
-                    MainFeatureCoordinator.Event.WIDGETS_DIRTY -> pushWidgetsState()
-                    MainFeatureCoordinator.Event.LAUNCH_PACKAGE -> launchByPackage(arg)
-                }
-            }
+    private fun buildFeatureCallbacks(): MainFeatureCoordinator.Callbacks = object : MainFeatureCoordinator.Callbacks {
+        override fun currentState(): LauncherState = state
+        override fun currentStatus(): SystemStatus = lastStatus
+        override fun isNightNow(): Boolean = wallpaperController.isNightNow()
+        override fun isBlackoutActive(): Boolean = sleepMachine.ambientBlackout || sleepMachine.pendingSleepBlackout
+        override fun onStateMutated(next: LauncherState, refreshApps: Boolean) {
+            state = next
+            wallpaperController.syncState(state)
+            wallpaperController.requestIfNeeded(advance = false, persistImmediately = false)
+            if (refreshApps) refreshAppsAsync(preservePkg = null, onlyIfChanged = false)
+            pushWidgetsState()
         }
+        override fun showDialog(build: (() -> Unit) -> Dialog): Dialog? = dialogSlot.show(::canShowDialog, build = build)
+        override fun onEvent(event: MainFeatureCoordinator.Event, arg: String) = when (event) {
+            MainFeatureCoordinator.Event.AMBIENT_NOW -> applyBlackoutDecision(sleepMachine.onRemoteAmbientNow(resumed = canShowDialog()))
+            MainFeatureCoordinator.Event.NEXT_WALLPAPER -> wallpaperController.requestIfNeeded(advance = true, persistImmediately = true)
+            MainFeatureCoordinator.Event.WIDGETS_DIRTY -> pushWidgetsState()
+            MainFeatureCoordinator.Event.LAUNCH_PACKAGE -> launchByPackage(arg)
+        }
+    }
 
     private fun buildAppMenuListener(): TvDialogs.AppMenuListener = object : TvDialogs.AppMenuListener {
         override fun onMoveLeft(entry: AppEntry) = shiftApp(entry.packageName, -1)
         override fun onMoveRight(entry: AppEntry) = shiftApp(entry.packageName, +1)
         override fun onTogglePin(entry: AppEntry) {
-            state = store.updateAppsLayout { layout ->
-                val nextPinned = if (entry.packageName in layout.pinnedPackages) {
-                    layout.pinnedPackages - entry.packageName
-                } else listOf(entry.packageName) + layout.pinnedPackages
-                layout.copy(pinnedPackages = nextPinned)
-            }
+            state = store.updateAppsLayout { it.copy(pinnedPackages = togglePinnedPackage(it.pinnedPackages, entry.packageName)) }
             applyOrderedApps(preservePkg = entry.packageName)
         }
         override fun onOpenAppInfo(entry: AppEntry) = AppRepository.openAppInfo(this@MainActivity, entry.packageName)
         override fun onHideApp(entry: AppEntry) {
-            state = store.updateAppsLayout { it.copy(hiddenPackages = it.hiddenPackages + entry.packageName) }
+            state = store.updateAppsLayout { it.copy(hiddenPackages = hidePackage(it.hiddenPackages, entry.packageName)) }
             applyOrderedApps(preservePkg = null)
         }
     }
 
-    private fun handleRemoteEvent(evt: String) {
-        if (isFinishing || isDestroyed) return
-        when (evt) {
-            "next_wallpaper" -> wallpaperController.requestIfNeeded(advance = true, persistImmediately = true)
-            "ambient_now" -> { ambientBlackout = false; homeView.setAmbientMode(true, forceSync = true) }
-            "media_play_pause" -> mediaBridge.togglePlayPause()
-            "media_next" -> mediaBridge.skipNext()
-            "wallpaper_uploaded" -> wallpaperController.requestIfNeeded(advance = false, persistImmediately = false, forceReload = true)
-            "state_changed" -> {
-                state = store.readState()
-                wallpaperController.syncState(state)
-                wallpaperController.requestIfNeeded(advance = false, persistImmediately = false)
-                features.refreshWeatherIfDue(force = true)
-                refreshAppsAsync(preservePkg = null)
-                pushWidgetsState()
-            }
+    private fun openLauncherSettings() {
+        stateBeforeSettings = state
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(this, SettingsActivity::class.java), REQ_SETTINGS)
+        } catch (t: Throwable) {
+            stateBeforeSettings = null
+            Log.w(TAG, "Failed to open SettingsActivity", t)
         }
     }
 
-    private fun enterSleepBlackout() {
-        mainHandler.removeCallbacks(ambientIdleTask)
-        ambientBlackout = true
-        homeView.setAmbientMode(true, forceSync = true)
+    private fun handleRemoteEvent(evt: String) {
+        val active = canShowDialog()
+        val prev = state
+        val next = if (active && evt == "state_changed") store.readState() else prev
+        val plan = planRemoteEvent(evt, prev, next, resumed = active, inAmbientMode = sleepMachine.inAmbientMode)
+        if (plan.nextWallpaper) wallpaperController.requestIfNeeded(advance = true, persistImmediately = true)
+        if (plan.ambientNow) applyBlackoutDecision(sleepMachine.onRemoteAmbientNow(resumed = active))
+        if (plan.mediaPlayPause) mediaBridge.togglePlayPause()
+        if (plan.mediaNext) mediaBridge.skipNext()
+        if (plan.wallpaperUploaded) wallpaperController.requestIfNeeded(advance = false, persistImmediately = false, forceReload = true)
+        if (plan.syncWallpaper) {
+            state = next
+            homeView.applyAppearance(state.appearance.homeMode, state.appearance.showClock, forceMode = false, resetTopFocus = false)
+            wallpaperController.syncState(state)
+            wallpaperController.requestIfNeeded(advance = false, persistImmediately = false)
+        }
+        if (plan.forceWeatherRefresh) features.refreshWeatherIfDue(force = true)
+        if (plan.needsFullAppReload) refreshAppsAsync(preservePkg = null, onlyIfChanged = false)
+        else if (plan.needsLayoutReapplyOnly) applyOrderedApps(preservePkg = null)
+        if (plan.resyncAmbientClock) homeView.setAmbientMode(true, forceSync = true)
+        if (plan.pushWidgets) pushWidgetsState()
+    }
+
+    private fun applyBlackoutDecision(dec: BlackoutDecision) {
+        if (!dec.handled) return
+        if (dec.dismissDialog) dialogSlot.dismissCurrent()
+        updateKeepScreenOn(dec.keepScreenOn)
+        if (dec.cancelAmbientIdle) mainHandler.removeCallbacks(ambientIdleTask)
+        if (dec.enterAmbient) homeView.setAmbientMode(true, forceSync = dec.forceSyncAmbient)
+        if (dec.homePressed) homeView.onHomePressed(state.appearance.homeMode)
+        if (dec.resetAmbientTimer) resetAmbientTimer()
+    }
+
+    private fun updateKeepScreenOn(keepOn: Boolean) {
+        if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun consumeSleepBlackoutExtra(incoming: Intent?): Boolean {
-        if (incoming?.getBooleanExtra(SleepTimerController.EXTRA_SLEEP_BLACKOUT, false) != true) return false
-        incoming.removeExtra(SleepTimerController.EXTRA_SLEEP_BLACKOUT)
-        pendingSleepBlackout = true
+        if (!safeBooleanExtra(incoming, SleepTimerController.EXTRA_SLEEP_BLACKOUT, false)) return false
+        try { incoming?.removeExtra(SleepTimerController.EXTRA_SLEEP_BLACKOUT) } catch (_: Throwable) {}
+        if (SleepTimerController.consumePendingBlackout()) sleepMachine.armInternalBlackout()
         return true
     }
 
-    private fun pushWidgetsState() {
-        val banner = when {
-            features.bootBannerText.isNotEmpty() -> features.bootBannerText
-            sleepState.warningActive -> "Таймер сна: выключение через ${sleepState.remainingSec} с  ·  Нажмите кнопку для отмены"
-            else -> ""
-        }
-        homeView.setWidgetsState(
-            nightActive = wallpaperController.isNightNow(),
-            btConnected = btAudioConnected,
-            weather = features.weatherSnapshot,
-            sleepTimer = sleepState,
-            nowPlaying = nowPlaying,
-            countdownBanner = banner
-        )
+    private fun safeBooleanExtra(incoming: Intent?, key: String, fallback: Boolean): Boolean = try {
+        incoming?.getBooleanExtra(key, fallback) ?: fallback
+    } catch (t: Throwable) {
+        Log.w(TAG, "Ignoring malformed Intent extra $key", t)
+        fallback
     }
+
+    private fun canShowDialog(): Boolean = resumed && !isFinishing && !isDestroyed
+
+    private fun pushWidgetsState() = homeView.setWidgetsState(
+        nightActive = wallpaperController.isNightNow(), btConnected = btAudioConnected,
+        weather = features.weatherSnapshot, sleepTimer = sleepState, nowPlaying = nowPlaying,
+        countdownBanner = formatCountdownBanner(features.bootBannerText, sleepState)
+    )
 
     private fun launchByPackage(pkg: String) {
         val existing = allApps.firstOrNull { it.packageName == pkg }
-        if (existing != null) {
-            onLaunch(existing)
-            return
-        }
-        val intent = packageManager.getLeanbackLaunchIntentForPackage(pkg)
-            ?: packageManager.getLaunchIntentForPackage(pkg) ?: return
+        if (existing != null) { onLaunch(existing); return }
+        val intent = packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg) ?: return
         try {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
         } catch (t: Throwable) {
@@ -487,107 +471,83 @@ class MainActivity : Activity(), HomeCanvasView.Host {
         }
     }
 
-    private fun runLocalIo(task: () -> Unit): Boolean = submitTo(localIo, "localIo", task)
+    private fun runLocalIo(task: () -> Unit): Boolean =
+        submitGuarded(localIo, !isFinishing && !isDestroyed, { Log.w(TAG, "localIo failed", it) }, task)
 
-    private fun runNetIo(task: () -> Unit): Boolean = submitTo(netIo, "netIo", task)
-
-    private fun submitTo(exec: ExecutorService, name: String, task: () -> Unit): Boolean {
-        if (exec.isShutdown || isFinishing || isDestroyed) return false
-        return try {
-            exec.execute { try { task() } catch (t: Throwable) { Log.w(TAG, "$name task failed", t) } }
-            true
-        } catch (e: RejectedExecutionException) {
-            Log.w(TAG, "$name rejected", e)
-            false
-        }
-    }
+    private fun runNetIo(task: () -> Unit): Boolean =
+        submitGuarded(netIo, !isFinishing && !isDestroyed, { Log.w(TAG, "netIo failed", it) }, task)
 
     private fun refreshAppsAsync(preservePkg: String?, onlyIfChanged: Boolean = false) {
         val wol = state.features.wol
-        val canFastSkip = onlyIfChanged && allApps.isNotEmpty() && wol == lastLoadedWol
-        runLocalIo {
-            val unchanged = probePackagesUnchanged()
-            if (canFastSkip && unchanged) {
+        val ticket = appRefresh.beginRefresh(onlyIfChanged = onlyIfChanged, wol = wol, hasApps = allApps.isNotEmpty())
+        val submitted = runLocalIo {
+            val probe = probePackages(ticket.prevSeq)
+            if (ticket.canFastSkip && probe.unchanged) {
                 mainHandler.post {
-                    if (!isFinishing && !isDestroyed && state.layout != lastAppliedLayout) {
+                    if (!isFinishing && !isDestroyed && appRefresh.shouldReorderOnFastSkip(ticket.gen, state.layout)) {
                         applyOrderedApps(preservePkg)
                     }
                 }
                 return@runLocalIo
             }
-            val loaded = AppRepository.loadAll(applicationContext, wol)
+            val loaded = try {
+                AppRepository.loadAll(applicationContext, wol)
+            } catch (t: Throwable) {
+                Log.w(TAG, "AppRepository.loadAll failed", t)
+                appRefresh.onLoadFailed(ticket.gen)
+                return@runLocalIo
+            }
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
+                if (!appRefresh.commitLoaded(ticket.gen, probe.candidateSeq, wol, state.layout)) return@post
                 allApps = loaded
-                lastLoadedWol = wol
                 applyOrderedApps(preservePkg)
             }
         }
+        if (!submitted) appRefresh.onLoadFailed(ticket.gen)
     }
 
-    private fun probePackagesUnchanged(): Boolean {
-        val prevSeq = lastPkgSeq
-        return try {
-            val changed = packageManager.getChangedPackages(prevSeq.coerceAtLeast(0))
-            if (changed != null) {
-                lastPkgSeq = changed.sequenceNumber
-                false
-            } else if (prevSeq < 0) {
-                lastPkgSeq = 0
-                false
-            } else {
-                true
-            }
-        } catch (_: Throwable) {
-            false
-        }
+    private fun probePackages(prevSeq: Int): ProbeOutcome = try {
+        appRefresh.evaluateProbe(prevSeq, packageManager.getChangedPackages(prevSeq.coerceAtLeast(0))?.sequenceNumber)
+    } catch (_: Throwable) {
+        ProbeOutcome(unchanged = false, candidateSeq = -1)
     }
 
     private fun applyOrderedApps(preservePkg: String?) {
-        lastAppliedLayout = state.layout
+        appRefresh.commitLayoutApplied(state.layout)
         visibleApps = AppRepository.orderVisible(allApps, state.layout)
         homeView.setApps(visibleApps, state.layout.pinnedPackages.toSet(), preservePkg)
     }
 
     private fun shiftApp(pkg: String, delta: Int) {
-        val shifted = AppOrdering.shiftPackageOrder(
-            visiblePkgs = visibleApps.map { it.packageName },
-            allPinned = state.layout.pinnedPackages,
-            pkg = pkg,
-            delta = delta
-        ) ?: return
-        state = store.updateAppsLayout { layout ->
-            layout.copy(dockOrder = shifted.newDockOrder, pinnedPackages = shifted.newPinnedOrder ?: layout.pinnedPackages)
+        val shifted = AppOrdering.shiftPackageOrder(visibleApps.map { it.packageName }, state.layout.pinnedPackages, pkg, delta) ?: return
+        state = store.updateAppsLayout {
+            it.copy(dockOrder = shifted.newDockOrder, pinnedPackages = shifted.newPinnedOrder ?: it.pinnedPackages)
         }
         applyOrderedApps(preservePkg = pkg)
     }
 
     private fun scheduleNextMinuteTick() {
         mainHandler.removeCallbacks(clockTickTask)
-        if (!resumed) return
-        val delay = (60_000L - (System.currentTimeMillis() % 60_000L)) + 60L
-        mainHandler.postDelayed(clockTickTask, delay)
+        if (resumed) mainHandler.postDelayed(clockTickTask, computeMinuteTickDelayMs(System.currentTimeMillis()))
     }
 
     private fun resetAmbientTimer() {
         mainHandler.removeCallbacks(ambientIdleTask)
-        val min = state.appearance.ambientTimeoutMin
-        if (!resumed || ambientBlackout || min <= 0) return
-        mainHandler.postDelayed(ambientIdleTask, min * 60_000L)
+        if (!resumed || sleepMachine.ambientBlackout) return
+        val delay = computeAmbientIdleDelayMs(state.appearance.ambientTimeoutMin)
+        if (delay > 0L) mainHandler.postDelayed(ambientIdleTask, delay)
     }
 
     private fun scheduleNetworkStatusRefresh() {
         mainHandler.removeCallbacks(networkStatusTask)
-        if (!resumed) return
-        mainHandler.postDelayed(networkStatusTask, NETWORK_DEBOUNCE_MS)
+        if (resumed) mainHandler.postDelayed(networkStatusTask, NETWORK_DEBOUNCE_MS)
     }
 
     @Suppress("DEPRECATION")
     private fun applyImmersive() {
-        window.decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            )
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
 }

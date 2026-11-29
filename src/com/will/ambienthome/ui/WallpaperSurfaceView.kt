@@ -10,11 +10,12 @@ import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import com.will.ambienthome.model.AmbientOverlayData
+import kotlin.math.roundToInt
 
 /**
- * Выделенный SurfaceView для статичных обоев (и Ambient-часов в простое) на отдельном
- * аппаратном слое HWC. Обои и минутные тики в Ambient рисуются напрямую
- * в буфер HWC-плоскости без лишних GLES-кадров на бюджетных TV GPU (0% GPU в простое, 0 jank).
+ * Dedicated HWC SurfaceView for static wallpapers and 1x/min Ambient clock ticks (0% GPU in idle).
+ * Lifecycle-clean callback registration, single startup render (no surfaceCreated+surfaceChanged duplicate),
+ * and aspect-preserving center-crop blit with pre-allocated Rects.
  */
 class WallpaperSurfaceView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
@@ -24,11 +25,16 @@ class WallpaperSurfaceView(context: Context) : SurfaceView(context), SurfaceHold
 
     private val blitPaint = Paint()
     private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val srcRect = Rect()
     private val dstRect = Rect()
     private val clockRenderer = AmbientClockRenderer()
 
     private var currentBitmap: Bitmap? = null
     private var surfaceReady: Boolean = false
+    private var callbackRegistered: Boolean = false
+    private var lastRenderedW: Int = 0
+    private var lastRenderedH: Int = 0
+    private var contentDirty: Boolean = true
 
     private var ambientActive: Boolean = false
     private var ambientTime: String = ""
@@ -41,13 +47,14 @@ class WallpaperSurfaceView(context: Context) : SurfaceView(context), SurfaceHold
         isFocusableInTouchMode = false
         setZOrderOnTop(false)
         holder.setFormat(PixelFormat.RGBX_8888)
-        holder.addCallback(this)
+        registerCallback()
     }
 
     fun setWallpaper(bmp: Bitmap) {
         val prev = currentBitmap
         currentBitmap = bmp
-        if (surfaceReady) {
+        contentDirty = true
+        if (surfaceReady && lastRenderedW > 0 && lastRenderedH > 0) {
             renderNow()
         }
         if (prev != null && prev !== bmp && !prev.isRecycled) {
@@ -56,6 +63,8 @@ class WallpaperSurfaceView(context: Context) : SurfaceView(context), SurfaceHold
     }
 
     fun release() {
+        unregisterCallback()
+        surfaceReady = false
         val prev = currentBitmap
         currentBitmap = null
         if (prev != null && !prev.isRecycled) {
@@ -78,23 +87,57 @@ class WallpaperSurfaceView(context: Context) : SurfaceView(context), SurfaceHold
         ambientDate = date
         ambientTick = tickCount
         overlay = overlayData
-        if (changed && surfaceReady) {
-            renderNow()
+        if (changed) {
+            contentDirty = true
+            if (surfaceReady && lastRenderedW > 0 && lastRenderedH > 0) {
+                renderNow()
+            }
         }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        registerCallback()
+    }
+
+    override fun onDetachedFromWindow() {
+        unregisterCallback()
+        surfaceReady = false
+        super.onDetachedFromWindow()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
-        renderNow()
+        contentDirty = true
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         surfaceReady = true
-        renderNow()
+        if (contentDirty || width != lastRenderedW || height != lastRenderedH) {
+            lastRenderedW = width
+            lastRenderedH = height
+            renderNow()
+        }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceReady = false
+        lastRenderedW = 0
+        lastRenderedH = 0
+    }
+
+    private fun registerCallback() {
+        if (!callbackRegistered) {
+            holder.addCallback(this)
+            callbackRegistered = true
+        }
+    }
+
+    private fun unregisterCallback() {
+        if (callbackRegistered) {
+            holder.removeCallback(this)
+            callbackRegistered = false
+        }
     }
 
     private fun renderNow() {
@@ -107,6 +150,9 @@ class WallpaperSurfaceView(context: Context) : SurfaceView(context), SurfaceHold
             null
         } ?: return
         try {
+            contentDirty = false
+            lastRenderedW = canvas.width
+            lastRenderedH = canvas.height
             drawBackground(canvas)
             if (ambientActive && overlay.showClock && ambientTime.isNotEmpty()) {
                 clockRenderer.draw(canvas, ambientTime, ambientDate, ambientTick, overlay)
@@ -126,15 +172,34 @@ class WallpaperSurfaceView(context: Context) : SurfaceView(context), SurfaceHold
             return
         }
         val bmp = currentBitmap
-        if (bmp != null && !bmp.isRecycled) {
-            if (bmp.width == canvas.width && bmp.height == canvas.height) {
+        val cw = canvas.width
+        val ch = canvas.height
+        if (bmp != null && !bmp.isRecycled && cw > 0 && ch > 0) {
+            val bw = bmp.width
+            val bh = bmp.height
+            if (bw == cw && bh == ch) {
                 canvas.drawBitmap(bmp, 0f, 0f, blitPaint)
-            } else {
-                dstRect.set(0, 0, canvas.width, canvas.height)
-                canvas.drawBitmap(bmp, null, dstRect, scalePaint)
+            } else if (bw > 0 && bh > 0) {
+                computeCenterCrop(bw, bh, cw, ch, srcRect)
+                dstRect.set(0, 0, cw, ch)
+                canvas.drawBitmap(bmp, srcRect, dstRect, scalePaint)
             }
         } else {
             canvas.drawColor(0xFF0A1018.toInt())
+        }
+    }
+
+    private fun computeCenterCrop(srcW: Int, srcH: Int, dstW: Int, dstH: Int, out: Rect) {
+        val srcAspect = srcW.toFloat() / srcH.toFloat()
+        val dstAspect = dstW.toFloat() / dstH.toFloat()
+        if (srcAspect > dstAspect) {
+            val cropW = (srcH * dstAspect).roundToInt().coerceIn(1, srcW)
+            val left = (srcW - cropW) / 2
+            out.set(left, 0, left + cropW, srcH)
+        } else {
+            val cropH = (srcW / dstAspect).roundToInt().coerceIn(1, srcH)
+            val top = (srcH - cropH) / 2
+            out.set(0, top, srcW, top + cropH)
         }
     }
 }

@@ -4,6 +4,24 @@ All notable changes to **Ambient Home** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-11-29
+
+Major visual redesign (*"Obsidian Glass & Warm Cinema Horology"*) and full 6-module adversarial security, concurrency, and test-hardening release (`versionCode=21`).
+
+### Visual Redesign & 10-Foot TV Polish (`ui/`)
+- **Obsidian Glass Design System (`UiDesignSpec.kt`, `HomeSurfaceCache.kt`, `TopBarRenderer.kt`, `HomeRenderer.kt`, `row_bg.xml`):** Introduced unified smoked obsidian-glass surfaces with top-lit specular rims across Dock, App Grid, Top Bar capsules, Context/Feature dialogs, and Settings rows, all pre-baked off the UI thread (`0` per-frame allocations, `0` HWUI `.recycle()`, `0` `BlurMaskFilter`/`saveLayer`).
+- **Seamless Vignettes & Burn-In-Safe Horology (`AmbientClockRenderer.kt`, `TopBarRenderer.kt`):** Flush `(0,0)` zero-seam top-left clock scrim (`14.7:1` contrast even over sunlit alpine rock), deleted the hard-edged Ambient rectangular slab in favor of a tight feathered radial vignette (`15.7:1`), fixed Night/Blackout shadow alpha scaling, and switched the Analog sapphire watch dial to a unit-centered `RadialGradient` (`0` per-minute allocations across pixel drift).
+- **Focus Elevation, Unobstructed Dark Keyline & Vector Icons (`UiVectorIcons.kt`, `TvDialogs.kt`, `FeatureDialogs.kt`):** Added optical focus lift, accent bloom, and a `1.9u` dark inner keyline around focused tiles so white rings stay crisp on white app icons; replaced all raw color emojis in modals with 20dp aligned monochrome/tinted Canvas vector glyphs; cured the 8-tooth Settings cogwheel icon; routed all 19 dialog dismissals through `TvDialogs.safeDismiss`; added hardware Enter submission in text dialogs and `tnum` tabular numerals on clocks and weather temperatures.
+- **Android Canvas `Paint.alpha × Shader` Fix (`HomeSurfaceCache.kt`, `AmbientClockRenderer.kt`):** Reset `.alpha = 255` before all 7 `.shader =` assignments so `focusHalo` and `drawAnalogDial` never dim subsequent glass gradients on real Android HWUI.
+
+### Security, Concurrency & Reliability Hardening
+- **App Lifecycle & Blackout Spoofing Closure (`AppLifecyclePolicy.kt`, `MainActivity.kt`, `SettingsExtraHelper.kt`):** Extracted pure JVM-tested `AppLifecyclePolicy`; closed external `EXTRA_SLEEP_BLACKOUT` intent spoofing via `SleepBlackoutMachine(requireArmedGate = true)` + one-shot `SleepTimerController.consumePendingBlackout()`; replaced check-then-act refresh races with lock-free CAS `GenerationGate.invalidateIfCurrent()`; preserved freshly rotated 6-digit PINs in `mergeEnsuredPin()`; invalidated backup generations in `onPause()`.
+- **Storage, SSRF & Media Hardening (`data/`):** Added `fd.sync()` + `atomicMoveReplace()` across backups and caches; hardened `LauncherStore.sanitizeTextField()` against C0/C1/BiDi/unpaired surrogates and fixed multi-instance wallpaper index coherence; added redirect-off HTTPS/443 host validation in `WeatherClient` and URI/URL parity in `OnlineWallpaperProvider`; added `50M×1` header-bomb guard in `WallpaperRepository`; hardened `SleepTriggerState` for signed monotonic deadlines and overflow safety; hardened `MediaSessionBridge` `:`-token grant matching and redacted SSID from logs.
+- **RFC 9110/9112 Web Remote & Bridge Parity (`LanWebRemoteServer.kt`, `LanWebRemoteRouter.kt`, `LanWebRemoteService.kt`, `RootBridgeClient.kt`, `WolSender.kt`, `web_remote.html`):** Eliminated zombie `acceptLoop`, accept-thread blocking (`rejectPool`), upfront 10 MiB body OOM (8 KiB incremental read), and Slowloris bypasses; added RFC `Host`/`Allow`/`417`/`Retry-After`/wrap-safe linger and full C0/DEL header sanitization; aligned `RootBridgeClient.isValidVolumeId` & `ambient_remote_bridge.sh` to block `emulated`/`private`/`stub` volumes and protected packages case-insensitively; enforced LAN-only zero-DNS `WolSender`; eliminated PWA logout/status races via `sessionEpoch` & `latestStatusSeq`.
+
+### Verification
+- **22,890 / 22,890 automated checks PASS** across 9 suites (`8` Kotlin pure-JVM suites including new `DataServicesHardTest`, `AppLifecycleHardTest`, and `UiGeometryHardTest` + `web_remote_test.mjs` 280/280), plus **22,610 / 22,610 PASS** under Turkish locale (`tr_TR`), `jadx 1.5.7` DEX audit (`0` leaks), and live 1080p verification on HK1 RBOX K8 (RK3528, Android 13).
+
 ## [3.0.2] - 2026-11-27
 
 Performance, APK compression, and security-polish release (`versionCode=20`) eliminating every remaining per-frame `onDraw()` allocation, shrinking APK size by `23.75%` (`-974.8 KB`) via exact `1920×1080` WebP wallpapers, isolating network I/O from local UI I/O, cutting idle/resume IPC and Sleep Timer wakeups, and closing all remaining LOW audit items.

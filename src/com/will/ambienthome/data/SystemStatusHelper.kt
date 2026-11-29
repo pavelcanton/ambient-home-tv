@@ -6,13 +6,13 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
-import android.util.Log
 import com.will.ambienthome.model.DiagnosticsSnapshot
 import com.will.ambienthome.model.SystemStatus
 import com.will.ambienthome.model.WifiActionResult
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.Locale
 
 /**
  * Быстрое чтение статуса сети и системной телеметрии без запуска внешних shell-процессов на HOME.
@@ -36,7 +36,7 @@ object SystemStatusHelper {
             val net = mgr?.activeNetwork
             Triple(mgr, net, if (net != null) mgr.getNetworkCapabilities(net) else null)
         } catch (t: Throwable) {
-            Log.w(TAG, "readSystemStatus network capabilities failed", t)
+            safeLogWarn(TAG, "readSystemStatus network capabilities failed", t)
             Triple(null, null, null)
         }
 
@@ -63,16 +63,14 @@ object SystemStatusHelper {
     fun readDiagnostics(ctx: Context, preloadedStatus: SystemStatus? = null): DiagnosticsSnapshot {
         val tempC = readSocTempCFrom(File("/sys/class/thermal"))
         val (memTotalKb, memAvailKb) = readMemInfoKb()
-        val uptimeSec = readFirstLineQuiet(File("/proc/uptime"))
-            ?.substringBefore(' ')
-            ?.substringBefore('.')
-            ?.toLongOrNull() ?: 0L
+        val uptimeSec = parseUptimeSec(readFirstLineQuiet(File("/proc/uptime")))
         val cpuGov = readFirstLineQuiet(File("/sys/devices/system/cpu/cpufreq/policy0/scaling_governor"))
             ?: readFirstLineQuiet(File("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"))
             ?: ""
         val cpuFreqKhz = readFirstLineQuiet(File("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq"))
             ?: readFirstLineQuiet(File("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"))
-        val cpuFreqMhz = ((cpuFreqKhz?.toLongOrNull() ?: 0L) / 1000L).toInt().coerceAtLeast(0)
+        val cpuFreqMhz = ((cpuFreqKhz?.toLongOrNull() ?: 0L) / 1000L)
+            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
         val gpuFreqMhz = readGpuFreqMhzFrom(File("/sys/class/devfreq"))
 
         return DiagnosticsSnapshot(
@@ -87,6 +85,16 @@ object SystemStatusHelper {
         )
     }
 
+    internal fun parseUptimeSec(raw: String?): Long {
+        if (raw.isNullOrBlank()) return 0L
+        val trimmed = raw.trim()
+        val token = trimmed.takeWhile { it != ' ' && it != '\t' && it != '\r' && it != '\n' }
+        if (token.isEmpty() || token.startsWith('-')) return 0L
+        val whole = token.substringBefore('.')
+        if (whole.isEmpty() || !whole.all { it in '0'..'9' }) return 0L
+        return whole.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+    }
+
     /**
      * Универсальное чтение частоты GPU из /sys/class/devfreq (Rockchip, Amlogic, Qualcomm, MediaTek).
      * Возвращает 0, если интерфейс отсутствует или ограничен политикой SELinux.
@@ -95,13 +103,13 @@ object SystemStatusHelper {
         val primary = File(devfreqDir, "ff700000.gpu/cur_freq")
         parseDevfreqMhz(readFirstLineQuiet(primary)).let { if (it > 0) return it }
         val entries = try {
-            devfreqDir.listFiles()?.sortedBy { it.name.lowercase() }
+            devfreqDir.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) }
         } catch (_: Throwable) {
             null
         } ?: return 0
         for (dir in entries) {
             if (!dir.isDirectory) continue
-            val lower = dir.name.lowercase()
+            val lower = dir.name.lowercase(Locale.ROOT)
             if (GPU_DEVFREQ_KEYWORDS.any { lower.contains(it) }) {
                 val mhz = parseDevfreqMhz(readFirstLineQuiet(File(dir, "cur_freq")))
                 if (mhz > 0) return mhz
@@ -121,15 +129,23 @@ object SystemStatusHelper {
         } catch (_: Throwable) {
             null
         }.orEmpty()
+        if (zones.isEmpty()) {
+            val fallbackType = readFirstLineQuiet(File(thermalDir, "thermal_zone0/type"))
+                ?.lowercase(Locale.ROOT).orEmpty()
+            if (fallbackType.isNotEmpty() && THERMAL_SKIP_KEYWORDS.any { fallbackType.contains(it) }) {
+                return null
+            }
+            return parseThermalTempC(readFirstLineQuiet(File(thermalDir, "thermal_zone0/temp")))
+        }
         var firstValid: Float? = null
         for (zone in zones) {
-            val type = readFirstLineQuiet(File(zone, "type"))?.lowercase().orEmpty()
+            val type = readFirstLineQuiet(File(zone, "type"))?.lowercase(Locale.ROOT).orEmpty()
             if (type.isNotEmpty() && THERMAL_SKIP_KEYWORDS.any { type.contains(it) }) continue
             val temp = parseThermalTempC(readFirstLineQuiet(File(zone, "temp"))) ?: continue
             if (type.isNotEmpty() && THERMAL_PREFER_KEYWORDS.any { type.contains(it) }) return temp
             if (firstValid == null) firstValid = temp
         }
-        return firstValid ?: parseThermalTempC(readFirstLineQuiet(File(thermalDir, "thermal_zone0/temp")))
+        return firstValid
     }
 
     /**
@@ -142,37 +158,37 @@ object SystemStatusHelper {
         val wm = try {
             ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         } catch (t: Throwable) {
-            Log.w(TAG, "wifiAction: getSystemService(WIFI_SERVICE) failed", t)
+            safeLogWarn(TAG, "wifiAction: getSystemService(WIFI_SERVICE) failed", t)
             null
         } ?: return WifiActionResult(false, "Служба Wi-Fi недоступна")
 
         val enabled = try {
             wm.isWifiEnabled
         } catch (t: Throwable) {
-            Log.w(TAG, "wifiAction: isWifiEnabled failed", t)
+            safeLogWarn(TAG, "wifiAction: isWifiEnabled failed", t)
             false
         }
         if (!enabled) {
-            Log.i(TAG, "wifiAction: isWifiEnabled=false")
+            safeLogInfo(TAG, "wifiAction: isWifiEnabled=false")
             return WifiActionResult(false, "Wi-Fi выключен — откройте Настройки Wi-Fi Android")
         }
 
         val scanOk = try {
             wm.startScan()
         } catch (t: Throwable) {
-            Log.w(TAG, "wifiAction: startScan failed", t)
+            safeLogWarn(TAG, "wifiAction: startScan failed", t)
             false
         }
         val reconnOk = try {
             wm.reconnect()
         } catch (t: Throwable) {
-            Log.w(TAG, "wifiAction: reconnect failed", t)
+            safeLogWarn(TAG, "wifiAction: reconnect failed", t)
             false
         }
         val st = readSystemStatus(ctx)
-        Log.i(
+        safeLogInfo(
             TAG,
-            "wifiAction: enabled=$enabled startScan=$scanOk reconnect=$reconnOk connected=${st.wifiConnected} ssid=${st.ssid}"
+            "wifiAction: enabled=$enabled startScan=$scanOk reconnect=$reconnOk connected=${st.wifiConnected}"
         )
         return formatWifiActionResult(reconnOk, scanOk, st)
     }
@@ -184,11 +200,12 @@ object SystemStatusHelper {
             val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
                 ?: return emptyList()
             val display = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return emptyList()
-            display.supportedModes.map { m ->
-                Triple(m.physicalWidth, m.physicalHeight, Math.round(m.refreshRate))
-            }.distinct()
+            display.supportedModes
+                .filter { m -> m.physicalWidth > 0 && m.physicalHeight > 0 && m.refreshRate.isFinite() && m.refreshRate > 0f }
+                .map { m -> Triple(m.physicalWidth, m.physicalHeight, Math.round(m.refreshRate)) }
+                .distinct()
         } catch (t: Throwable) {
-            Log.w(TAG, "readDisplayModes failed", t)
+            safeLogWarn(TAG, "readDisplayModes failed", t)
             emptyList()
         }
     }
@@ -215,12 +232,12 @@ object SystemStatusHelper {
                 if (linkSpeed <= 0 && info.linkSpeed > 0) linkSpeed = info.linkSpeed
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "readSystemStatus wifi info failed", t)
+            safeLogWarn(TAG, "readSystemStatus wifi info failed", t)
         }
         return WifiMeta(ssid = ssid, rssi = rssi, linkSpeedMbps = linkSpeed)
     }
 
-    private fun formatWifiActionResult(
+    internal fun formatWifiActionResult(
         reconnOk: Boolean,
         scanOk: Boolean,
         st: SystemStatus
@@ -256,7 +273,7 @@ object SystemStatusHelper {
             }
             ""
         } catch (t: Throwable) {
-            Log.w(TAG, "getLinkProperties failed", t)
+            safeLogWarn(TAG, "getLinkProperties failed", t)
             ""
         }
     }
@@ -266,21 +283,29 @@ object SystemStatusHelper {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return ""
             var fallback = ""
             while (ifaces.hasMoreElements()) {
-                val ni = ifaces.nextElement()
-                if (!ni.isUp || ni.isLoopback) continue
-                val addrs = ni.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val a = addrs.nextElement()
-                    if (a is Inet4Address && !a.isLoopbackAddress) {
-                        val ip = a.hostAddress ?: continue
-                        if (ni.name == preferredIface) return ip
-                        if (fallback.isEmpty()) fallback = ip
+                val ni = try {
+                    ifaces.nextElement()
+                } catch (_: Throwable) {
+                    continue
+                }
+                try {
+                    if (!ni.isUp || ni.isLoopback) continue
+                    val addrs = ni.inetAddresses
+                    while (addrs.hasMoreElements()) {
+                        val a = addrs.nextElement()
+                        if (a is Inet4Address && !a.isLoopbackAddress) {
+                            val ip = a.hostAddress ?: continue
+                            if (ni.name == preferredIface) return ip
+                            if (fallback.isEmpty()) fallback = ip
+                        }
                     }
+                } catch (_: Throwable) {
+                    continue
                 }
             }
             fallback
         } catch (t: Throwable) {
-            Log.w(TAG, "readLocalIpv4 failed", t)
+            safeLogWarn(TAG, "readLocalIpv4 failed", t)
             ""
         }
     }
@@ -305,17 +330,23 @@ object SystemStatusHelper {
             }
         } catch (_: Throwable) {
         }
+        if (memTotalKb <= 0L) return 0L to 0L
+        if (memAvailKb < 0L) memAvailKb = 0L
+        if (memAvailKb > memTotalKb) {
+            memAvailKb = memTotalKb
+        }
         return memTotalKb to memAvailKb
     }
 
     private fun parseDevfreqMhz(raw: String?): Int {
         val v = raw?.trim()?.toLongOrNull() ?: return 0
         if (v <= 0L) return 0
-        return when {
-            v >= 10_000_000L -> (v / 1_000_000L).toInt()
-            v >= 10_000L -> (v / 1_000L).toInt()
-            else -> v.toInt()
+        val mhz = when {
+            v >= 10_000_000L -> v / 1_000_000L
+            v >= 10_000L -> v / 1_000L
+            else -> v
         }
+        return mhz.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
     private fun parseThermalTempC(raw: String?): Float? {
@@ -336,7 +367,11 @@ object SystemStatusHelper {
     private fun parseFirstLong(line: String): Long {
         val sb = StringBuilder()
         var started = false
-        for (ch in line) {
+        for (i in line.indices) {
+            val ch = line[i]
+            if (!started && ch == '-' && i + 1 < line.length && line[i + 1] in '0'..'9') {
+                return 0L
+            }
             if (ch in '0'..'9') {
                 sb.append(ch)
                 started = true

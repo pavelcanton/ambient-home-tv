@@ -2,13 +2,13 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0a0f18">
 <title>Ambient Home — Пульт</title>
 <style>
 :root{--bg:#090d14;--card:#121926;--btn:#1a2436;--btn2:#233149;--acc:#7fd8a0;--warn:#fbbf24;--err:#f87171;--txt:#f3f6fb;--mut:#8fa0b8;--bd:rgba(255,255,255,.34)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0 auto;background:var(--bg);color:var(--txt);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:12px 12px 36px;max-width:560px}
+body{margin:0 auto;background:var(--bg);color:var(--txt);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:calc(12px + env(safe-area-inset-top,0px)) calc(12px + env(safe-area-inset-right,0px)) calc(36px + env(safe-area-inset-bottom,0px)) calc(12px + env(safe-area-inset-left,0px));max-width:560px}
 h1,h2,h3{margin:0 0 8px;font-weight:600}
 h1{font-size:19px;display:flex;justify-content:space-between;align-items:center}
 .tag{font-size:12px;padding:3px 8px;border-radius:999px;background:rgba(127,216,160,.14);color:var(--acc)}
@@ -21,34 +21,36 @@ button:disabled,input:disabled{opacity:.48;cursor:not-allowed}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:14px;margin-bottom:12px}
 .mut{color:var(--mut);font-size:13px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-button{appearance:none;border:1px solid var(--bd);background:var(--btn);color:var(--txt);border-radius:12px;padding:11px 14px;font:inherit;font-weight:500;cursor:pointer;touch-action:manipulation;transition:transform .08s,background .12s}
+.row > input,.row > select{min-width:0}
+button{appearance:none;border:1px solid var(--bd);background:var(--btn);color:var(--txt);border-radius:12px;min-height:44px;padding:11px 14px;font:inherit;font-weight:500;cursor:pointer;touch-action:manipulation;transition:transform .08s,background .12s}
 button:active{transform:scale(.96);background:var(--btn2)}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .primary{background:rgba(127,216,160,.18);border-color:rgba(127,216,160,.45);color:var(--acc)}
 .danger{background:rgba(248,113,113,.15);border-color:rgba(248,113,113,.4);color:#fca5a5}
-input,select{width:100%;background:#0c121c;color:var(--txt);border:1px solid var(--bd);border-radius:11px;padding:11px 12px;font:inherit}
-.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:250px;margin:6px auto 10px}
-.dpad button{height:54px;font-size:18px}
+input,select{width:100%;min-height:44px;background:#0c121c;color:var(--txt);border:1px solid var(--bd);border-radius:11px;padding:11px 12px;font:inherit;font-size:16px}
+.dpad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-width:250px;margin:6px auto 10px}
+.dpad button{height:54px;font-size:18px;min-width:0}
 .dpad .ok{background:rgba(127,216,160,.2);border-color:rgba(127,216,160,.55);font-weight:700}
 .dpad .sp{visibility:hidden}
-.nav4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-.nav3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.nav4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.nav4 button{padding:11px 6px;min-width:0}
 .apps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .app-item{display:flex;gap:6px;align-items:center;min-width:0}
 .app-item .launch{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .app-item .kill{min-width:44px;min-height:44px;padding:10px;font-size:14px;flex-shrink:0}
 #refreshBtn{min-width:44px;min-height:44px;padding:8px 10px;font-size:16px}
 #logoutBtn{min-height:44px;padding:10px 14px;font-size:13px}
-.toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:#192334;border:1px solid rgba(127,216,160,.4);color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;display:none;z-index:99;max-width:92vw}
+.toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:#192334;border:1px solid rgba(127,216,160,.4);color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;display:none;z-index:99;max-width:92vw}
 .hidden{display:none!important}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.grid2 button{min-width:0}
 code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#bfead0}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}button:active{transform:none}}
 </style>
 </head>
 <body>
 <header>
-  <h1><span>Ambient Home 3.0.2</span><span class="tag" id="badge">LAN</span></h1>
+  <h1><span>Ambient Home 3.1.0</span><span class="tag" id="badge">LAN</span></h1>
 </header>
 
 <main>
@@ -102,7 +104,7 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
   <div class="card" id="pasteCard">
     <h3>Ввод текста (Кириллица / поиск)<span class="bridge-tag hidden" id="pasteLock">только root-мост</span></h3>
     <div class="row">
-      <input id="textInput" type="text" placeholder="Введите запрос для SmartTube / Кинопоиска…" aria-label="Текст для ввода на ТВ" style="flex:1">
+      <input id="textInput" type="text" maxlength="2000" placeholder="Введите запрос для SmartTube / Кинопоиска…" aria-label="Текст для ввода на ТВ" style="flex:1">
       <button class="primary" id="sendTextBtn" type="button">Вставить</button>
     </div>
   </div>
@@ -110,7 +112,7 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
   <div class="card">
     <h3>Быстрое управление</h3>
     <div class="grid2" style="margin-bottom:8px">
-      <button type="button" data-act="night_toggle" id="nightBtn">🎞 Ночной режим</button>
+      <button type="button" data-act="night_toggle" id="nightBtn" aria-pressed="false">🎞 Ночной режим</button>
       <button type="button" data-act="next_wallpaper">🖼 След. обои</button>
       <button type="button" data-act="ambient_now">☾ Заставка</button>
       <button type="button" data-act="wol" id="wolBtn">⚡ Включить ПК</button>
@@ -127,8 +129,8 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
       </select>
       <button class="primary" id="sleepBtn" type="button">Задать</button>
     </div>
-    <div id="afrRow" class="row hidden" style="margin-bottom:8px"></div>
-    <div id="usbRow" class="row hidden"></div>
+    <div id="afrRow" class="row hidden" role="group" aria-label="Частота обновления экрана" style="margin-bottom:8px"></div>
+    <div id="usbRow" class="row hidden" role="group" aria-label="Внешние USB-накопители"></div>
   </div>
 
   <div class="card">
@@ -162,7 +164,7 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
 </div>
 </main>
 
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 <script>
 (function(){
   const LS_KEY = 'ambient_home_pin_v3';
@@ -170,6 +172,7 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
   const ERR_MAP = {
     rate_limited: 'Слишком много попыток — подождите 15 секунд',
     unauthorized: 'Неверный или обновлённый PIN',
+    forbidden: 'Доступ разрешён только из локальной сети (LAN)',
     network_error: 'Нет связи с ТВ',
     bad_json: 'Некорректный ответ ТВ',
     payload_too_large: 'Файл слишком большой (максимум 10 МБ)',
@@ -177,11 +180,46 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     invalid_filename: 'Некорректное имя файла',
     invalid_image_magic: 'Файл не является корректным JPEG или PNG',
     invalid_afr_mode: 'Частота не поддерживается root-мостом',
+    invalid_json: 'Некорректный формат запроса',
+    invalid_keycode: 'Некорректный код клавиши',
+    invalid_text: 'Текст пустой или длиннее 2000 символов',
+    empty_text: 'Введите текст для отправки',
+    invalid_package: 'Некорректное имя пакета приложения',
+    invalid_action: 'Некорректная команда',
+    unknown_action: 'Неизвестная команда',
+    invalid_minutes: 'Некорректная длительность таймера сна',
+    invalid_volume: 'Некорректный идентификатор USB-накопителя',
+    invalid_city: 'Некорректное название города',
+    invalid_coordinates: 'Некорректные координаты города',
+    invalid_wol_name: 'Некорректное имя ПК для WOL',
+    invalid_night_hours: 'Некорректные часы ночного режима (0–23)',
+    invalid_clock_style: 'Некорректный стиль часов',
+    home_not_active: 'Откройте главный экран Ambient Home на ТВ',
     protected_package: 'Системное приложение защищено от остановки',
     forbidden_package: 'Системное приложение защищено от остановки',
     bridge_fifo_missing: 'Требуется опциональный root-мост (remote.fifo)',
     bridge_not_running: 'Root-мост не запущен (remote.fifo не отвечает)',
+    bridge_not_fifo: 'Повреждён канал root-моста (не FIFO)',
+    bridge_busy: 'Root-мост занят — повторите через секунду',
+    bridge_permission_denied: 'Нет прав доступа к root-мосту',
+    bridge_short_write: 'Неполная запись в root-мост',
+    bridge_io_error: 'Ошибка ввода-вывода root-моста',
+    invalid_verb: 'Некорректная команда root-моста',
+    invalid_line: 'Слишком длинная команда для root-моста',
     service_unavailable: 'Сервер пульта перегружен — повторите через секунду',
+    internal_error: 'Внутренняя ошибка сервера пульта',
+    header_too_large: 'Слишком большие заголовки запроса',
+    too_many_headers: 'Слишком много заголовков запроса',
+    incomplete_headers: 'Неполный HTTP-запрос',
+    invalid_headers: 'Некорректные заголовки запроса',
+    missing_host: 'Отсутствует заголовок Host',
+    empty_request: 'Пустой запрос',
+    bad_request_line: 'Некорректный HTTP-запрос',
+    expectation_failed: 'Заголовок Expect не поддерживается',
+    method_not_allowed: 'HTTP-метод не поддерживается',
+    bad_content_length: 'Некорректный размер тела запроса',
+    incomplete_body: 'Тело запроса передано не полностью',
+    not_found: 'Команда не найдена',
     city_not_found: 'Город не найден',
     invalid_mac: 'Некорректный MAC-адрес',
     app_not_found: 'Приложение не найдено',
@@ -190,48 +228,133 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     storage_write_failed: 'Не удалось сохранить обои на ТВ',
     request_timeout: 'Превышено время ожидания ответа ТВ'
   };
-  let pin = localStorage.getItem(LS_KEY) || '';
+  const OK_MAP = {
+    night_updated: 'Ночной режим обновлён',
+    next_wallpaper: 'Обои переключены',
+    ambient_now: 'Заставка запущена',
+    media_play_pause: 'Воспроизведение / пауза',
+    media_next: 'Следующий трек',
+    sleep_sent: 'Команда HDMI-сна отправлена',
+    wake_sent: 'Команда пробуждения отправлена',
+    config_saved: 'Настройки сохранены'
+  };
+  function lsGet(k){ try{ return localStorage.getItem(k) || ''; }catch(_){ return ''; } }
+  function lsSet(k, v){ try{ localStorage.setItem(k, v); }catch(_){} }
+  function lsRemove(k){ try{ localStorage.removeItem(k); }catch(_){} }
+  let pin = lsGet(LS_KEY);
+  if(!/^\d{6}$/.test(pin)) pin = '';
   const $ = id => document.getElementById(id);
   let toastTimer = null;
+  let refreshTimer = null;
+  let sessionEpoch = 0;
+  let latestStatusSeq = 0;
+  let bridgeAvail = true;
+  let wolDisabled = false;
   function showToast(msg){
     const t = $('toast'); t.textContent = msg; t.style.display = 'block';
     clearTimeout(toastTimer); toastTimer = setTimeout(()=>{ t.style.display='none'; }, 2800);
   }
   function errMsg(r, fallback){
-    const d = (r && r.data && typeof r.data === 'object') ? r.data : {};
-    if((r && r.status === 429) || d.error === 'rate_limited') return ERR_MAP.rate_limited;
-    if((r && r.status === 401) || d.error === 'unauthorized') return ERR_MAP.unauthorized;
-    if(d.error && ERR_MAP[d.error]) return ERR_MAP[d.error];
-    if(d.message && ERR_MAP[d.message]) return ERR_MAP[d.message];
-    return d.message || d.error || fallback || 'Ошибка запроса';
+    const d = (r && r.data && typeof r.data === 'object' && !Array.isArray(r.data)) ? r.data : {};
+    const errCode = typeof d.error === 'string' ? d.error : '';
+    const msgCode = typeof d.message === 'string' ? d.message : '';
+    if((r && r.status === 429) || errCode === 'rate_limited') return ERR_MAP.rate_limited;
+    if((r && r.status === 401) || errCode === 'unauthorized') return ERR_MAP.unauthorized;
+    if((r && r.status === 403) || errCode === 'forbidden') return ERR_MAP.forbidden;
+    if(r && r.status === 503 && (!errCode || errCode === 'bad_json')) return ERR_MAP.service_unavailable;
+    if(r && r.status === 408 && (!errCode || errCode === 'bad_json')) return ERR_MAP.request_timeout;
+    if(r && r.status === 413 && (!errCode || errCode === 'bad_json')) return ERR_MAP.payload_too_large;
+    if(errCode && ERR_MAP[errCode]) return ERR_MAP[errCode];
+    if(msgCode && ERR_MAP[msgCode]) return ERR_MAP[msgCode];
+    const bCode = errCode.startsWith('bridge_errno_') ? errCode : (msgCode.startsWith('bridge_errno_') ? msgCode : '');
+    if(bCode) return 'Ошибка root-моста ('+bCode.slice(13)+')';
+    return msgCode || errCode || fallback || 'Ошибка запроса';
+  }
+  function scheduleStatusRefresh(ms){
+    clearTimeout(refreshTimer);
+    const ep = sessionEpoch;
+    refreshTimer = setTimeout(()=>{
+      refreshTimer = null;
+      if(ep === sessionEpoch && pin) loadStatus(false);
+    }, ms);
   }
   function resetToLogin(errText){
-    localStorage.removeItem(LS_KEY);
+    sessionEpoch++;
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+    lsRemove(LS_KEY);
     pin = '';
     $('pinInput').value = '';
+    $('textInput').value = '';
+    $('cityIn').value = '';
+    $('macIn').value = '';
     $('appWrap').classList.add('hidden');
     $('loginCard').classList.remove('hidden');
     $('loginErr').textContent = errText || '';
+    const pinEl = $('pinInput');
+    if(pinEl && typeof pinEl.focus === 'function'){ try{ pinEl.focus(); }catch(_){} }
+  }
+  async function withBusy(btn, fn){
+    if(!btn || (btn.dataset && btn.dataset.busy === '1')) return;
+    if(btn.dataset) btn.dataset.busy = '1';
+    const prevDisabled = btn.disabled;
+    btn.disabled = true;
+    try{
+      return await fn();
+    }finally{
+      if(btn.dataset) delete btn.dataset.busy;
+      const needsBridge = btn.id === 'sendTextBtn' || (btn.dataset && btn.dataset.bridge === '1');
+      if(needsBridge) btn.disabled = !bridgeAvail;
+      else if(btn.id === 'wolBtn') btn.disabled = wolDisabled;
+      else btn.disabled = prevDisabled;
+    }
   }
   async function api(method, path, bodyObj, rawBytes, extraHeaders){
-    const headers = Object.assign({'X-Auth-Token': pin}, extraHeaders || {});
+    const reqEpoch = sessionEpoch;
+    const reqPin = pin;
+    const headers = Object.assign({'X-Auth-Token': reqPin}, extraHeaders || {});
     let body = undefined;
     if(rawBytes){ body = rawBytes; }
     else if(bodyObj !== undefined){ headers['Content-Type']='application/json'; body = JSON.stringify(bodyObj); }
-    let res;
+    const timeoutMs = rawBytes ? 30000 : 8000;
+    let ctrl = null, timer = null;
+    if(typeof AbortController === 'function'){
+      ctrl = new AbortController();
+      timer = setTimeout(()=>{ ctrl.abort(); }, timeoutMs);
+    }
     try{
-      res = await fetch(path, {method, headers, body});
-    }catch(_){
-      return {ok:false, status:0, data:{ok:false, error:'network_error', message:ERR_MAP.network_error}};
+      const opts = {method, headers, body};
+      if(ctrl) opts.signal = ctrl.signal;
+      const res = await fetch(path, opts);
+      let raw = null;
+      let parseOk = true;
+      try{
+        raw = await res.json();
+      }catch(jErr){
+        if((jErr && jErr.name === 'AbortError') || (ctrl && ctrl.signal && ctrl.signal.aborted)) throw jErr;
+        parseOk = false;
+      }
+      const isPlainObj = parseOk && raw !== null && typeof raw === 'object' && !Array.isArray(raw);
+      const data = isPlainObj ? raw : {ok:false, error:'bad_json'};
+      const stale = reqEpoch !== sessionEpoch;
+      if(res.status === 401){
+        if(!stale) resetToLogin(ERR_MAP.unauthorized);
+        return {ok:false, status:401, data, stale};
+      }
+      return {ok: !stale && isPlainObj && res.ok && data.ok !== false, status: res.status, data, stale};
+    }catch(err){
+      const stale = reqEpoch !== sessionEpoch;
+      const isAbort = (err && err.name === 'AbortError') || (ctrl && ctrl.signal && ctrl.signal.aborted);
+      if(isAbort){
+        return {ok:false, status:408, data:{ok:false, error:'request_timeout', message:ERR_MAP.request_timeout}, stale};
+      }
+      return {ok:false, status:0, data:{ok:false, error:'network_error', message:ERR_MAP.network_error}, stale};
+    }finally{
+      if(timer) clearTimeout(timer);
     }
-    const data = await res.json().catch(()=>({ok:false, error:'bad_json'}));
-    if(res.status === 401){
-      resetToLogin(ERR_MAP.unauthorized);
-      return {ok:false, status:401, data};
-    }
-    return {ok: res.ok && data.ok !== false, status: res.status, data};
   }
   function applyBridgeMode(avail){
+    bridgeAvail = avail;
     $('badge').textContent = avail ? 'Bridge OK' : 'Без root-моста';
     $('badge').className = avail ? 'tag' : 'tag warn';
     $('unrootedBanner').classList.toggle('hidden', avail);
@@ -239,15 +362,18 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     $('pasteLock').classList.toggle('hidden', avail);
     $('dpadControls').classList.toggle('bridge-off', !avail);
     document.querySelectorAll('button[data-key],button[data-bridge]').forEach(b => {
-      b.disabled = !avail;
+      b.disabled = !avail || (b.dataset && b.dataset.busy === '1');
       b.title = avail ? '' : ERR_MAP.bridge_fifo_missing;
     });
     $('textInput').disabled = !avail;
-    $('sendTextBtn').disabled = !avail;
+    $('sendTextBtn').disabled = !avail || ($('sendTextBtn').dataset && $('sendTextBtn').dataset.busy === '1');
     $('appsHeading').textContent = avail ? 'Приложения (запуск / ✕ остановка)' : 'Приложения (запуск)';
   }
   async function loadStatus(showErrToast){
+    const ep = sessionEpoch;
+    const seq = ++latestStatusSeq;
     const r = await api('GET', '/api/status');
+    if(ep !== sessionEpoch || seq !== latestStatusSeq) return false;
     if(!r.ok){
       const msg = errMsg(r, 'Не удалось загрузить статус');
       if(!$('loginCard').classList.contains('hidden')){
@@ -263,52 +389,73 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     $('appWrap').classList.remove('hidden');
     const avail = !!data.bridgeAvailable;
     applyBridgeMode(avail);
-    const t = data.telemetry || {};
-    $('telNet').textContent = (t.ssid ? 'Wi-Fi: '+t.ssid : 'LAN') + (t.ip ? ' · '+t.ip : '') + (t.rssi > -120 ? ' · '+t.rssi+' dBm' : '');
+    const t = (data.telemetry && typeof data.telemetry === 'object' && !Array.isArray(data.telemetry)) ? data.telemetry : {};
+    const rssiOk = typeof t.rssi === 'number' && Number.isFinite(t.rssi) && t.rssi > -120;
+    $('telNet').textContent = (t.ssid ? 'Wi-Fi: '+t.ssid : 'LAN') + (t.ip ? ' · '+t.ip : '') + (rssiOk ? ' · '+t.rssi+' dBm' : '');
     const hw = [];
-    if(typeof t.socTempC === 'number') hw.push('SoC '+t.socTempC.toFixed(1)+'°C');
-    if(t.cpuFreqMhz > 0) hw.push('CPU '+t.cpuFreqMhz+' МГц');
-    if(t.gpuFreqMhz > 0) hw.push('GPU '+t.gpuFreqMhz+' МГц');
-    if(t.memTotalMb > 0) hw.push('RAM '+(t.memAvailMb||0)+'/'+t.memTotalMb+' МБ');
-    if((t.uptimeSec||0) > 0){
+    if(typeof t.socTempC === 'number' && Number.isFinite(t.socTempC)) hw.push('SoC '+t.socTempC.toFixed(1)+'°C');
+    if(typeof t.cpuFreqMhz === 'number' && Number.isFinite(t.cpuFreqMhz) && t.cpuFreqMhz > 0) hw.push('CPU '+t.cpuFreqMhz+' МГц');
+    if(typeof t.gpuFreqMhz === 'number' && Number.isFinite(t.gpuFreqMhz) && t.gpuFreqMhz > 0) hw.push('GPU '+t.gpuFreqMhz+' МГц');
+    if(typeof t.memTotalMb === 'number' && Number.isFinite(t.memTotalMb) && t.memTotalMb > 0){
+      const availMb = (typeof t.memAvailMb === 'number' && Number.isFinite(t.memAvailMb)) ? t.memAvailMb : 0;
+      hw.push('RAM '+availMb+'/'+t.memTotalMb+' МБ');
+    }
+    if(typeof t.uptimeSec === 'number' && Number.isFinite(t.uptimeSec) && t.uptimeSec > 0){
       const upH = Math.floor(t.uptimeSec/3600), upM = Math.floor((t.uptimeSec%3600)/60);
       hw.push(upH+'ч '+upM+'м');
     }
     $('telHw').textContent = hw.length ? hw.join(' · ') : 'Системные датчики ограничены Android';
     const parts = [];
     if(data.nightLabel) parts.push('Ночь: '+data.nightLabel);
-    if(data.sleepActive) parts.push('Сон: '+data.sleepBadge);
-    if(data.weatherSummary) parts.push('Погода: '+data.weatherCity+' '+data.weatherSummary);
+    if(data.sleepActive) parts.push('Сон: '+(data.sleepBadge ? data.sleepBadge : 'активен'));
+    if(data.weatherSummary) parts.push('Погода: '+(data.weatherCity ? data.weatherCity+' ' : '')+data.weatherSummary);
     $('telMeta').textContent = parts.join('  ·  ');
-    $('nightBtn').textContent = data.nightActive ? '🎞 Ночь: ВКЛ' : '🎞 Ночь: ВЫКЛ';
-    if(data.weatherCity && !$('cityIn').value) $('cityIn').value = data.weatherCity;
-    if(data.wolMac && !$('macIn').value) $('macIn').value = data.wolMac;
-    renderApps(data.apps || [], avail);
-    renderAfr(avail ? (data.displayModes || []) : []);
-    renderUsb(avail ? (data.usb || []) : []);
+    const nightOn = !!data.nightActive;
+    $('nightBtn').textContent = nightOn ? '🎞 Ночь: ВКЛ' : '🎞 Ночь: ВЫКЛ';
+    $('nightBtn').setAttribute('aria-pressed', nightOn ? 'true' : 'false');
+    wolDisabled = data.wolConfigured === false;
+    const wolBtn = $('wolBtn');
+    if(wolBtn){
+      wolBtn.disabled = wolDisabled || (wolBtn.dataset && wolBtn.dataset.busy === '1');
+      wolBtn.title = wolDisabled ? 'Сначала задайте MAC-адрес ПК в настройках ниже' : '';
+    }
+    const activeEl = (typeof document !== 'undefined' && 'activeElement' in document) ? document.activeElement : null;
+    if(typeof data.weatherCity === 'string' && activeEl !== $('cityIn')) $('cityIn').value = data.weatherCity;
+    if(typeof data.wolMac === 'string' && activeEl !== $('macIn')) $('macIn').value = data.wolMac;
+    renderApps(data.apps, avail);
+    renderAfr(avail ? data.displayModes : []);
+    renderUsb(avail ? data.usb : []);
     return true;
   }
-  function renderApps(list, bridgeAvail){
+  function renderApps(list, avail){
     const box = $('appsBox'); box.textContent = '';
+    if(!Array.isArray(list)) return;
     list.forEach(a => {
-      const appName = a.label || a.package;
+      if(!a || typeof a !== 'object') return;
+      const pkg = typeof a.package === 'string' ? a.package : '';
+      if(!pkg) return;
+      const appName = (typeof a.label === 'string' && a.label) ? a.label : pkg;
       const wrap = document.createElement('div'); wrap.className = 'app-item';
       const b1 = document.createElement('button'); b1.type = 'button'; b1.className = 'launch'; b1.textContent = appName;
       b1.onclick = async ()=>{
-        const r = await api('POST','/api/launch',{package:a.package});
+        const r = await api('POST','/api/launch',{package:pkg});
+        if(r.stale) return;
         if(r.ok) showToast('Запуск: '+appName);
         else if(r.status !== 401) showToast(errMsg(r, 'Не удалось запустить'));
       };
       wrap.appendChild(b1);
-      if(!a.virtual && bridgeAvail){
+      if(!a.virtual && avail){
         const b2 = document.createElement('button'); b2.type = 'button'; b2.className = 'kill danger'; b2.textContent = '✕';
         b2.title = 'Остановить приложение';
         b2.setAttribute('aria-label', 'Остановить '+appName);
-        b2.onclick = async ()=>{
+        b2.onclick = ()=>{
           if(!confirm('Остановить '+appName+'?')) return;
-          const r = await api('POST','/api/forcestop',{package:a.package});
-          if(r.ok) showToast('Остановлено');
-          else if(r.status !== 401) showToast(errMsg(r, 'Не удалось остановить'));
+          return withBusy(b2, async ()=>{
+            const r = await api('POST','/api/forcestop',{package:pkg});
+            if(r.stale) return;
+            if(r.ok) showToast('Остановлено');
+            else if(r.status !== 401) showToast(errMsg(r, 'Не удалось остановить'));
+          });
         };
         wrap.appendChild(b2);
       }
@@ -317,33 +464,64 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
   }
   function renderAfr(modes){
     const row = $('afrRow'); row.textContent = '';
-    const rates = Array.from(new Set(modes.map(m=>Math.round(Number(m.fps)||0)).filter(f=>ALLOWED_AFR.has(f)))).sort((a,b)=>a-b);
+    const safeModes = Array.isArray(modes) ? modes : [];
+    const rates = Array.from(new Set(safeModes.filter(m=>m && typeof m === 'object').map(m=>Math.round(Number(m.fps)||0)).filter(f=>ALLOWED_AFR.has(f)))).sort((a,b)=>a-b);
     if(rates.length <= 1){ row.classList.add('hidden'); return; }
     row.classList.remove('hidden');
     [0].concat(rates).forEach(fps => {
       const b = document.createElement('button'); b.type = 'button'; b.textContent = fps===0 ? 'AFR Авто' : fps+' Гц';
-      b.onclick = async ()=>{
+      b.onclick = ()=> withBusy(b, async ()=>{
         const r = await api('POST','/api/action',{action:'afr',fps});
+        if(r.stale) return;
         if(r.ok) showToast(b.textContent);
         else if(r.status !== 401) showToast(errMsg(r, 'Ошибка переключения частоты'));
-      };
+      });
       row.appendChild(b);
     });
   }
   function renderUsb(vols){
     const row = $('usbRow'); row.textContent = '';
-    if(!vols.length){ row.classList.add('hidden'); return; }
+    const safeVols = Array.isArray(vols) ? vols.filter(v=>v && typeof v === 'object' && typeof v.id === 'string' && v.id) : [];
+    if(!safeVols.length){ row.classList.add('hidden'); return; }
     row.classList.remove('hidden');
-    vols.forEach(v => {
-      const b = document.createElement('button'); b.type = 'button'; b.textContent = '⏏ Извлечь '+v.label;
-      b.onclick = async ()=>{
+    safeVols.forEach(v => {
+      const label = (typeof v.label === 'string' && v.label) ? v.label : v.id;
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = '⏏ Извлечь '+label;
+      b.onclick = ()=> withBusy(b, async ()=>{
         const r = await api('POST','/api/action',{action:'usb_eject',volume:v.id});
+        if(r.stale) return;
         if(r.ok) showToast('USB извлечён');
         else if(r.status !== 401) showToast(errMsg(r, 'Ошибка извлечения USB'));
-        await loadStatus(false);
-      };
+        if(r.status !== 401) await loadStatus(false);
+      });
       row.appendChild(b);
     });
+  }
+  function detectUploadExt(bytes, file){
+    if(bytes.length >= 8 && bytes[0]===0x89 && bytes[1]===0x50 && bytes[2]===0x4E && bytes[3]===0x47 &&
+       bytes[4]===0x0D && bytes[5]===0x0A && bytes[6]===0x1A && bytes[7]===0x0A) return 'png';
+    if(bytes.length >= 3 && bytes[0]===0xFF && bytes[1]===0xD8 && bytes[2]===0xFF) return 'jpg';
+    const mime = (file && typeof file.type === 'string') ? file.type.trim().toLowerCase() : '';
+    if(mime === 'image/png') return 'png';
+    const fname = (file && typeof file.name === 'string') ? file.name : '';
+    const dot = fname.lastIndexOf('.');
+    if(dot >= 0 && fname.slice(dot + 1).toLowerCase() === 'png') return 'png';
+    return 'jpg';
+  }
+  function isKnownBadImage(bytes, file){
+    const mime = (file && typeof file.type === 'string') ? file.type.trim().toLowerCase() : '';
+    if(mime && mime !== 'image/jpeg' && mime !== 'image/jpg' && mime !== 'image/png' && mime !== 'application/octet-stream'){
+      return true;
+    }
+    if(bytes.length >= 4){
+      const b0=bytes[0], b1=bytes[1], b2=bytes[2], b3=bytes[3];
+      if(b0===0x52 && b1===0x49 && b2===0x46 && b3===0x46) return true;
+      if(b0===0x47 && b1===0x49 && b2===0x46 && b3===0x38) return true;
+      if(b0===0x25 && b1===0x50 && b2===0x44 && b3===0x46) return true;
+    }
+    let i = 0;
+    while(i < bytes.length && i < 16 && (bytes[i]===0x20 || bytes[i]===0x09 || bytes[i]===0x0A || bytes[i]===0x0D)) i++;
+    return i < bytes.length && bytes[i] === 0x3C;
   }
   function bindEnter(inputId, btnId){
     $(inputId).addEventListener('keydown', e => {
@@ -353,87 +531,103 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
   document.querySelectorAll('button[data-key]').forEach(b => {
     b.onclick = async ()=>{
       const r = await api('POST','/api/key',{code:Number(b.dataset.key)});
-      if(!r.ok && r.status !== 401) showToast(errMsg(r, 'Ошибка отправки клавиши'));
+      if(!r.stale && !r.ok && r.status !== 401) showToast(errMsg(r, 'Ошибка отправки клавиши'));
     };
   });
   document.querySelectorAll('button[data-act]').forEach(b => {
-    b.onclick = async ()=>{
+    b.onclick = ()=> withBusy(b, async ()=>{
       const r = await api('POST','/api/action',{action:b.dataset.act});
+      if(r.stale) return;
       if(r.ok){
-        showToast('Готово: '+(r.data.message||'ok'));
-        setTimeout(()=>{ loadStatus(false); }, 350);
+        const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
+        showToast(OK_MAP[rawMsg] || (rawMsg ? 'Готово: '+rawMsg : 'Готово'));
+        scheduleStatusRefresh(350);
       } else if(r.status !== 401){
         showToast(errMsg(r, 'Ошибка выполнения действия'));
       }
-    };
+    });
   });
-  $('pinBtn').onclick = async ()=>{
+  $('pinBtn').onclick = ()=> withBusy($('pinBtn'), async ()=>{
     const v = $('pinInput').value.trim();
     if(!/^\d{6}$/.test(v)){ $('loginErr').textContent='Нужно 6 цифр'; return; }
+    sessionEpoch++;
+    const reqEpoch = sessionEpoch;
     pin = v; $('loginErr').textContent='';
     const ok = await loadStatus(false);
-    if(ok){ localStorage.setItem(LS_KEY, pin); }
-  };
-  $('sendTextBtn').onclick = async ()=>{
+    if(ok && reqEpoch === sessionEpoch){ lsSet(LS_KEY, v); }
+  });
+  $('sendTextBtn').onclick = ()=> withBusy($('sendTextBtn'), async ()=>{
     const txt = $('textInput').value; if(!txt) return;
     const r = await api('POST','/api/text',{text:txt});
+    if(r.stale) return;
     if(r.ok){ $('textInput').value=''; showToast('Текст вставлен на ТВ'); }
     else if(r.status !== 401) showToast(errMsg(r, 'Ошибка отправки текста'));
-  };
-  $('sleepBtn').onclick = async ()=>{
+  });
+  $('sleepBtn').onclick = ()=> withBusy($('sleepBtn'), async ()=>{
     const mins = Number($('sleepSel').value);
     const r = await api('POST','/api/action',{action:'sleep_timer',minutes:mins});
+    if(r.stale) return;
     if(r.ok){
       showToast(mins ? 'Таймер сна: '+mins+' мин' : 'Таймер отключён');
-      setTimeout(()=>{ loadStatus(false); }, 300);
+      scheduleStatusRefresh(300);
     } else if(r.status !== 401){
       showToast(errMsg(r, 'Ошибка таймера сна'));
     }
-  };
+  });
   $('wpUploadBtn').onclick = async ()=>{
     const btn = $('wpUploadBtn');
-    const f = $('wpFile').files[0];
+    if(btn.disabled) return;
+    const files = $('wpFile').files;
+    const f = (files && files.length > 0) ? files[0] : null;
     if(!f){ showToast('Выберите JPEG или PNG'); return; }
     if(f.size === 0){ showToast(ERR_MAP.empty_upload); return; }
     if(f.size > 10*1024*1024){ showToast('Файл больше 10 МБ'); return; }
-    const ext = (f.name.split('.').pop()||'jpg').toLowerCase();
-    const safe = 'web_'+Date.now()+'.'+(ext==='png'?'png':'jpg');
     btn.disabled = true; btn.textContent = 'Загрузка…';
     try{
       let buf;
       try{ buf = await f.arrayBuffer(); }catch(_){ showToast('Не удалось прочитать файл'); return; }
+      const bytes = new Uint8Array(buf);
+      if(isKnownBadImage(bytes, f)){
+        showToast(ERR_MAP.invalid_image_magic);
+        return;
+      }
+      const ext = detectUploadExt(bytes, f);
+      const safe = 'web_'+Date.now()+'.'+ext;
       const r = await api('POST','/api/wallpaper', undefined, buf, {'X-Filename': safe, 'Content-Type':'application/octet-stream'});
-      if(r.ok) showToast('Обои загружены!');
+      if(r.stale) return;
+      if(r.ok){ $('wpFile').value = ''; showToast('Обои загружены!'); }
       else if(r.status !== 401) showToast(errMsg(r, 'Ошибка загрузки обоев'));
     }finally{
       btn.disabled = false; btn.textContent = 'Загрузить';
     }
   };
-  $('saveCityBtn').onclick = async ()=>{
+  $('saveCityBtn').onclick = ()=> withBusy($('saveCityBtn'), async ()=>{
     const r = await api('POST','/api/config',{weatherCity:$('cityIn').value.trim()});
+    if(r.stale) return;
     if(r.ok){
       showToast('Город сохранён');
-      setTimeout(()=>{ loadStatus(false); }, 600);
+      scheduleStatusRefresh(600);
     } else if(r.status !== 401){
       showToast(errMsg(r, 'Город не найден'));
     }
-  };
-  $('saveMacBtn').onclick = async ()=>{
+  });
+  $('saveMacBtn').onclick = ()=> withBusy($('saveMacBtn'), async ()=>{
     const r = await api('POST','/api/config',{wolMac:$('macIn').value.trim()});
+    if(r.stale) return;
     if(r.ok){
       showToast('MAC сохранён');
-      setTimeout(()=>{ loadStatus(false); }, 400);
+      scheduleStatusRefresh(400);
     } else if(r.status !== 401){
       showToast(errMsg(r, 'Некорректный MAC-адрес'));
     }
-  };
-  $('refreshBtn').onclick = ()=>{ loadStatus(true); };
+  });
+  $('refreshBtn').onclick = ()=> withBusy($('refreshBtn'), ()=> loadStatus(true));
   $('logoutBtn').onclick = ()=>{ resetToLogin(''); };
   bindEnter('pinInput', 'pinBtn');
   bindEnter('textInput', 'sendTextBtn');
   bindEnter('cityIn', 'saveCityBtn');
   bindEnter('macIn', 'saveMacBtn');
-  if(pin.length === 6){ $('pinInput').value = pin; loadStatus(false); }
+  if(/^\d{6}$/.test(pin)){ $('pinInput').value = pin; loadStatus(false); }
 })();
 </script>
 </body>

@@ -25,7 +25,7 @@ import com.will.ambienthome.ui.FeatureDialogs
 import com.will.ambienthome.ui.TvDialogs
 
 /**
- * Координатор интерактивных фич главного экрана Ambient Home 3.0.0:
+ * Координатор интерактивных фич главного экрана Ambient Home 3.0.2:
  * Quick Control Sheet, Погода (обновление раз в 45 мин при активном HOME + диалог),
  * Таймер сна, Web-пульт (URL+PIN), Wake-on-LAN и Wi-Fi-aware холодный автозапуск.
  */
@@ -45,9 +45,9 @@ internal class MainFeatureCoordinator(
         fun currentState(): LauncherState
         fun currentStatus(): SystemStatus
         fun isNightNow(): Boolean
+        fun isBlackoutActive(): Boolean
         fun onStateMutated(next: LauncherState, refreshApps: Boolean = false)
-        fun onDialogShown(dialog: Dialog)
-        fun onDialogDismissed(dialog: Dialog)
+        fun showDialog(build: (() -> Unit) -> Dialog): Dialog?
         fun onEvent(event: Event, arg: String = "")
     }
 
@@ -55,6 +55,10 @@ internal class MainFeatureCoordinator(
         private set
     var bootBannerText: String = ""
         private set
+
+    private val bootGen = GenerationGate()
+    private val weatherGuard = WeatherSyncGuard()
+    private val citySearchGen = GenerationGate()
 
     private var bootPendingPkg: String = ""
     private var bootPendingLabel: String = ""
@@ -73,7 +77,11 @@ internal class MainFeatureCoordinator(
 
     private val bootTickTask = object : Runnable {
         override fun run() {
-            if (bootPendingPkg.isEmpty()) return
+            if (!resumed || activity.isFinishing || activity.isDestroyed || bootPendingPkg.isEmpty()) return
+            if (host.isBlackoutActive()) {
+                cancelBootAutoLaunch()
+                return
+            }
             val now = SystemClock.uptimeMillis()
             if (bootWaitingWifi) {
                 val online = host.currentStatus().isOnline
@@ -109,6 +117,8 @@ internal class MainFeatureCoordinator(
 
     fun onPause() {
         resumed = false
+        bootGen.invalidate()
+        citySearchGen.invalidate()
         mainHandler.removeCallbacks(weatherRefreshTask)
         mainHandler.removeCallbacks(bootTickTask)
         bootPendingPkg = ""
@@ -117,18 +127,26 @@ internal class MainFeatureCoordinator(
 
     fun onDestroy() {
         resumed = false
+        bootGen.invalidate()
+        weatherGuard.onDisabled()
+        citySearchGen.invalidate()
         mainHandler.removeCallbacks(weatherRefreshTask)
         mainHandler.removeCallbacks(bootTickTask)
+        bootPendingPkg = ""
+        bootBannerText = ""
     }
 
     fun checkColdBootAutoLaunch(resolveLabel: (String) -> String) {
         val cfg = host.currentState().features.bootAutoLaunch
         if (!cfg.enabled || cfg.packageName.isBlank()) return
+        val gen = bootGen.next()
         ioRunner {
             val bootId = SystemStatusHelper.readBootId()
             if (!BootAutoLaunch.shouldTrigger(bootId, cfg)) return@ioRunner
             mainHandler.post {
-                if (activity.isFinishing || activity.isDestroyed) return@post
+                if (!resumed || activity.isFinishing || activity.isDestroyed || !bootGen.isCurrent(gen) || host.isBlackoutActive()) {
+                    return@post
+                }
                 val updated = store.updateFeatures { f ->
                     f.copy(bootAutoLaunch = f.bootAutoLaunch.copy(lastHandledBootId = bootId))
                 }
@@ -145,6 +163,7 @@ internal class MainFeatureCoordinator(
 
     fun cancelBootAutoLaunch(): Boolean {
         if (bootPendingPkg.isEmpty()) return false
+        bootGen.invalidate()
         bootPendingPkg = ""
         bootBannerText = ""
         mainHandler.removeCallbacks(bootTickTask)
@@ -164,23 +183,30 @@ internal class MainFeatureCoordinator(
     fun refreshWeatherIfDue(force: Boolean) {
         val cfg = host.currentState().features.weather
         if (!cfg.isConfigured) {
+            weatherGuard.onDisabled()
             if (weatherSnapshot != null) {
                 weatherSnapshot = null
                 host.onEvent(Event.WIDGETS_DIRTY)
             }
             return
         }
-        WeatherClient.getCached(cfg)?.let {
-            if (weatherSnapshot != it) {
-                weatherSnapshot = it
+        val cached = WeatherClient.getCached(cfg)
+        if (cached != null) {
+            if (weatherSnapshot != cached) {
+                weatherSnapshot = cached
                 host.onEvent(Event.WIDGETS_DIRTY)
             }
+        } else if (weatherGuard.shouldEvictCachedOnSwitch(weatherSnapshot?.cityName, cfg, hasCacheHit = false)) {
+            weatherSnapshot = null
+            host.onEvent(Event.WIDGETS_DIRTY)
         }
         if (!force && !WeatherClient.isStale(cfg)) return
+        val token = weatherGuard.beginFetch()
         netRunner {
             val fresh = WeatherClient.fetchForecast(cfg, force = force)
             mainHandler.post {
                 if (activity.isFinishing || activity.isDestroyed) return@post
+                if (!weatherGuard.canApplyResult(token, cfg, host.currentState().features.weather)) return@post
                 if (fresh != null) {
                     weatherSnapshot = fresh
                     host.onEvent(Event.WIDGETS_DIRTY)
@@ -200,19 +226,18 @@ internal class MainFeatureCoordinator(
 
     private fun openQuickControls() {
         val st = host.currentState()
-        val pin = LanWebRemoteService.ensurePinGenerated(store)
-        val ip = host.currentStatus().ip.ifEmpty { "<IP ТВ>" }
+        val pin = st.features.webRemote.pin.ifBlank { LanWebRemoteService.ensurePinGenerated(store) }
         val sleep = SleepTimerController.currentState()
         val qc = QuickControlState(
             nightActive = host.isNightNow(),
             nightLabel = NightSchedule.describeStatus(st.features.night, host.isNightNow()),
-            sleepLabel = if (sleep.active) "осталось ${sleep.badgeText}" else "Выкл",
+            sleepLabel = formatSleepLabel(sleep),
             webRemoteEnabled = st.features.webRemote.enabled,
-            webRemoteUrl = "http://$ip:${st.features.webRemote.port}",
+            webRemoteUrl = formatWebRemoteUrl(host.currentStatus().ip, st.features.webRemote.port),
             webRemotePin = pin,
-            usbVolumes = AudioDeviceObserver.listExternalUsbVolumes(activity)
+            usbVolumes = AudioDeviceObserver.listExternalUsbVolumes(activity.applicationContext)
         )
-        showManaged { onDismiss ->
+        host.showDialog { onDismiss ->
             TvDialogs.showQuickControls(
                 ctx = activity,
                 state = qc,
@@ -236,7 +261,7 @@ internal class MainFeatureCoordinator(
             openCityPicker()
             return
         }
-        showManaged { onDismiss ->
+        host.showDialog { onDismiss ->
             FeatureDialogs.showWeatherForecast(
                 ctx = activity,
                 snap = snap,
@@ -249,14 +274,15 @@ internal class MainFeatureCoordinator(
 
     private fun openSleepPicker() {
         val st = host.currentState()
-        showManaged { onDismiss ->
+        val appCtx = activity.applicationContext
+        host.showDialog { onDismiss ->
             FeatureDialogs.showSleepTimerPicker(
                 ctx = activity,
                 current = SleepTimerController.currentState(),
                 hdmiOffEnabled = st.features.sleepHdmiOff,
-                bridgeAvailable = RootBridgeClient.isAvailable(activity),
+                bridgeAvailable = RootBridgeClient.isAvailable(appCtx),
                 onPickMinutes = { mins ->
-                    SleepTimerController.startTimer(activity, mins)
+                    SleepTimerController.startTimer(appCtx, mins)
                     toast(if (mins > 0) "Таймер сна: $mins мин" else "Таймер сна выключен")
                 },
                 onToggleHdmiOff = {
@@ -271,20 +297,23 @@ internal class MainFeatureCoordinator(
 
     private fun openCityPicker() {
         val cur = host.currentState().features.weather.cityName
-        showManaged { onDismiss ->
+        host.showDialog { onDismiss ->
             FeatureDialogs.showCityPicker(
                 ctx = activity,
                 presets = WeatherClient.RU_CITY_PRESETS,
                 currentCity = cur,
                 onPick = { city ->
+                    citySearchGen.invalidate()
                     val next = store.updateFeatures { it.copy(weather = WeatherConfig(city.name, city.lat, city.lon)) }
                     host.onStateMutated(next)
                     refreshWeatherIfDue(force = true)
                 },
                 onSearchPrompt = { openCitySearchInput() },
                 onDisable = {
-                    val next = store.updateFeatures { it.copy(weather = WeatherConfig()) }
+                    citySearchGen.invalidate()
+                    weatherGuard.onDisabled()
                     weatherSnapshot = null
+                    val next = store.updateFeatures { it.copy(weather = WeatherConfig()) }
                     host.onStateMutated(next)
                 },
                 onDismiss = onDismiss
@@ -293,26 +322,36 @@ internal class MainFeatureCoordinator(
     }
 
     private fun openCitySearchInput() {
-        showManaged { onDismiss ->
+        host.showDialog { onDismiss ->
             FeatureDialogs.showTextInput(
                 ctx = activity,
                 title = "Поиск города (Open-Meteo)",
                 hint = "Например: Москва или Казань",
                 initialValue = host.currentState().features.weather.cityName,
-                onSubmit = { query ->
-                    if (query.length < 2) return@showTextInput
+                onSubmit = { raw ->
+                    val query = validateCitySearchQuery(raw)
+                    if (query == null) {
+                        toast("Введите минимум 2 символа")
+                        return@showTextInput
+                    }
+                    toast("Поиск города…")
+                    val searchToken = citySearchGen.next()
                     netRunner {
                         val found = WeatherClient.searchCity(query).firstOrNull()
                         mainHandler.post {
-                            if (activity.isFinishing || activity.isDestroyed) return@post
+                            if (!resumed || activity.isFinishing || activity.isDestroyed || !citySearchGen.isCurrent(searchToken)) {
+                                return@post
+                            }
                             if (found != null) {
                                 val next = store.updateFeatures {
                                     it.copy(weather = WeatherConfig(found.name, found.lat, found.lon))
                                 }
                                 host.onStateMutated(next)
                                 refreshWeatherIfDue(force = true)
-                                toast("Город: ${found.name}")
-                            } else toast("Город не найден")
+                                toast("Выбран город: ${found.name}")
+                            } else {
+                                toast("Город не найден")
+                            }
                         }
                     }
                 },
@@ -323,10 +362,9 @@ internal class MainFeatureCoordinator(
 
     private fun openWebRemoteDialog() {
         val st = host.currentState()
-        val pin = LanWebRemoteService.ensurePinGenerated(store)
-        val ip = host.currentStatus().ip.ifEmpty { "<IP ТВ>" }
-        val url = "http://$ip:${st.features.webRemote.port}"
-        showManaged { onDismiss ->
+        val pin = st.features.webRemote.pin.ifBlank { LanWebRemoteService.ensurePinGenerated(store) }
+        val url = formatWebRemoteUrl(host.currentStatus().ip, st.features.webRemote.port)
+        host.showDialog { onDismiss ->
             FeatureDialogs.showWebRemoteInfo(
                 ctx = activity,
                 enabled = st.features.webRemote.enabled,
@@ -336,8 +374,10 @@ internal class MainFeatureCoordinator(
                     val next = store.updateFeatures { f ->
                         f.copy(webRemote = f.webRemote.copy(enabled = !f.webRemote.enabled))
                     }
-                    LanWebRemoteService.syncRunning(activity, next.features.webRemote.enabled)
+                    LanWebRemoteService.syncRunning(activity.applicationContext, next.features.webRemote.enabled)
                     host.onStateMutated(next)
+                    toast(if (next.features.webRemote.enabled) "Web-пульт включён" else "Web-пульт выключен")
+                    openWebRemoteDialog()
                 },
                 onRotatePin = {
                     val newPin = LauncherStore.generatePin()
@@ -349,12 +389,6 @@ internal class MainFeatureCoordinator(
                 onDismiss = onDismiss
             )
         }
-    }
-
-    private fun showManaged(build: (() -> Unit) -> Dialog) {
-        var dlg: Dialog? = null
-        dlg = build { dlg?.let { host.onDialogDismissed(it) } }
-        host.onDialogShown(dlg)
     }
 
     private fun toggleNightMode() {
@@ -376,7 +410,7 @@ internal class MainFeatureCoordinator(
         ioRunner {
             val res = RootBridgeClient.sendEject(activity.applicationContext, vol.id)
             mainHandler.post {
-                if (activity.isFinishing || activity.isDestroyed) return@post
+                if (!resumed || activity.isFinishing || activity.isDestroyed) return@post
                 if (res.ok) toast("USB безопасно извлечён: ${vol.label}")
                 else AudioDeviceObserver.openStorageSettings(activity)
             }
@@ -384,8 +418,10 @@ internal class MainFeatureCoordinator(
     }
 
     private fun toast(msg: String) {
-        if (!activity.isFinishing && !activity.isDestroyed) {
-            Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+        if (!resumed || activity.isFinishing || activity.isDestroyed) return
+        try {
+            Toast.makeText(activity.applicationContext, msg, Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {
         }
     }
 }

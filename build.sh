@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # build.sh — standalone POSIX/Linux/macOS/CI builder for Ambient Home (0 Gradle).
-# Runs all 5 JVM unit test suites, aapt2, javac, Kotlin 2.1.10, R8 shrinking,
+# Runs all 8 JVM unit test suites (+ web_remote_test.mjs), aapt2, javac, Kotlin 2.1.10, R8 shrinking,
 # true ZIP STORED classes.dex packing, zipalign (-p 4), apksigner (v2+v3),
 # VerifyDexZip (STORED mod4=0), and emits build/AmbientHome-<version>.apk.sha256.
 set -eu
@@ -145,20 +145,26 @@ else
         echo "Unit test directory missing: $ROOT/test" >&2
         exit 1
     fi
-    echo "== 0. Kotlin unit tests (5 suites, Ambient Home $VER_NAME) =="
+    echo "== 0. Kotlin unit tests (8 suites, Ambient Home $VER_NAME) =="
     TEST_LIST="$OUT/test-sources.lst"
     {
         find src/com/will/ambienthome/model -type f -name '*.kt' | sort
         printf '%s\n' \
-            src/com/will/ambienthome/data/LauncherStore.kt \
-            src/com/will/ambienthome/data/SettingsBackupCodec.kt \
-            src/com/will/ambienthome/data/WeatherClient.kt \
-            src/com/will/ambienthome/data/OnlineWallpaperProvider.kt \
+            src/com/will/ambienthome/data/AppRepository.kt \
+            src/com/will/ambienthome/data/AudioDeviceObserver.kt \
             src/com/will/ambienthome/data/LanWebRemoteRouter.kt \
             src/com/will/ambienthome/data/LanWebRemoteServer.kt \
+            src/com/will/ambienthome/data/LauncherStore.kt \
+            src/com/will/ambienthome/data/MediaSessionBridge.kt \
+            src/com/will/ambienthome/data/OnlineWallpaperProvider.kt \
             src/com/will/ambienthome/data/RootBridgeClient.kt \
+            src/com/will/ambienthome/data/SettingsBackupCodec.kt \
             src/com/will/ambienthome/data/SleepTimerController.kt \
-            src/com/will/ambienthome/data/SystemStatusHelper.kt
+            src/com/will/ambienthome/data/SystemStatusHelper.kt \
+            src/com/will/ambienthome/data/WeatherClient.kt \
+            src/com/will/ambienthome/data/WolSender.kt \
+            src/com/will/ambienthome/AppLifecyclePolicy.kt \
+            src/com/will/ambienthome/ui/UiDesignSpec.kt
         find test -type f -name '*.kt' | sort
     } > "$TEST_LIST"
     "$JAVA_BIN" -Xmx1024m -cp "$KT/lib/kotlin-compiler.jar" \
@@ -170,10 +176,21 @@ else
         com.will.ambienthome.model.HomeNavigationTest \
         com.will.ambienthome.model.AmbientFeaturesTest \
         com.will.ambienthome.data.LauncherStoreTest \
-        com.will.ambienthome.data.DataAndRemoteTest
+        com.will.ambienthome.data.DataServicesHardTest \
+        com.will.ambienthome.data.DataAndRemoteTest \
+        com.will.ambienthome.AppLifecycleHardTest \
+        com.will.ambienthome.ui.UiGeometryHardTest
     do
         "$JAVA_BIN" -cp "$OUT/test-classes:$KT/lib/kotlin-stdlib.jar:$ANDROID_JAR" "$suite"
     done
+    if [ -f "$ROOT/test/web_remote_test.mjs" ]; then
+        if command -v node >/dev/null 2>&1; then
+            echo "== 0b. Web Remote JS/PWA tests (node test/web_remote_test.mjs) =="
+            node "$ROOT/test/web_remote_test.mjs"
+        else
+            echo "== 0b. Web Remote JS/PWA tests (SKIPPED: node binary not found in PATH) =="
+        fi
+    fi
 fi
 
 echo "== 1. aapt2 compile =="

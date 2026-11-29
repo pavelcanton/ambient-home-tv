@@ -26,14 +26,15 @@ import com.will.ambienthome.data.SleepTimerController
 import com.will.ambienthome.data.SystemStatusHelper
 import com.will.ambienthome.data.WeatherClient
 import com.will.ambienthome.data.WolSender
-import com.will.ambienthome.model.AmbientClockStyle
 import com.will.ambienthome.model.CustomShortcuts
-import com.will.ambienthome.model.MiniJson
+import com.will.ambienthome.model.DiagnosticsSnapshot
 import com.will.ambienthome.model.NightMode
 import com.will.ambienthome.model.NightSchedule
+import com.will.ambienthome.model.SleepTimerState
+import com.will.ambienthome.model.SystemStatus
 import com.will.ambienthome.model.WeatherConfig
-import com.will.ambienthome.model.WebRemoteConfig
 import java.io.File
+import java.nio.file.Files
 import java.util.Calendar
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -46,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val pasteLock = Any()
     private lateinit var store: LauncherStore
     private var server: LanWebRemoteServer? = null
 
@@ -56,21 +58,30 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
         super.onCreate()
         store = LauncherStore(applicationContext)
         ensurePinGenerated(store)
-        startSilentForeground()
+        val cfg = store.readState().features.webRemote
+        startSilentForeground(cfg.port)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val cfg = store.readState().features.webRemote
         if (!cfg.enabled) {
+            server?.stop()
+            server = null
+            safeStopForeground()
             stopSelf()
             return START_NOT_STICKY
         }
-        if (server?.isRunning() != true) {
+        val current = server
+        if (current == null || !current.isRunning() || current.boundPort() != cfg.port) {
+            current?.stop()
+            server = null
             val router = LanWebRemoteRouter(this)
             val srv = LanWebRemoteServer(cfg.port, router)
             if (srv.start()) {
                 server = srv
+                startSilentForeground(srv.boundPort())
             } else {
+                safeStopForeground()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -81,6 +92,7 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
     override fun onDestroy() {
         server?.stop()
         server = null
+        safeStopForeground()
         super.onDestroy()
     }
 
@@ -93,31 +105,42 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
         return try {
             resources.openRawResource(R.raw.web_remote).use { it.readBytes() }.also { cachedHtml = it }
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed to read web_remote.html", t)
+            safeLogWarn("Failed to read web_remote.html", t)
             "<!doctype html><html><body>Ambient Home Remote</body></html>".toByteArray(Charsets.UTF_8)
         }
     }
 
     override fun statusJson(): Map<String, Any?> {
         val st = store.readState()
-        val diag = SystemStatusHelper.readDiagnostics(applicationContext)
-        val cal = Calendar.getInstance()
-        val nightNow = NightSchedule.isNightActive(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), st.features.night)
-        val sleep = SleepTimerController.currentState()
-        val weather = WeatherClient.getCached(st.features.weather)
-        val apps = AppRepository.orderVisible(AppRepository.loadLightweight(applicationContext, st.features.wol), st.layout)
-            .map { mapOf("package" to it.packageName, "label" to it.label, "virtual" to it.isVirtual) }
-        val usb = AudioDeviceObserver.listExternalUsbVolumes(applicationContext)
-            .map { mapOf("id" to it.id, "label" to it.label) }
-        val modes = SystemStatusHelper.readDisplayModes(applicationContext)
-            .map { mapOf("w" to it.first, "h" to it.second, "fps" to it.third) }
+        val emptyDiag = DiagnosticsSnapshot(null, 0L, 0L, 0L, "", 0, 0, SystemStatus())
+        val diag = safeCollect("diagnostics", emptyDiag) { SystemStatusHelper.readDiagnostics(applicationContext) }
+        val nightNow = safeCollect("night", false) {
+            val cal = Calendar.getInstance()
+            NightSchedule.isNightActive(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), st.features.night)
+        }
+        val sleep = safeCollect("sleep", SleepTimerState()) { SleepTimerController.currentState() }
+        val weather = safeCollect("weather", null) { WeatherClient.getCached(st.features.weather) }
+        val apps = safeCollect("apps", emptyList()) {
+            AppRepository.orderVisible(AppRepository.loadLightweight(applicationContext, st.features.wol), st.layout)
+                .map { mapOf("package" to it.packageName, "label" to it.label, "virtual" to it.isVirtual) }
+        }
+        val usb = safeCollect("usb", emptyList()) {
+            AudioDeviceObserver.listExternalUsbVolumes(applicationContext)
+                .map { mapOf("id" to it.id, "label" to it.label) }
+        }
+        val modes = safeCollect("displayModes", emptyList()) {
+            SystemStatusHelper.readDisplayModes(applicationContext)
+                .map { mapOf("w" to it.first, "h" to it.second, "fps" to it.third) }
+        }
+        val bridgeAvail = safeCollect("bridge", false) { RootBridgeClient.isAvailable(applicationContext) }
+        val nightLabel = safeCollect("nightLabel", "") { NightSchedule.describeStatus(st.features.night, nightNow) }
         return linkedMapOf(
             "ok" to true,
-            "version" to "3.0.2",
-            "bridgeAvailable" to RootBridgeClient.isAvailable(applicationContext),
+            "version" to "3.1.0",
+            "bridgeAvailable" to bridgeAvail,
             "nightActive" to nightNow,
             "nightMode" to st.features.night.mode.name,
-            "nightLabel" to NightSchedule.describeStatus(st.features.night, nightNow),
+            "nightLabel" to nightLabel,
             "nightStart" to st.features.night.startHour,
             "nightEnd" to st.features.night.endHour,
             "sleepActive" to sleep.active,
@@ -135,7 +158,14 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
         )
     }
 
-    private fun telemetryMap(diag: com.will.ambienthome.model.DiagnosticsSnapshot): Map<String, Any?> = mapOf(
+    private inline fun <T> safeCollect(name: String, fallback: T, block: () -> T): T = try {
+        block()
+    } catch (t: Throwable) {
+        safeLogWarn("statusJson collector '$name' failed", t)
+        fallback
+    }
+
+    private fun telemetryMap(diag: DiagnosticsSnapshot): Map<String, Any?> = mapOf(
         "socTempC" to diag.socTempC,
         "cpuGov" to diag.cpuGov,
         "cpuFreqMhz" to diag.cpuFreqMhz,
@@ -158,10 +188,12 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
         if (!RootBridgeClient.isAvailable(applicationContext)) {
             return false to "bridge_fifo_missing"
         }
-        val clipOk = commitClipboardSync(payload)
-        if (!clipOk) return false to "clipboard_failed"
-        val res = RootBridgeClient.sendSimple(applicationContext, "PASTE")
-        return res.ok to (if (res.ok) "pasted" else res.error)
+        synchronized(pasteLock) {
+            val clipOk = commitClipboardSync(payload)
+            if (!clipOk) return false to "clipboard_failed"
+            val res = RootBridgeClient.sendSimple(applicationContext, "PASTE")
+            return res.ok to (if (res.ok) "pasted" else res.error)
+        }
     }
 
     override fun dispatchApp(action: String, pkg: String): Pair<Boolean, String> {
@@ -180,7 +212,7 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
             startActivity(launch.addFlags(flags))
             true to "launched"
         } catch (t: Throwable) {
-            Log.w(TAG, "Remote launch failed for $pkg", t)
+            safeLogWarn("Remote launch failed for $pkg", t)
             false to "launch_failed"
         }
     }
@@ -192,23 +224,26 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
             "night_off" -> updateNightMode(NightMode.OFF)
             "night_auto" -> updateNightMode(NightMode.AUTO)
             "sleep_timer" -> {
-                val mins = (MiniJson.asInt(params["minutes"]) ?: 0).coerceIn(0, 240)
+                val mins = LanWebRemoteRouter.parseSleepTimerMinutes(params)
+                    ?: return false to "invalid_minutes"
                 mainHandler.post { SleepTimerController.startTimer(applicationContext, mins) }
                 true to if (mins == 0) "sleep_cancelled" else "sleep_${mins}m"
             }
             "next_wallpaper", "ambient_now", "media_play_pause", "media_next" -> {
-                notifyUiEvent(action)
-                true to action
+                if (notifyUiEvent(action)) true to action else false to "home_not_active"
             }
             "wol" -> dispatchWol()
             "hdmi_sleep" -> bridgeToPair(RootBridgeClient.sendSimple(applicationContext, "SLEEP"), "sleep_sent")
             "hdmi_wake" -> bridgeToPair(RootBridgeClient.sendSimple(applicationContext, "WAKE"), "wake_sent")
             "afr" -> {
-                val fps = MiniJson.asInt(params["fps"]) ?: MiniJson.asInt(params["mode"]) ?: 0
+                val fps = LanWebRemoteRouter.parseAfrFps(params)
+                    ?: return false to "invalid_afr_mode"
                 bridgeToPair(RootBridgeClient.sendAfr(applicationContext, fps), "afr_$fps")
             }
             "usb_eject" -> {
-                val vol = (params["volume"] as? String)?.trim().orEmpty()
+                val rawVol = params["volume"] as? String ?: return false to "invalid_volume"
+                if (LanWebRemoteRouter.hasControlChar(rawVol)) return false to "invalid_volume"
+                val vol = rawVol.trim { it == ' ' }
                 bridgeToPair(RootBridgeClient.sendEject(applicationContext, vol), "ejected")
             }
             "wifi_reconnect" -> {
@@ -242,54 +277,21 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
     }
 
     private fun applyRemoteConfig(params: Map<String, Any?>): Pair<Boolean, String> {
-        val weatherUpdate = resolveRemoteWeather(params) ?: return false to "city_not_found"
-        val wolMacRaw = params["wolMac"] as? String
-        if (wolMacRaw != null && wolMacRaw.isNotBlank() && !CustomShortcuts.isValidMac(wolMacRaw)) {
-            return false to "invalid_mac"
+        var resolvedCity: WeatherConfig? = null
+        var searched = false
+        val preview = LanWebRemoteRouter.applyRemoteConfigPatch(store.readState(), params) { q ->
+            searched = true
+            WeatherClient.searchCity(q).firstOrNull()?.let { WeatherConfig(it.name, it.lat, it.lon) }
+                .also { resolvedCity = it }
         }
-        store.updateFeatures { f -> mergeFeatureConfig(f, weatherUpdate, wolMacRaw, params) }
-        (params["clockStyle"] as? String)?.let { styleName ->
-            AmbientClockStyle.entries.firstOrNull { it.name.equals(styleName, ignoreCase = true) }?.let { cs ->
-                store.updateAppearance { it.copy(clockStyle = cs) }
-            }
+        if (preview.first == null) return false to preview.second
+        store.replaceState { cur ->
+            LanWebRemoteRouter.applyRemoteConfigPatch(cur, params) {
+                if (searched) resolvedCity else null
+            }.first ?: cur
         }
         notifyUiEvent("state_changed")
         return true to "config_saved"
-    }
-
-    private fun resolveRemoteWeather(params: Map<String, Any?>): WeatherConfig? {
-        val cityQuery = (params["weatherCity"] as? String)?.trim() ?: return WeatherConfig(cityName = KEEP_WEATHER_SENTINEL)
-        if (cityQuery.isEmpty()) return WeatherConfig()
-        val lat = MiniJson.asDouble(params["weatherLat"])
-        val lon = MiniJson.asDouble(params["weatherLon"])
-        if (lat != null && lon != null) return WeatherConfig(cityQuery, lat, lon)
-        val found = WeatherClient.searchCity(cityQuery).firstOrNull() ?: return null
-        return WeatherConfig(found.name, found.lat, found.lon)
-    }
-
-    private fun mergeFeatureConfig(
-        f: com.will.ambienthome.model.FeatureState,
-        weatherUpdate: WeatherConfig,
-        wolMacRaw: String?,
-        params: Map<String, Any?>
-    ): com.will.ambienthome.model.FeatureState {
-        var next = f
-        if (weatherUpdate.cityName != KEEP_WEATHER_SENTINEL) next = next.copy(weather = weatherUpdate)
-        if (wolMacRaw != null) {
-            val name = (params["wolName"] as? String)?.trim().orEmpty().ifEmpty { f.wol.name }
-            next = next.copy(wol = f.wol.copy(name = name, mac = wolMacRaw.trim()))
-        }
-        val startH = MiniJson.asInt(params["nightStart"])
-        val endH = MiniJson.asInt(params["nightEnd"])
-        if (startH != null || endH != null) {
-            next = next.copy(
-                night = next.night.copy(
-                    startHour = startH ?: next.night.startHour,
-                    endHour = endH ?: next.night.endHour
-                )
-            )
-        }
-        return next
     }
 
     private fun dispatchWol(): Pair<Boolean, String> {
@@ -300,21 +302,38 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
     }
 
     private fun commitClipboardSync(text: String): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return writeClipboardOnMain(text)
+        }
         val latch = CountDownLatch(1)
         val ok = AtomicBoolean(false)
-        mainHandler.post {
+        val posted = mainHandler.post {
             try {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("remote", text))
-                ok.set(cm != null)
-            } catch (t: Throwable) {
-                Log.w(TAG, "setPrimaryClip failed", t)
+                ok.set(writeClipboardOnMain(text))
             } finally {
                 latch.countDown()
             }
         }
-        latch.await(1500L, TimeUnit.MILLISECONDS)
-        return ok.get()
+        if (!posted) return false
+        return try {
+            latch.await(1500L, TimeUnit.MILLISECONDS) && ok.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
+    private fun writeClipboardOnMain(text: String): Boolean = try {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (cm == null) {
+            false
+        } else {
+            cm.setPrimaryClip(ClipData.newPlainText("remote", text))
+            true
+        }
+    } catch (t: Throwable) {
+        safeLogWarn("setPrimaryClip failed", t)
+        false
     }
 
     private fun saveViaMediaStore(safeFileName: String, bytes: ByteArray): Boolean {
@@ -329,7 +348,7 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
         val uri = try {
             contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
         } catch (t: Throwable) {
-            Log.w(TAG, "MediaStore insert failed", t)
+            safeLogWarn("MediaStore insert failed", t)
             null
         } ?: return false
         return try {
@@ -340,11 +359,14 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
             }
             stream.use { it.write(bytes) }
             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-            contentResolver.update(uri, done, null, null)
+            if (contentResolver.update(uri, done, null, null) <= 0) {
+                safeDeleteMediaUri(uri)
+                return false
+            }
             true
         } catch (t: Throwable) {
             safeDeleteMediaUri(uri)
-            Log.w(TAG, "MediaStore wallpaper save failed", t)
+            safeLogWarn("MediaStore wallpaper save failed", t)
             false
         }
     }
@@ -361,16 +383,19 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
         return try {
             val dir = File("/sdcard/Pictures/Wallpapers")
             dir.mkdirs()
+            if (Files.isSymbolicLink(dir.toPath())) return false
             val dirCanon = dir.canonicalPath
             val target = File(dir, safeFileName)
+            if (Files.isSymbolicLink(target.toPath())) return false
             if (target.canonicalFile.parent != dirCanon) return false
-            tmp = File(dir, ".tmp_$safeFileName")
+            tmp = File.createTempFile(".tmp_wp_", ".part", dir)
             tmp.writeBytes(bytes)
+            if (Files.isSymbolicLink(target.toPath())) return false
             val renamed = tmp.renameTo(target)
             if (renamed) tmp = null
             renamed
         } catch (t: Throwable) {
-            Log.w(TAG, "Direct wallpaper save failed", t)
+            safeLogWarn("Direct wallpaper save failed", t)
             false
         } finally {
             try {
@@ -380,7 +405,7 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
         }
     }
 
-    private fun startSilentForeground() {
+    private fun startSilentForeground(port: Int) {
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             val ch = NotificationChannel(CHANNEL_ID, "LAN Web-пульт", NotificationManager.IMPORTANCE_MIN).apply {
@@ -390,13 +415,21 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
             nm?.createNotificationChannel(ch)
             val note = Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("Ambient Home Web-пульт")
-                .setContentText("Активен в локальной сети (:${WebRemoteConfig.DEFAULT_PORT})")
+                .setContentText("Активен в локальной сети (:$port)")
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setOngoing(true)
                 .build()
             startForeground(NOTIFICATION_ID, note)
         } catch (t: Throwable) {
-            Log.w(TAG, "startForeground failed", t)
+            safeLogWarn("startForeground failed", t)
+        }
+    }
+
+    private fun safeStopForeground() {
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (t: Throwable) {
+            safeLogWarn("stopForeground failed", t)
         }
     }
 
@@ -407,7 +440,6 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
         private const val TAG = "AmbientHome"
         private const val CHANNEL_ID = "ambient_web_remote"
         private const val NOTIFICATION_ID = 3087
-        private const val KEEP_WEATHER_SENTINEL = "\u0000KEEP"
 
         @Volatile
         private var uiEventListener: ((String) -> Unit)? = null
@@ -416,11 +448,14 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
             uiEventListener = listener
         }
 
+        private fun isValidSixDigitPin(pin: String): Boolean =
+            pin.length == 6 && pin.all { it in '0'..'9' }
+
         fun ensurePinGenerated(store: LauncherStore): String {
             val existing = store.readState().features.webRemote.pin
-            if (existing.length == 6) return existing
+            if (isValidSixDigitPin(existing)) return existing
             val updated = store.updateFeatures { f ->
-                if (f.webRemote.pin.length == 6) f
+                if (isValidSixDigitPin(f.webRemote.pin)) f
                 else f.copy(webRemote = f.webRemote.copy(pin = LauncherStore.generatePin()))
             }
             return updated.features.webRemote.pin
@@ -431,12 +466,26 @@ class LanWebRemoteService : Service(), LanWebRemoteRouter.Backend {
             try {
                 if (enabled) ctx.startForegroundService(intent) else ctx.stopService(intent)
             } catch (t: Throwable) {
-                Log.w(TAG, "LanWebRemoteService syncRunning($enabled) failed", t)
+                safeLogWarn("LanWebRemoteService syncRunning($enabled) failed", t)
             }
         }
 
-        private fun notifyUiEvent(event: String) {
-            uiEventListener?.invoke(event)
+        private fun notifyUiEvent(event: String): Boolean {
+            val listener = uiEventListener ?: return false
+            return try {
+                listener.invoke(event)
+                true
+            } catch (t: Throwable) {
+                safeLogWarn("uiEventListener($event) failed", t)
+                false
+            }
+        }
+
+        private fun safeLogWarn(msg: String, t: Throwable) {
+            try {
+                Log.w(TAG, msg, t)
+            } catch (_: Throwable) {
+            }
         }
     }
 }

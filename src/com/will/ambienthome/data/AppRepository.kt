@@ -16,7 +16,6 @@ import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.Settings
-import android.util.Log
 import com.will.ambienthome.model.AppEntry
 import com.will.ambienthome.model.AppOrdering
 import com.will.ambienthome.model.AppsLayoutState
@@ -30,9 +29,12 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object AppRepository {
 
+    private const val TAG = "AmbientHome"
     private const val TILE_PX = 192
     private const val CORNER_RATIO = 0.23f
     private const val LIGHT_CACHE_TTL_MS = 30_000L
+    private const val MAX_LABEL_LEN = 64
+    private const val WOL_TILE_KEY = "${CustomShortcuts.WOL_PACKAGE}:1"
 
     private val DEFAULT_PRIORITY = listOf(
         "org.smarttube.stable",
@@ -62,19 +64,24 @@ object AppRepository {
         val pm = ctx.packageManager
         val byPackage = LinkedHashMap<String, AppEntry>()
 
-        collect(pm, Intent.CATEGORY_LEANBACK_LAUNCHER, true, byPackage, self, readUpdateTime = true)
-        collect(pm, Intent.CATEGORY_LAUNCHER, false, byPackage, self, readUpdateTime = true)
+        val tvOk = collect(pm, Intent.CATEGORY_LEANBACK_LAUNCHER, true, byPackage, self, readUpdateTime = true)
+        val stdOk = collect(pm, Intent.CATEGORY_LAUNCHER, false, byPackage, self, readUpdateTime = true)
+        val queryComplete = tvOk && stdOk
 
         val rawEntries = byPackage.values.toList()
-        lightAppCache = LightAppCache(rawEntries, OnlineWallpaperProvider.safeElapsedMs())
+        if (queryComplete || rawEntries.isNotEmpty()) {
+            lightAppCache = LightAppCache(rawEntries, OnlineWallpaperProvider.safeElapsedMs())
+        }
         val activeKeys = HashSet<String>(rawEntries.size * 2 + 4)
+        activeKeys.add(WOL_TILE_KEY)
         val entries = ArrayList<AppEntry>(rawEntries.size + 1)
         for (entry in rawEntries) {
             activeKeys.add(entry.cacheKey)
             val baked = tileCache[entry.cacheKey] ?: try {
-                bakeTile(pm, entry).also { tileCache[entry.cacheKey] = it }
+                val fresh = bakeTile(pm, entry)
+                tileCache.putIfAbsent(entry.cacheKey, fresh) ?: fresh
             } catch (t: Throwable) {
-                Log.w("AmbientHome", "bakeTile failed for ${entry.packageName}", t)
+                safeLogWarn(TAG, "bakeTile failed for ${entry.packageName}", t)
                 null
             }
             entries.add(
@@ -89,9 +96,11 @@ object AppRepository {
             activeKeys.add(wolEntry.cacheKey)
             entries.add(wolEntry)
         }
-        val it = tileCache.keys.iterator()
-        while (it.hasNext()) {
-            if (it.next() !in activeKeys) it.remove()
+        if (queryComplete) {
+            val it = tileCache.keys.iterator()
+            while (it.hasNext()) {
+                if (it.next() !in activeKeys) it.remove()
+            }
         }
         return entries
     }
@@ -105,18 +114,25 @@ object AppRepository {
             val self = ctx.packageName
             val pm = ctx.packageManager
             val byPackage = LinkedHashMap<String, AppEntry>()
-            collect(pm, Intent.CATEGORY_LEANBACK_LAUNCHER, true, byPackage, self, readUpdateTime = false)
-            collect(pm, Intent.CATEGORY_LAUNCHER, false, byPackage, self, readUpdateTime = false)
-            byPackage.values.toList().also { lightAppCache = LightAppCache(it, now) }
+            val tvOk = collect(pm, Intent.CATEGORY_LEANBACK_LAUNCHER, true, byPackage, self, readUpdateTime = false)
+            val stdOk = collect(pm, Intent.CATEGORY_LAUNCHER, false, byPackage, self, readUpdateTime = false)
+            val fetched = byPackage.values.toList()
+            when {
+                tvOk && stdOk -> fetched.also { lightAppCache = LightAppCache(it, now) }
+                fetched.isNotEmpty() -> fetched
+                else -> cached?.entries ?: emptyList()
+            }
         }
         if (!wolTarget.isConfigured) return base
         val out = ArrayList<AppEntry>(base.size + 1)
         out.addAll(base)
+        val safeWolLabel = LauncherStore.sanitizeTextField(wolTarget.name, MAX_LABEL_LEN)
+            .ifEmpty { WolTarget.DEFAULT_NAME }
         out.add(
             AppEntry(
                 packageName = CustomShortcuts.WOL_PACKAGE,
                 className = CustomShortcuts.WOL_CLASS,
-                label = wolTarget.name.ifBlank { WolTarget.DEFAULT_NAME },
+                label = safeWolLabel,
                 isTvApp = true,
                 lastUpdateTime = 1L,
                 isVirtual = true
@@ -166,6 +182,7 @@ object AppRepository {
     }
 
     fun openAppInfo(ctx: Context, packageName: String) {
+        if (packageName.isBlank() || CustomShortcuts.isWolShortcut(packageName)) return
         val pkgUri = Uri.fromParts("package", packageName, null)
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         val primary = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -222,7 +239,8 @@ object AppRepository {
             } else {
                 try {
                     val ai = pm.getApplicationInfo(pkg, 0)
-                    pm.getApplicationLabel(ai).toString().trim().ifEmpty { pkg }
+                    LauncherStore.sanitizeTextField(pm.getApplicationLabel(ai).toString(), MAX_LABEL_LEN)
+                        .ifEmpty { pkg }
                 } catch (_: Throwable) {
                     pkg
                 }
@@ -232,16 +250,23 @@ object AppRepository {
     }
 
     private fun buildWolEntry(wol: WolTarget): AppEntry {
-        val key = "${CustomShortcuts.WOL_PACKAGE}:1"
-        val baked = tileCache[key] ?: bakeWolTile().also { tileCache[key] = it }
+        val baked = tileCache[WOL_TILE_KEY] ?: try {
+            val fresh = bakeWolTile()
+            tileCache.putIfAbsent(WOL_TILE_KEY, fresh) ?: fresh
+        } catch (t: Throwable) {
+            safeLogWarn(TAG, "bakeWolTile failed", t)
+            null
+        }
+        val safeLabel = LauncherStore.sanitizeTextField(wol.name, MAX_LABEL_LEN)
+            .ifEmpty { WolTarget.DEFAULT_NAME }
         return AppEntry(
             packageName = CustomShortcuts.WOL_PACKAGE,
             className = CustomShortcuts.WOL_CLASS,
-            label = wol.name.ifBlank { WolTarget.DEFAULT_NAME },
+            label = safeLabel,
             isTvApp = true,
             lastUpdateTime = 1L,
-            tileBitmap = baked.bitmap,
-            accentColor = baked.accentColor,
+            tileBitmap = baked?.bitmap,
+            accentColor = baked?.accentColor ?: AppEntry.DEFAULT_ACCENT,
             isVirtual = true
         )
     }
@@ -278,7 +303,7 @@ object AppRepository {
             ctx.startActivity(intent)
             true
         } catch (t: Throwable) {
-            Log.w("AmbientHome", "Failed to start $intent", t)
+            safeLogWarn(TAG, "Failed to start $intent", t)
             false
         }
     }
@@ -290,13 +315,13 @@ object AppRepository {
         out: LinkedHashMap<String, AppEntry>,
         self: String,
         readUpdateTime: Boolean
-    ) {
+    ): Boolean {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(category)
         val list = try {
             pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
         } catch (t: Throwable) {
-            Log.w("AmbientHome", "queryIntentActivities failed for $category", t)
-            return
+            safeLogWarn(TAG, "queryIntentActivities failed for $category", t)
+            return false
         }
         for (ri in list) {
             val ai = ri.activityInfo ?: continue
@@ -304,7 +329,8 @@ object AppRepository {
             if (!ai.enabled || pkg == self || out.containsKey(pkg)) continue
 
             val label = try {
-                ri.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: pkg
+                val raw = ri.loadLabel(pm)?.toString().orEmpty()
+                LauncherStore.sanitizeTextField(raw, MAX_LABEL_LEN).ifEmpty { pkg }
             } catch (_: Throwable) {
                 pkg
             }
@@ -323,6 +349,7 @@ object AppRepository {
                 lastUpdateTime = updated
             )
         }
+        return true
     }
 
     private fun bakeTile(pm: PackageManager, entry: AppEntry): BakedTile {
@@ -426,10 +453,13 @@ object AppRepository {
         }
     }
 
+    internal fun isValidFullBleedSize(w: Int, h: Int): Boolean = w >= 5 && h >= 5
+
     private fun isFullBleed(bmp: Bitmap): Boolean {
         val w = bmp.width
         val h = bmp.height
-        val inset = (w * 0.08f).toInt().coerceAtLeast(2)
+        if (!isValidFullBleedSize(w, h)) return false
+        val inset = (minOf(w, h) * 0.08f).toInt().coerceAtLeast(2)
         val probes = intArrayOf(
             bmp.getPixel(inset, inset), bmp.getPixel(w - 1 - inset, inset),
             bmp.getPixel(inset, h - 1 - inset), bmp.getPixel(w - 1 - inset, h - 1 - inset),

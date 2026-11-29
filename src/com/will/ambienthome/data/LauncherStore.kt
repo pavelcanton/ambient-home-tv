@@ -79,23 +79,49 @@ class LauncherStore private constructor(
         LauncherState(appearance = readAppearance(), layout = readLayout(), features = updated)
     }
 
+    fun replaceState(transform: (LauncherState) -> LauncherState): LauncherState = synchronized(STORE_LOCK) {
+        val current = LauncherState(
+            appearance = readAppearance(),
+            layout = readLayout(),
+            features = readFeatures()
+        )
+        val next = transform(current)
+        val ap = normalizeAppearance(next.appearance)
+        val ly = normalizeLayout(next.layout)
+        val ft = normalizeFeatures(next.features)
+        val edit = sp.edit()
+        putAppearance(edit, ap)
+        putLayout(edit, ly)
+        putFeatures(edit, ft)
+        edit.apply()
+        syncRamWallpaperIndices(ap)
+        LauncherState(appearance = readAppearance(), layout = ly, features = ft)
+    }
+
     fun wallpaperIndexFor(source: WallpaperSource): Int = synchronized(STORE_LOCK) {
-        ramWpIndices[source.ordinal]
+        val ord = source.ordinal
+        if (dirtyWpIndices[ord]) return@synchronized ramWpIndices[ord]
+        val diskVal = readDiskWallpaperIndex(source, readActiveWallpaperSource(), safeGetInt(sp, KEY_WP_INDEX, 0).coerceAtLeast(0))
+        ramWpIndices[ord] = diskVal
+        persistedWpIndices[ord] = diskVal
+        diskVal
     }
 
     fun recordWallpaperIndex(source: WallpaperSource, index: Int, persistImmediately: Boolean) {
         synchronized(STORE_LOCK) {
             val safe = index.coerceAtLeast(0)
             val ord = source.ordinal
+            val rawDisk = rawDiskWallpaperIndex(source)
             ramWpIndices[ord] = safe
             if (persistImmediately) {
-                if (persistedWpIndices[ord] != safe) {
+                if (rawDisk != safe) {
                     sp.edit().putInt(wpIndexKey(source), safe).apply()
-                    persistedWpIndices[ord] = safe
                 }
+                persistedWpIndices[ord] = safe
                 dirtyWpIndices[ord] = false
             } else {
-                dirtyWpIndices[ord] = (persistedWpIndices[ord] != safe)
+                persistedWpIndices[ord] = rawDisk.coerceAtLeast(0)
+                dirtyWpIndices[ord] = (rawDisk != safe)
             }
         }
     }
@@ -107,10 +133,10 @@ class LauncherStore private constructor(
                 val ord = src.ordinal
                 if (dirtyWpIndices[ord]) {
                     val cur = ramWpIndices[ord]
-                    if (persistedWpIndices[ord] != cur) {
+                    if (rawDiskWallpaperIndex(src) != cur) {
                         edit = (edit ?: sp.edit()).putInt(wpIndexKey(src), cur)
-                        persistedWpIndices[ord] = cur
                     }
+                    persistedWpIndices[ord] = cur
                     dirtyWpIndices[ord] = false
                 }
             }
@@ -119,61 +145,59 @@ class LauncherStore private constructor(
     }
 
     private fun readActiveWallpaperSource(): WallpaperSource =
-        WallpaperSource.fromCode(sp.getInt(KEY_WP_SOURCE, WallpaperSource.BUILTIN.code))
+        WallpaperSource.fromCode(safeGetInt(sp, KEY_WP_SOURCE, WallpaperSource.BUILTIN.code))
 
     private fun readAppearance(): AppearanceState {
         val source = readActiveWallpaperSource()
         return AppearanceState(
-            homeMode = HomeMode.fromCode(sp.getInt(KEY_MODE, HomeMode.DOCK.code)),
+            homeMode = HomeMode.fromCode(safeGetInt(sp, KEY_MODE, HomeMode.DOCK.code)),
             wallpaperSource = source,
             wallpaperIndices = readWallpaperIndices(source),
-            wallpaperIntervalMin = sp.getInt(KEY_WP_INTERVAL, AppearanceState.DEFAULT_WP_INTERVAL_MIN).coerceAtLeast(0),
-            dimPercent = sp.getInt(KEY_DIM, AppearanceState.DEFAULT_DIM_PERCENT).coerceIn(0, 70),
-            showClock = sp.getBoolean(KEY_CLOCK, true),
-            ambientTimeoutMin = sp.getInt(KEY_AMBIENT_TIMEOUT, AppearanceState.DEFAULT_AMBIENT_MIN).coerceAtLeast(0),
-            clockStyle = AmbientClockStyle.fromCode(sp.getInt(KEY_CLOCK_STYLE, AmbientClockStyle.THIN.code))
+            wallpaperIntervalMin = safeGetInt(sp, KEY_WP_INTERVAL, AppearanceState.DEFAULT_WP_INTERVAL_MIN).coerceAtLeast(0),
+            dimPercent = safeGetInt(sp, KEY_DIM, AppearanceState.DEFAULT_DIM_PERCENT).coerceIn(0, 70),
+            showClock = safeGetBoolean(sp, KEY_CLOCK, true),
+            ambientTimeoutMin = safeGetInt(sp, KEY_AMBIENT_TIMEOUT, AppearanceState.DEFAULT_AMBIENT_MIN).coerceAtLeast(0),
+            clockStyle = AmbientClockStyle.fromCode(safeGetInt(sp, KEY_CLOCK_STYLE, AmbientClockStyle.THIN.code))
         )
     }
 
     private fun readFeatures(): FeatureState {
-        val latRaw = sp.getString(KEY_WEATHER_LAT, null)?.toDoubleOrNull() ?: Double.NaN
-        val lonRaw = sp.getString(KEY_WEATHER_LON, null)?.toDoubleOrNull() ?: Double.NaN
-        return FeatureState(
+        val latRaw = safeGetString(sp, KEY_WEATHER_LAT, null)?.toDoubleOrNull() ?: Double.NaN
+        val lonRaw = safeGetString(sp, KEY_WEATHER_LON, null)?.toDoubleOrNull() ?: Double.NaN
+        val raw = FeatureState(
             night = NightConfig(
-                mode = NightMode.fromCode(sp.getInt(KEY_NIGHT_MODE, NightMode.AUTO.code)),
-                startHour = sp.getInt(KEY_NIGHT_START, NightConfig.DEFAULT_START_HOUR).coerceIn(0, 23),
-                endHour = sp.getInt(KEY_NIGHT_END, NightConfig.DEFAULT_END_HOUR).coerceIn(0, 23),
-                nightDimPercent = sp.getInt(KEY_NIGHT_DIM, NightConfig.DEFAULT_NIGHT_DIM).coerceIn(30, 82)
+                mode = NightMode.fromCode(safeGetInt(sp, KEY_NIGHT_MODE, NightMode.AUTO.code)),
+                startHour = safeGetInt(sp, KEY_NIGHT_START, NightConfig.DEFAULT_START_HOUR),
+                endHour = safeGetInt(sp, KEY_NIGHT_END, NightConfig.DEFAULT_END_HOUR),
+                nightDimPercent = safeGetInt(sp, KEY_NIGHT_DIM, NightConfig.DEFAULT_NIGHT_DIM)
             ),
-            sleepHdmiOff = sp.getBoolean(KEY_SLEEP_HDMI_OFF, true),
+            sleepHdmiOff = safeGetBoolean(sp, KEY_SLEEP_HDMI_OFF, true),
             weather = WeatherConfig(
-                cityName = sp.getString(KEY_WEATHER_CITY, "")?.trim().orEmpty(),
+                cityName = safeGetString(sp, KEY_WEATHER_CITY, "").orEmpty(),
                 latitude = latRaw,
                 longitude = lonRaw
             ),
             bootAutoLaunch = BootAutoLaunchConfig(
-                enabled = sp.getBoolean(KEY_BOOT_ENABLED, false),
-                packageName = sp.getString(KEY_BOOT_PKG, "")?.trim().orEmpty(),
-                lastHandledBootId = sp.getString(KEY_BOOT_LAST_ID, "")?.trim().orEmpty()
+                enabled = safeGetBoolean(sp, KEY_BOOT_ENABLED, false),
+                packageName = safeGetString(sp, KEY_BOOT_PKG, "").orEmpty(),
+                lastHandledBootId = safeGetString(sp, KEY_BOOT_LAST_ID, "").orEmpty()
             ),
             wol = WolTarget(
-                name = sp.getString(KEY_WOL_NAME, WolTarget.DEFAULT_NAME)?.trim().orEmpty()
-                    .ifEmpty { WolTarget.DEFAULT_NAME },
-                mac = sp.getString(KEY_WOL_MAC, "")?.trim().orEmpty(),
-                broadcastIp = CustomShortcuts.normalizeBroadcastIp(
-                    sp.getString(KEY_WOL_BCAST, WolTarget.DEFAULT_BROADCAST).orEmpty()
-                )
+                name = safeGetString(sp, KEY_WOL_NAME, WolTarget.DEFAULT_NAME).orEmpty(),
+                mac = safeGetString(sp, KEY_WOL_MAC, "").orEmpty(),
+                broadcastIp = safeGetString(sp, KEY_WOL_BCAST, WolTarget.DEFAULT_BROADCAST).orEmpty()
             ),
             webRemote = WebRemoteConfig(
-                enabled = sp.getBoolean(KEY_WEB_ENABLED, true),
-                port = sp.getInt(KEY_WEB_PORT, WebRemoteConfig.DEFAULT_PORT).coerceIn(1024, 65535),
-                pin = sp.getString(KEY_WEB_PIN, "")?.trim().orEmpty()
+                enabled = safeGetBoolean(sp, KEY_WEB_ENABLED, true),
+                port = safeGetInt(sp, KEY_WEB_PORT, WebRemoteConfig.DEFAULT_PORT),
+                pin = safeGetString(sp, KEY_WEB_PIN, "").orEmpty()
             )
         )
+        return normalizeFeatures(raw)
     }
 
     private fun readWallpaperIndices(activeSource: WallpaperSource): Map<WallpaperSource, Int> {
-        val legacyIdx = sp.getInt(KEY_WP_INDEX, 0).coerceAtLeast(0)
+        val legacyIdx = safeGetInt(sp, KEY_WP_INDEX, 0).coerceAtLeast(0)
         val out = LinkedHashMap<WallpaperSource, Int>(WallpaperSource.entries.size)
         for (src in WallpaperSource.entries) {
             val ord = src.ordinal
@@ -195,10 +219,17 @@ class LauncherStore private constructor(
     ): Int {
         val key = wpIndexKey(src)
         return when {
-            sp.contains(key) -> sp.getInt(key, 0).coerceAtLeast(0)
+            sp.contains(key) -> safeGetInt(sp, key, 0).coerceAtLeast(0)
             src == activeSource -> legacyIdx
             else -> 0
         }
+    }
+
+    private fun rawDiskWallpaperIndex(src: WallpaperSource): Int {
+        val key = wpIndexKey(src)
+        if (sp.contains(key)) return safeGetInt(sp, key, -1)
+        val activeSource = readActiveWallpaperSource()
+        return if (src == activeSource) safeGetInt(sp, KEY_WP_INDEX, 0).coerceAtLeast(0) else 0
     }
 
     private fun readLayout(): AppsLayoutState = AppsLayoutState(
@@ -208,8 +239,8 @@ class LauncherStore private constructor(
     )
 
     private fun readOrderedList(key: String): List<String> {
-        val raw = sp.getString(key, null) ?: return emptyList()
-        return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val raw = safeGetString(sp, key, null) ?: return emptyList()
+        return sanitizePackageList(raw.split('\n'))
     }
 
     private fun normalizeAppearance(state: AppearanceState): AppearanceState = state.copy(
@@ -220,15 +251,15 @@ class LauncherStore private constructor(
     )
 
     private fun normalizeLayout(state: AppsLayoutState): AppsLayoutState = AppsLayoutState(
-        dockOrder = state.dockOrder.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
-        pinnedPackages = state.pinnedPackages.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
-        hiddenPackages = state.hiddenPackages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        dockOrder = sanitizePackageList(state.dockOrder),
+        pinnedPackages = sanitizePackageList(state.pinnedPackages),
+        hiddenPackages = sanitizePackageList(state.hiddenPackages).toSet()
     )
 
     private fun normalizeFeatures(f: FeatureState): FeatureState {
         val cleanMac = CustomShortcuts.normalizeMac(f.wol.mac).orEmpty()
-        val cleanCity = f.weather.cityName.trim().take(64)
-        val validCoords = cleanCity.isNotEmpty() && !f.weather.latitude.isNaN() && !f.weather.longitude.isNaN() &&
+        val cleanCity = sanitizeTextField(f.weather.cityName, 64)
+        val validCoords = cleanCity.isNotEmpty() && f.weather.latitude.isFinite() && f.weather.longitude.isFinite() &&
             f.weather.latitude in -90.0..90.0 && f.weather.longitude in -180.0..180.0
         val cleanPin = sanitizePin(f.webRemote.pin)
         return f.copy(
@@ -243,11 +274,11 @@ class LauncherStore private constructor(
                 WeatherConfig()
             },
             bootAutoLaunch = f.bootAutoLaunch.copy(
-                packageName = f.bootAutoLaunch.packageName.trim(),
-                lastHandledBootId = f.bootAutoLaunch.lastHandledBootId.trim().take(64)
+                packageName = sanitizePackageName(f.bootAutoLaunch.packageName).orEmpty(),
+                lastHandledBootId = sanitizeTextField(f.bootAutoLaunch.lastHandledBootId, 64)
             ),
             wol = WolTarget(
-                name = f.wol.name.trim().take(32).ifEmpty { WolTarget.DEFAULT_NAME },
+                name = sanitizeTextField(f.wol.name, 32).ifEmpty { WolTarget.DEFAULT_NAME },
                 mac = cleanMac,
                 broadcastIp = CustomShortcuts.normalizeBroadcastIp(f.wol.broadcastIp)
             ),
@@ -261,7 +292,13 @@ class LauncherStore private constructor(
 
     private fun writeAppearance(state: AppearanceState) {
         val edit = sp.edit()
-            .putInt(KEY_MODE, state.homeMode.code)
+        putAppearance(edit, state)
+        edit.apply()
+        syncRamWallpaperIndices(state)
+    }
+
+    private fun putAppearance(edit: SharedPreferences.Editor, state: AppearanceState) {
+        edit.putInt(KEY_MODE, state.homeMode.code)
             .putInt(KEY_WP_SOURCE, state.wallpaperSource.code)
             .putInt(KEY_WP_INTERVAL, state.wallpaperIntervalMin)
             .putInt(KEY_DIM, state.dimPercent)
@@ -269,17 +306,26 @@ class LauncherStore private constructor(
             .putInt(KEY_AMBIENT_TIMEOUT, state.ambientTimeoutMin)
             .putInt(KEY_CLOCK_STYLE, state.clockStyle.code)
         for ((src, idx) in state.wallpaperIndices) {
-            val ord = src.ordinal
             edit.putInt(wpIndexKey(src), idx)
+        }
+    }
+
+    private fun syncRamWallpaperIndices(state: AppearanceState) {
+        for ((src, idx) in state.wallpaperIndices) {
+            val ord = src.ordinal
             ramWpIndices[ord] = idx
             persistedWpIndices[ord] = idx
             dirtyWpIndices[ord] = false
         }
-        edit.apply()
     }
 
     private fun writeLayout(state: AppsLayoutState) {
         val edit = sp.edit()
+        putLayout(edit, state)
+        edit.apply()
+    }
+
+    private fun putLayout(edit: SharedPreferences.Editor, state: AppsLayoutState) {
         if (state.dockOrder.isEmpty()) edit.remove(KEY_DOCK_ORDER)
         else edit.putString(KEY_DOCK_ORDER, state.dockOrder.joinToString("\n"))
 
@@ -288,13 +334,16 @@ class LauncherStore private constructor(
 
         if (state.hiddenPackages.isEmpty()) edit.remove(KEY_HIDDEN)
         else edit.putString(KEY_HIDDEN, state.hiddenPackages.sorted().joinToString("\n"))
-
-        edit.apply()
     }
 
     private fun writeFeatures(f: FeatureState) {
         val edit = sp.edit()
-            .putInt(KEY_NIGHT_MODE, f.night.mode.code)
+        putFeatures(edit, f)
+        edit.apply()
+    }
+
+    private fun putFeatures(edit: SharedPreferences.Editor, f: FeatureState) {
+        edit.putInt(KEY_NIGHT_MODE, f.night.mode.code)
             .putInt(KEY_NIGHT_START, f.night.startHour)
             .putInt(KEY_NIGHT_END, f.night.endHour)
             .putInt(KEY_NIGHT_DIM, f.night.nightDimPercent)
@@ -315,7 +364,6 @@ class LauncherStore private constructor(
         } else {
             edit.remove(KEY_WEATHER_CITY).remove(KEY_WEATHER_LAT).remove(KEY_WEATHER_LON)
         }
-        edit.apply()
     }
 
     private fun wpIndexKey(source: WallpaperSource): String = "$KEY_WP_INDEX_PREFIX${source.code}"
@@ -327,24 +375,42 @@ class LauncherStore private constructor(
     }
 
     private fun migrateLegacyIfNeeded(legacySpProvider: () -> SharedPreferences?) {
-        if (sp.getBoolean(KEY_MIGRATED, false)) return
+        if (safeGetBoolean(sp, KEY_MIGRATED, false)) return
         val old = legacySpProvider()
         val edit = sp.edit().putBoolean(KEY_MIGRATED, true)
         if (old != null) {
             if (!sp.contains(KEY_MODE) && old.contains("mode")) {
-                edit.putInt(KEY_MODE, old.getInt("mode", HomeMode.DOCK.code))
+                edit.putInt(KEY_MODE, safeGetInt(old, "mode", HomeMode.DOCK.code))
             }
             if (!sp.contains(KEY_WP_INTERVAL) && old.contains("interval")) {
-                edit.putInt(KEY_WP_INTERVAL, old.getInt("interval", AppearanceState.DEFAULT_WP_INTERVAL_MIN))
+                edit.putInt(KEY_WP_INTERVAL, safeGetInt(old, "interval", AppearanceState.DEFAULT_WP_INTERVAL_MIN))
             }
             if (!sp.contains(KEY_DIM) && old.contains("dim")) {
-                edit.putInt(KEY_DIM, old.getInt("dim", AppearanceState.DEFAULT_DIM_PERCENT))
+                edit.putInt(KEY_DIM, safeGetInt(old, "dim", AppearanceState.DEFAULT_DIM_PERCENT))
             }
             if (!sp.contains(KEY_CLOCK) && old.contains("clock")) {
-                edit.putBoolean(KEY_CLOCK, old.getBoolean("clock", true))
+                edit.putBoolean(KEY_CLOCK, safeGetBoolean(old, "clock", true))
             }
         }
         edit.apply()
+    }
+
+    private fun safeGetInt(prefs: SharedPreferences, key: String, def: Int): Int = try {
+        prefs.getInt(key, def)
+    } catch (_: ClassCastException) {
+        def
+    }
+
+    private fun safeGetBoolean(prefs: SharedPreferences, key: String, def: Boolean): Boolean = try {
+        prefs.getBoolean(key, def)
+    } catch (_: ClassCastException) {
+        def
+    }
+
+    private fun safeGetString(prefs: SharedPreferences, key: String, def: String? = null): String? = try {
+        prefs.getString(key, def)
+    } catch (_: ClassCastException) {
+        def
     }
 
     companion object {
@@ -385,6 +451,8 @@ class LauncherStore private constructor(
         private val STORE_LOCK = Any()
         private val RNG = SecureRandom()
 
+        internal const val MAX_LAYOUT_ITEMS = 512
+
         fun generatePin(): String {
             val sb = StringBuilder(6)
             for (i in 0 until 6) {
@@ -394,8 +462,69 @@ class LauncherStore private constructor(
         }
 
         fun sanitizePin(raw: String): String {
-            val digits = raw.trim().filter { it in '0'..'9' }
+            if (raw.any { it !in '0'..'9' && it != ' ' }) return ""
+            val digits = raw.filter { it in '0'..'9' }
             return if (digits.length == 6) digits else ""
         }
+
+        internal fun sanitizePackageName(raw: String): String? {
+            if (raw.any { it.code < 0x20 || it.code == 0x7F || it.code in 0x80..0x9F }) return null
+            val trimmed = raw.trim { it == ' ' }
+            return if (LanWebRemoteRouter.isValidPackageName(trimmed)) trimmed else null
+        }
+
+        internal fun sanitizePackageList(items: Iterable<*>, maxItems: Int = MAX_LAYOUT_ITEMS): List<String> {
+            val seen = LinkedHashSet<String>()
+            for (item in items) {
+                val s = item as? String ?: continue
+                val clean = sanitizePackageName(s) ?: continue
+                seen.add(clean)
+                if (seen.size >= maxItems) break
+            }
+            return seen.toList()
+        }
+
+        internal fun sanitizeTextField(raw: String, maxLen: Int): String {
+            if (maxLen <= 0 || raw.isEmpty()) return ""
+            val sb = StringBuilder(minOf(raw.length, maxLen + 16))
+            var i = 0
+            val len = raw.length
+            while (i < len) {
+                val ch = raw[i]
+                if (isForbiddenTextCode(ch.code)) {
+                    i++
+                    continue
+                }
+                if (ch.isHighSurrogate()) {
+                    if (i + 1 < len && raw[i + 1].isLowSurrogate()) {
+                        sb.append(ch).append(raw[i + 1])
+                        i += 2
+                    } else {
+                        i++
+                    }
+                } else if (ch.isLowSurrogate()) {
+                    i++
+                } else {
+                    sb.append(ch)
+                    i++
+                }
+            }
+            val trimmed = sb.toString().trim()
+            if (trimmed.length <= maxLen) return trimmed
+            var cut = maxLen
+            if (cut > 0 && trimmed[cut - 1].isHighSurrogate()) {
+                cut--
+            }
+            return trimmed.substring(0, cut).trim()
+        }
+
+        private fun isForbiddenTextCode(code: Int): Boolean =
+            code < 0x20 ||
+                code == 0x7F ||
+                code in 0x80..0x9F ||
+                code == 0x2028 ||
+                code == 0x2029 ||
+                code in 0x202A..0x202E ||
+                code in 0x2066..0x2069
     }
 }

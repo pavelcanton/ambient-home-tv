@@ -19,15 +19,18 @@ object BootAutoLaunch {
 
     fun countdownRemainingSec(elapsedMs: Long, totalSec: Int = COUNTDOWN_SECONDS): Int {
         if (totalSec <= 0) return 0
-        val spent = (elapsedMs.coerceAtLeast(0L) / 1000L).toInt()
-        return (totalSec - spent).coerceAtLeast(0)
+        val spentSec = elapsedMs.coerceAtLeast(0L) / 1000L
+        return (totalSec.toLong() - spentSec).coerceAtLeast(0L).toInt()
     }
 
     fun isWifiWaitTimedOut(waitElapsedMs: Long, timeoutMs: Long = WIFI_WAIT_TIMEOUT_MS): Boolean =
         waitElapsedMs >= timeoutMs.coerceAtLeast(1000L)
 
     fun bannerText(appLabel: String, remainingSec: Int, waitingWifi: Boolean): String {
-        val name = appLabel.ifBlank { "приложение" }
+        val name = appLabel
+            .filterNot { it.code < 0x20 || it.code == 0x7F }
+            .trim()
+            .ifEmpty { "приложение" }
         return if (waitingWifi) {
             "Автозапуск $name: ожидание сети…  ·  Нажмите кнопку для отмены"
         } else {

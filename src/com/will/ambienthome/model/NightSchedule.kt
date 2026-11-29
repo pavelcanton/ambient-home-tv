@@ -12,6 +12,10 @@ object NightSchedule {
     private const val WARM_AMBER_TINT_ARGB: Int = 0x38FF8C2E
     private const val NIGHT_CLOCK_ALPHA: Int = 184
     private const val DAY_CLOCK_ALPHA: Int = 245
+    private const val MIN_DAY_DIM: Int = 0
+    private const val MAX_DAY_DIM: Int = 70
+    private const val MIN_NIGHT_DIM: Int = 30
+    private const val MAX_NIGHT_DIM: Int = 82
 
     fun isNightActive(hour: Int, minute: Int, config: NightConfig): Boolean {
         return when (config.mode) {
@@ -22,9 +26,9 @@ object NightSchedule {
     }
 
     fun effectiveDimPercent(baseDimPercent: Int, nightActive: Boolean, config: NightConfig): Int {
-        val dayDim = baseDimPercent.coerceIn(0, 70)
+        val dayDim = baseDimPercent.coerceIn(MIN_DAY_DIM, MAX_DAY_DIM)
         if (!nightActive) return dayDim
-        val target = config.nightDimPercent.coerceIn(30, 82)
+        val target = config.nightDimPercent.coerceIn(MIN_NIGHT_DIM, MAX_NIGHT_DIM)
         return maxOf(dayDim, target)
     }
 
@@ -42,7 +46,7 @@ object NightSchedule {
 
     fun describeStatus(config: NightConfig, nightActive: Boolean): String {
         return when (config.mode) {
-            NightMode.ON -> "Вкл вручную (${config.nightDimPercent}%)"
+            NightMode.ON -> "Вкл вручную (${config.nightDimPercent.coerceIn(MIN_NIGHT_DIM, MAX_NIGHT_DIM)}%)"
             NightMode.OFF -> "Выкл"
             NightMode.AUTO -> {
                 val activeMark = if (nightActive) "активен" else "ожидание"

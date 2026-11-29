@@ -1,16 +1,14 @@
 package com.will.ambienthome.data
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.os.Build
 import android.os.Handler
 import android.os.storage.StorageManager
 import android.provider.Settings
-import android.content.Intent
-import android.content.ComponentName
-import android.util.Log
 import com.will.ambienthome.model.UsbVolumeInfo
 
 /**
@@ -25,16 +23,18 @@ class AudioDeviceObserver(
 ) {
 
     private var callback: AudioDeviceCallback? = null
+
+    @Volatile
     private var lastConnected: Boolean = false
 
     fun start() {
         if (callback != null) return
         val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         val cb = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
                 if (callback === this) refresh(am)
             }
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
                 if (callback === this) refresh(am)
             }
         }
@@ -43,7 +43,11 @@ class AudioDeviceObserver(
             callback = cb
             refresh(am)
         } catch (t: Throwable) {
-            Log.w(TAG, "registerAudioDeviceCallback failed", t)
+            safeLogWarn(TAG, "registerAudioDeviceCallback failed", t)
+            if (lastConnected) {
+                lastConnected = false
+                onBtAudioChanged(false)
+            }
         }
     }
 
@@ -54,7 +58,7 @@ class AudioDeviceObserver(
             val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             am?.unregisterAudioDeviceCallback(cb)
         } catch (t: Throwable) {
-            Log.w(TAG, "unregisterAudioDeviceCallback failed", t)
+            safeLogWarn(TAG, "unregisterAudioDeviceCallback failed", t)
         }
     }
 
@@ -65,7 +69,7 @@ class AudioDeviceObserver(
             val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             outputs.any { isBluetoothAudioType(it.type) }
         } catch (t: Throwable) {
-            Log.w(TAG, "getDevices(OUTPUTS) failed", t)
+            safeLogWarn(TAG, "getDevices(OUTPUTS) failed", t)
             false
         }
         if (connected != lastConnected) {
@@ -74,16 +78,40 @@ class AudioDeviceObserver(
         }
     }
 
-    private fun isBluetoothAudioType(type: Int): Boolean =
-        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-            type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-            type == TYPE_BLE_HEADSET_COMPAT ||
-            type == TYPE_BLE_SPEAKER_COMPAT
-
     companion object {
         private const val TAG = "AmbientHome"
         private const val TYPE_BLE_HEADSET_COMPAT = 26
         private const val TYPE_BLE_SPEAKER_COMPAT = 27
+        private const val MAX_USB_LABEL_LEN = 48
+
+        internal fun isBluetoothAudioType(type: Int): Boolean =
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                type == TYPE_BLE_HEADSET_COMPAT ||
+                type == TYPE_BLE_SPEAKER_COMPAT
+
+        internal fun sanitizeUsbVolume(voldId: String?, uuid: String?, description: String?): UsbVolumeInfo? {
+            val cleanVoldId = sanitizeRawVolumeToken(voldId)?.takeIf { RootBridgeClient.isValidVolumeId(it) }
+            val cleanUuid = sanitizeRawVolumeToken(uuid).orEmpty()
+            val uuidVolId = if (cleanUuid.isNotEmpty()) {
+                "public:$cleanUuid".takeIf { RootBridgeClient.isValidVolumeId(it) }
+            } else {
+                null
+            }
+            val resolvedId = cleanVoldId ?: uuidVolId ?: return null
+            val cleanDesc = description?.let { LauncherStore.sanitizeTextField(it, MAX_USB_LABEL_LEN) }.orEmpty()
+            val label = when {
+                cleanDesc.isNotEmpty() -> cleanDesc
+                cleanUuid.isNotEmpty() && uuidVolId != null -> "USB ($cleanUuid)"
+                else -> "USB"
+            }
+            return UsbVolumeInfo(id = resolvedId, label = label)
+        }
+
+        private fun sanitizeRawVolumeToken(raw: String?): String? {
+            if (raw == null || raw.any { it.code < 0x20 || it.code == 0x7F || it.code in 0x80..0x9F }) return null
+            return raw.trim { it == ' ' }.takeIf { it.isNotEmpty() }
+        }
 
         fun openBluetoothSettings(ctx: Context) {
             val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -114,27 +142,22 @@ class AudioDeviceObserver(
                 for (vol in sm.storageVolumes) {
                     if (!vol.isRemovable || vol.isPrimary) continue
                     if (vol.state != android.os.Environment.MEDIA_MOUNTED) continue
-                    val uuid = vol.uuid?.trim().orEmpty()
-                    val voldId = try {
-                        (vol.javaClass.getMethod("getId").invoke(vol) as? String)?.trim().orEmpty()
+                    val rawUuid = vol.uuid
+                    val rawVoldId = try {
+                        vol.javaClass.getMethod("getId").invoke(vol) as? String
                     } catch (_: Throwable) {
-                        ""
+                        null
                     }
-                    val label = try {
-                        vol.getDescription(ctx)?.trim().orEmpty()
+                    val rawDesc = try {
+                        vol.getDescription(ctx)
                     } catch (_: Throwable) {
-                        ""
-                    }.ifEmpty { "USB ($uuid)" }
-                    val id = when {
-                        voldId.isNotEmpty() -> voldId
-                        uuid.isNotEmpty() -> "public:$uuid"
-                        else -> continue
+                        null
                     }
-                    out.add(UsbVolumeInfo(id = id, label = label))
+                    sanitizeUsbVolume(rawVoldId, rawUuid, rawDesc)?.let { out.add(it) }
                 }
                 out
             } catch (t: Throwable) {
-                Log.w(TAG, "listExternalUsbVolumes failed", t)
+                safeLogWarn(TAG, "listExternalUsbVolumes failed", t)
                 emptyList()
             }
         }

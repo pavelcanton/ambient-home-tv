@@ -11,9 +11,9 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import android.view.KeyEvent
 import com.will.ambienthome.model.SleepTimerState
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Receiver пробуждения таймера сна даже когда поверх HOME работает SmartTube/Кинопоиск/Nova.
@@ -21,12 +21,21 @@ import com.will.ambienthome.model.SleepTimerState
 class SleepTimerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action == SleepTimerController.ACTION_SLEEP_FIRE) {
+            val expectedGen = try {
+                if (intent.hasExtra(SleepTimerController.EXTRA_GENERATION)) {
+                    intent.getLongExtra(SleepTimerController.EXTRA_GENERATION, -1L)
+                } else {
+                    null
+                }
+            } catch (_: Throwable) {
+                -1L
+            }
             val pending = try {
                 goAsync()
             } catch (_: Throwable) {
                 null
             }
-            SleepTimerController.onAlarmFired(context.applicationContext, pending)
+            SleepTimerController.onAlarmFired(context.applicationContext, pending, expectedGen)
         }
     }
 }
@@ -44,18 +53,30 @@ internal class SleepTriggerState {
 
     @Synchronized
     internal fun arm(newDeadlineElapsedMs: Long): Pair<Long, Int> {
-        val restoreVol = if (fading && savedVolume > 0) savedVolume else -1
+        val restoreVol = if (savedVolume > 0) savedVolume else -1
         generation++
-        armed = true
         fading = false
-        deadlineElapsedMs = newDeadlineElapsedMs
         savedVolume = -1
+        armed = true
+        deadlineElapsedMs = newDeadlineElapsedMs
         return generation to restoreVol
     }
 
     @Synchronized
-    internal fun tryBeginSleep(): Long {
+    internal fun tryBeginSleep(
+        expectedGen: Long? = null,
+        nowElapsedMs: Long? = null,
+        toleranceMs: Long = 2_000L
+    ): Long {
         if (!armed || fading) return -1L
+        if (expectedGen != null && expectedGen != generation) return -1L
+        if (nowElapsedMs != null) {
+            val safeTol = toleranceMs.coerceAtLeast(0L)
+            val tooEarly = nowElapsedMs < deadlineElapsedMs &&
+                nowElapsedMs <= Long.MAX_VALUE - safeTol &&
+                nowElapsedMs + safeTol < deadlineElapsedMs
+            if (tooEarly) return -1L
+        }
         armed = false
         deadlineElapsedMs = 0L
         fading = true
@@ -70,14 +91,22 @@ internal class SleepTriggerState {
 
     @Synchronized
     internal fun completeFade(gen: Long): Boolean {
-        if (gen != generation) return false
+        if (gen != generation || !fading) return false
         fading = false
         return true
     }
 
     @Synchronized
+    internal fun consumeSavedVolume(gen: Long): Int {
+        if (gen != generation) return -1
+        val v = if (savedVolume > 0) savedVolume else -1
+        savedVolume = -1
+        return v
+    }
+
+    @Synchronized
     internal fun cancel(): Pair<Long, Int> {
-        val restoreVol = if (fading && savedVolume > 0) savedVolume else -1
+        val restoreVol = if (savedVolume > 0) savedVolume else -1
         generation++
         armed = false
         fading = false
@@ -91,7 +120,7 @@ internal class SleepTriggerState {
         gen == generation && (!requireFading || fading)
 
     @Synchronized
-    internal fun snapshotDeadline(): Long = if (armed) deadlineElapsedMs else 0L
+    internal fun snapshotDeadline(): Long? = if (armed) deadlineElapsedMs else null
 }
 
 /**
@@ -105,6 +134,7 @@ object SleepTimerController {
     private const val TAG = "AmbientHome"
     const val ACTION_SLEEP_FIRE = "com.will.ambienthome.ACTION_SLEEP_TIMER_FIRE"
     const val EXTRA_SLEEP_BLACKOUT = "com.will.ambienthome.EXTRA_SLEEP_BLACKOUT"
+    internal const val EXTRA_GENERATION = "com.will.ambienthome.EXTRA_SLEEP_GENERATION"
     private const val WARNING_SEC = 15
     private const val FADE_STEPS = 5
     private const val FADE_STEP_MS = 900L
@@ -112,6 +142,10 @@ object SleepTimerController {
 
     private val handler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val triggerState = SleepTriggerState()
+    private val stateLock = Any()
+    private val pendingBlackoutToken = AtomicBoolean(false)
+
+    internal var elapsedClockMs: () -> Long = { OnlineWallpaperProvider.safeElapsedMs() }
 
     @Volatile
     private var appCtxRef: Context? = null
@@ -126,41 +160,60 @@ object SleepTimerController {
 
     private val tickTask = object : Runnable {
         override fun run() {
-            if (stateListener == null) return
-            val dl = triggerState.snapshotDeadline()
-            if (dl <= 0L) {
-                emitState(SleepTimerState())
-                return
+            synchronized(stateLock) {
+                if (stateListener == null) return
+                val dl = triggerState.snapshotDeadline()
+                if (dl == null) {
+                    emitState(SleepTimerState())
+                    return
+                }
+                val remMs = dl - elapsedClockMs()
+                if (remMs <= 0L) {
+                    val ctx = appCtxRef
+                    if (ctx != null) triggerSleepOnceLocked(ctx, null, expectedGen = null) else emitState(SleepTimerState())
+                    return
+                }
+                val remSec = remainingSeconds(remMs)
+                emitState(SleepTimerState(active = true, remainingSec = remSec, warningActive = remSec <= WARNING_SEC))
+                handler.postDelayed(this, nextTickDelayMs(remMs))
             }
-            val remMs = dl - SystemClock.elapsedRealtime()
-            if (remMs <= 0L) {
-                val ctx = appCtxRef
-                if (ctx != null) triggerSleepOnce(ctx, null) else emitState(SleepTimerState())
-                return
-            }
-            val remSec = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(1)
-            emitState(SleepTimerState(active = true, remainingSec = remSec, warningActive = remSec <= WARNING_SEC))
-            handler.postDelayed(this, nextTickDelayMs(remMs))
         }
     }
+
+    fun consumePendingBlackout(): Boolean = pendingBlackoutToken.getAndSet(false)
+
+    internal fun armPendingBlackoutForTest() {
+        pendingBlackoutToken.set(true)
+    }
+
+    internal fun remainingSeconds(remMs: Long): Int =
+        if (remMs <= 0L) 0 else ((remMs - 1L) / 1000L + 1L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
 
     fun attachListeners(
         onState: (SleepTimerState) -> Unit,
         onBlackout: () -> Unit
     ) {
-        stateListener = onState
-        blackoutListener = onBlackout
-        onState(currentState())
-        if (triggerState.snapshotDeadline() > 0L) {
-            handler.removeCallbacks(tickTask)
-            handler.post(tickTask)
+        runOnMain {
+            synchronized(stateLock) {
+                stateListener = onState
+                blackoutListener = onBlackout
+                emitState(currentState())
+                if (triggerState.snapshotDeadline() != null) {
+                    handler.removeCallbacks(tickTask)
+                    handler.post(tickTask)
+                }
+            }
         }
     }
 
     fun detachListeners() {
-        stateListener = null
-        blackoutListener = null
-        handler.removeCallbacks(tickTask)
+        runOnMain {
+            synchronized(stateLock) {
+                stateListener = null
+                blackoutListener = null
+                handler.removeCallbacks(tickTask)
+            }
+        }
     }
 
     fun startTimer(ctx: Context, minutes: Int) {
@@ -171,20 +224,23 @@ object SleepTimerController {
             return
         }
         val delayMs = minutes.coerceIn(1, 240) * 60_000L
-        val deadline = SystemClock.elapsedRealtime() + delayMs
-        val (_, restoreVol) = triggerState.arm(deadline)
-        clearPendingRunnables()
-        restoreVolumeAndAbandonFocus(appCtx, restoreVol)
-        finishPendingBroadcast()
-        scheduleAlarm(appCtx, deadline)
-        handler.removeCallbacks(tickTask)
-        if (stateListener != null) handler.post(tickTask)
+        runOnMain {
+            synchronized(stateLock) {
+                val deadline = elapsedClockMs() + delayMs
+                val (gen, restoreVol) = triggerState.arm(deadline)
+                clearPendingRunnables()
+                restoreVolumeAndAbandonFocus(appCtx, restoreVol)
+                finishPendingBroadcast()
+                scheduleAlarm(appCtx, deadline, gen)
+                handler.removeCallbacks(tickTask)
+                if (stateListener != null) handler.post(tickTask)
+            }
+        }
     }
 
     internal fun nextTickDelayMs(remMs: Long): Long {
         if (remMs <= 0L) return 0L
-        val remSec = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(1)
-        if (remSec <= 60) {
+        if (remMs <= 60_000L) {
             val subSec = remMs % 1000L
             return (if (subSec == 0L) 1000L else subSec) + 25L
         }
@@ -195,45 +251,68 @@ object SleepTimerController {
 
     fun cancel(ctx: Context) {
         val appCtx = ctx.applicationContext
-        val (_, restoreVol) = triggerState.cancel()
-        handler.removeCallbacks(tickTask)
-        clearPendingRunnables()
-        restoreVolumeAndAbandonFocus(appCtx, restoreVol)
-        finishPendingBroadcast()
-        cancelAlarm(appCtx)
-        emitState(SleepTimerState())
+        runOnMain {
+            synchronized(stateLock) {
+                val (_, restoreVol) = triggerState.cancel()
+                handler.removeCallbacks(tickTask)
+                clearPendingRunnables()
+                restoreVolumeAndAbandonFocus(appCtx, restoreVol)
+                finishPendingBroadcast()
+                cancelAlarm(appCtx)
+                emitState(SleepTimerState())
+            }
+        }
     }
 
     fun currentState(): SleepTimerState {
-        val dl = triggerState.snapshotDeadline()
-        if (dl <= 0L) return SleepTimerState()
-        val remMs = dl - SystemClock.elapsedRealtime()
+        val dl = triggerState.snapshotDeadline() ?: return SleepTimerState()
+        val remMs = dl - elapsedClockMs()
         if (remMs <= 0L) return SleepTimerState()
-        val remSec = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+        val remSec = remainingSeconds(remMs)
         return SleepTimerState(active = true, remainingSec = remSec, warningActive = remSec <= WARNING_SEC)
     }
 
-    internal fun onAlarmFired(appCtx: Context, pending: BroadcastReceiver.PendingResult? = null) {
+    internal fun onAlarmFired(
+        appCtx: Context,
+        pending: BroadcastReceiver.PendingResult? = null,
+        expectedGen: Long? = null
+    ) {
         appCtxRef = appCtx
-        triggerSleepOnce(appCtx, pending)
+        runOnMain {
+            synchronized(stateLock) {
+                triggerSleepOnceLocked(appCtx, pending, expectedGen)
+            }
+        }
     }
 
-    private fun triggerSleepOnce(appCtx: Context, pending: BroadcastReceiver.PendingResult?) {
-        val gen = triggerState.tryBeginSleep()
+    private fun triggerSleepOnceLocked(
+        appCtx: Context,
+        pending: BroadcastReceiver.PendingResult?,
+        expectedGen: Long?
+    ) {
+        val gen = triggerState.tryBeginSleep(expectedGen = expectedGen, nowElapsedMs = elapsedClockMs())
         if (gen < 0L) {
             safeFinishBroadcast(pending)
             return
         }
-        cancelAlarm(appCtx)
-        handler.removeCallbacks(tickTask)
-        clearPendingRunnables()
-        finishPendingBroadcast()
-        pendingBroadcast = pending
-        emitState(SleepTimerState())
-        executeSleepSequence(appCtx, gen)
+        try {
+            cancelAlarm(appCtx)
+            handler.removeCallbacks(tickTask)
+            clearPendingRunnables()
+            finishPendingBroadcast()
+            pendingBroadcast = pending
+            emitState(SleepTimerState())
+            executeSleepSequenceLocked(appCtx, gen)
+        } catch (t: Throwable) {
+            safeLogWarn(TAG, "SleepTimer triggerSleepOnce failed", t)
+            val (_, restoreVol) = triggerState.cancel()
+            clearPendingRunnables()
+            restoreVolumeAndAbandonFocus(appCtx, restoreVol)
+            finishPendingBroadcast()
+        }
     }
 
-    private fun executeSleepSequence(appCtx: Context, gen: Long) {
+    private fun executeSleepSequenceLocked(appCtx: Context, gen: Long) {
         val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val origVol = try {
             am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
@@ -242,10 +321,10 @@ object SleepTimerController {
         }
         fadeAudioManager = am
         triggerState.recordOriginalVolume(gen, origVol)
-        fadeStep(appCtx, am, origVol, step = 1, gen = gen)
+        fadeStepLocked(appCtx, am, origVol, step = 1, gen = gen)
     }
 
-    private fun fadeStep(appCtx: Context, am: AudioManager?, origVol: Int, step: Int, gen: Long) {
+    private fun fadeStepLocked(appCtx: Context, am: AudioManager?, origVol: Int, step: Int, gen: Long) {
         if (!triggerState.isCurrent(gen, requireFading = true)) return
         if (am != null && origVol > 0 && step <= FADE_STEPS) {
             val targetVol = ((origVol * (FADE_STEPS - step)) / FADE_STEPS).coerceAtLeast(0)
@@ -253,60 +332,111 @@ object SleepTimerController {
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
             } catch (_: Throwable) {
             }
-            val nextTask = Runnable { fadeStep(appCtx, am, origVol, step + 1, gen) }
-            pendingFadeTask = nextTask
-            handler.postDelayed(nextTask, FADE_STEP_MS)
-            return
+            if (step < FADE_STEPS) {
+                val nextTask = Runnable {
+                    synchronized(stateLock) {
+                        fadeStepLocked(appCtx, am, origVol, step + 1, gen)
+                    }
+                }
+                pendingFadeTask = nextTask
+                if (handler.postDelayed(nextTask, FADE_STEP_MS)) {
+                    return
+                }
+                pendingFadeTask = null
+            }
         }
         pendingFadeTask = null
-        finishSleep(appCtx, am, origVol, gen)
+        finishSleepLocked(appCtx, am, origVol, gen)
     }
 
-    private fun finishSleep(appCtx: Context, am: AudioManager?, origVol: Int, gen: Long) {
-        if (!triggerState.completeFade(gen)) return
-        pausePlaybackAndStealFocus(am)
-        schedulePostSleepCleanup(am, origVol, gen)
-        val listener = blackoutListener
-        if (listener != null) {
-            listener.invoke()
-        } else {
-            launchBlackoutHome(appCtx)
+    private fun finishSleepLocked(appCtx: Context, am: AudioManager?, origVol: Int, gen: Long) {
+        if (!triggerState.completeFade(gen)) {
+            finishPendingBroadcast()
+            return
         }
-        val hdmiOff = try {
-            LauncherStore(appCtx).readState().features.sleepHdmiOff
-        } catch (_: Throwable) {
-            true
-        }
-        if (hdmiOff && RootBridgeClient.isAvailable(appCtx)) {
-            val res = RootBridgeClient.sendSimple(appCtx, "SLEEP")
-            Log.i(TAG, "SleepTimer HDMI-off via bridge: ok=${res.ok} err=${res.error}")
+        try {
+            pausePlaybackAndStealFocus(am)
+            schedulePostSleepCleanupLocked(am, origVol, gen)
+            val listener = blackoutListener
+            if (listener != null) {
+                try {
+                    listener.invoke()
+                } catch (t: Throwable) {
+                    safeLogWarn(TAG, "SleepTimer blackoutListener failed", t)
+                    launchBlackoutHome(appCtx)
+                }
+            } else {
+                launchBlackoutHome(appCtx)
+            }
+            dispatchHdmiSleepAsync(appCtx)
+        } catch (t: Throwable) {
+            safeLogWarn(TAG, "SleepTimer finishSleep failed", t)
+            finishPendingBroadcast()
         }
     }
 
-    private fun schedulePostSleepCleanup(am: AudioManager?, origVol: Int, gen: Long) {
+    private fun dispatchHdmiSleepAsync(appCtx: Context) {
+        try {
+            Thread({
+                try {
+                    val hdmiOff = try {
+                        LauncherStore(appCtx).readState().features.sleepHdmiOff
+                    } catch (_: Throwable) {
+                        true
+                    }
+                    if (hdmiOff && RootBridgeClient.isAvailable(appCtx)) {
+                        val res = RootBridgeClient.sendSimple(appCtx, "SLEEP")
+                        safeLogInfo(TAG, "SleepTimer HDMI-off via bridge: ok=${res.ok} err=${res.error}")
+                    }
+                } catch (t: Throwable) {
+                    safeLogWarn(TAG, "SleepTimer HDMI-off worker failed", t)
+                }
+            }, "ambient-sleep-hdmi").apply { isDaemon = true }.start()
+        } catch (t: Throwable) {
+            safeLogWarn(TAG, "SleepTimer HDMI-off thread start failed", t)
+        }
+    }
+
+    private fun schedulePostSleepCleanupLocked(am: AudioManager?, origVol: Int, gen: Long) {
         if (am == null) {
+            triggerState.consumeSavedVolume(gen)
             fadeAudioManager = null
             finishPendingBroadcast()
             return
         }
         val cleanupTask = Runnable {
-            pendingRestoreTask = null
-            if (!triggerState.isCurrent(gen)) return@Runnable
-            if (origVol > 0) {
-                try {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, origVol, 0)
-                } catch (_: Throwable) {
+            synchronized(stateLock) {
+                pendingRestoreTask = null
+                if (!triggerState.isCurrent(gen)) {
+                    finishPendingBroadcast()
+                    return@synchronized
                 }
+                restoreAfterSleepLocked(am, origVol, gen)
             }
-            abandonFocus(am)
-            fadeAudioManager = null
-            finishPendingBroadcast()
         }
         pendingRestoreTask = cleanupTask
-        handler.postDelayed(cleanupTask, RESTORE_DELAY_MS)
+        if (!handler.postDelayed(cleanupTask, RESTORE_DELAY_MS)) {
+            pendingRestoreTask = null
+            restoreAfterSleepLocked(am, origVol, gen)
+        }
+    }
+
+    private fun restoreAfterSleepLocked(am: AudioManager, origVol: Int, gen: Long) {
+        val restoreVol = triggerState.consumeSavedVolume(gen)
+        val vol = if (restoreVol > 0) restoreVol else origVol
+        if (vol > 0) {
+            try {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, vol, 0)
+            } catch (_: Throwable) {
+            }
+        }
+        abandonFocus(am)
+        fadeAudioManager = null
+        finishPendingBroadcast()
     }
 
     private fun launchBlackoutHome(appCtx: Context) {
+        pendingBlackoutToken.set(true)
         try {
             val intent = Intent(Intent.ACTION_MAIN).apply {
                 component = android.content.ComponentName(appCtx.packageName, "${appCtx.packageName}.MainActivity")
@@ -315,7 +445,8 @@ object SleepTimerController {
             }
             appCtx.startActivity(intent)
         } catch (t: Throwable) {
-            Log.w(TAG, "SleepTimer launchBlackoutHome failed", t)
+            pendingBlackoutToken.set(false)
+            safeLogWarn(TAG, "SleepTimer launchBlackoutHome failed", t)
         }
     }
 
@@ -338,7 +469,7 @@ object SleepTimerController {
             am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
             am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
         } catch (t: Throwable) {
-            Log.w(TAG, "SleepTimer pausePlayback failed", t)
+            safeLogWarn(TAG, "SleepTimer pausePlayback failed", t)
         }
     }
 
@@ -385,26 +516,29 @@ object SleepTimerController {
         }
     }
 
-    private fun scheduleAlarm(appCtx: Context, triggerAtElapsedMs: Long) {
+    private fun scheduleAlarm(appCtx: Context, triggerAtElapsedMs: Long, gen: Long) {
         val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val pi = alarmPendingIntent(appCtx)
+        val pi = alarmPendingIntent(appCtx, gen)
         try {
             am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsedMs, pi)
         } catch (t: Throwable) {
-            Log.w(TAG, "AlarmManager schedule failed", t)
+            safeLogWarn(TAG, "AlarmManager schedule failed", t)
         }
     }
 
     private fun cancelAlarm(appCtx: Context) {
         val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         try {
-            am.cancel(alarmPendingIntent(appCtx))
+            am.cancel(alarmPendingIntent(appCtx, null))
         } catch (_: Throwable) {
         }
     }
 
-    private fun alarmPendingIntent(appCtx: Context): PendingIntent {
-        val intent = Intent(appCtx, SleepTimerReceiver::class.java).apply { action = ACTION_SLEEP_FIRE }
+    private fun alarmPendingIntent(appCtx: Context, gen: Long? = null): PendingIntent {
+        val intent = Intent(appCtx, SleepTimerReceiver::class.java).apply {
+            action = ACTION_SLEEP_FIRE
+            if (gen != null) putExtra(EXTRA_GENERATION, gen)
+        }
         return PendingIntent.getBroadcast(
             appCtx,
             3001,
@@ -413,7 +547,29 @@ object SleepTimerController {
         )
     }
 
+    private fun runOnMain(action: () -> Unit) {
+        val mainLooper = try {
+            Looper.getMainLooper()
+        } catch (_: Throwable) {
+            null
+        }
+        if (mainLooper == null || Looper.myLooper() === mainLooper) {
+            action()
+        } else {
+            val posted = try {
+                handler.post(action)
+            } catch (_: Throwable) {
+                false
+            }
+            if (!posted) action()
+        }
+    }
+
     private fun emitState(st: SleepTimerState) {
-        stateListener?.invoke(st)
+        try {
+            stateListener?.invoke(st)
+        } catch (t: Throwable) {
+            safeLogWarn(TAG, "SleepTimer stateListener failed", t)
+        }
     }
 }

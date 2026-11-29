@@ -17,7 +17,88 @@ import com.will.ambienthome.model.WallpaperSource
 import com.will.ambienthome.model.WeatherConfig
 import com.will.ambienthome.model.WebRemoteConfig
 import com.will.ambienthome.model.WolTarget
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.SyncFailedException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileSystemException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.atomic.AtomicLong
+
+private val ATOMIC_TMP_SEQ = AtomicLong(0L)
+
+internal fun safeLogWarn(tag: String, msg: String, t: Throwable? = null) {
+    try {
+        if (t != null) Log.w(tag, msg, t) else Log.w(tag, msg)
+    } catch (_: Throwable) {
+    }
+}
+
+internal fun safeLogInfo(tag: String, msg: String) {
+    try {
+        Log.i(tag, msg)
+    } catch (_: Throwable) {
+    }
+}
+
+internal fun atomicMoveReplace(tmp: File, target: File) {
+    val src = tmp.toPath()
+    val dst = target.toPath()
+    var lastErr: Throwable? = null
+    for (attempt in 0 until 12) {
+        try {
+            try {
+                Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: UnsupportedOperationException) {
+                Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING)
+            }
+            return
+        } catch (e: FileSystemException) {
+            lastErr = e
+            if (target.isDirectory || attempt == 11) throw e
+            try {
+                Thread.sleep(2L * (attempt + 1))
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
+            }
+        }
+    }
+    if (lastErr != null) throw lastErr
+}
+
+internal fun atomicWriteUtf8(target: File, content: String) {
+    val parent = target.parentFile
+    if (parent != null && !parent.exists()) parent.mkdirs()
+    val tmp = File(parent, ".${target.name}.${ATOMIC_TMP_SEQ.incrementAndGet()}.tmp")
+    var moved = false
+    try {
+        FileOutputStream(tmp).use { out ->
+            out.write(content.toByteArray(Charsets.UTF_8))
+            out.flush()
+            try {
+                out.fd.sync()
+            } catch (_: SyncFailedException) {
+            }
+        }
+        atomicMoveReplace(tmp, target)
+        moved = true
+    } finally {
+        if (!moved) {
+            try {
+                tmp.delete()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+}
 
 /**
  * Человекочитаемый JSON экспорт и импорт настроек Ambient Home 3.0.0.
@@ -28,6 +109,8 @@ object SettingsBackupCodec {
     private const val TAG = "AmbientHome"
     private const val BACKUP_FILENAME = "ambient_home_backup.json"
     private const val SCHEMA_VERSION = 3
+    private const val MIN_BACKUP_BYTES = 10
+    internal const val MAX_BACKUP_BYTES = 262_144
 
     data class BackupResult(
         val success: Boolean,
@@ -97,50 +180,59 @@ object SettingsBackupCodec {
     }
 
     fun exportToDisk(ctx: Context, state: LauncherState): BackupResult {
-        val json = encode(state)
         val primary = primaryFile(ctx) ?: return BackupResult(false, "Внешнее хранилище недоступно")
+        val downloadDir = File("/sdcard/Download")
+        val mirror = if (downloadDir.isDirectory && downloadDir.canWrite()) File(downloadDir, BACKUP_FILENAME) else null
+        return exportToFiles(primary, mirror, state)
+    }
+
+    internal fun exportToFiles(primary: File, mirror: File?, state: LauncherState): BackupResult {
+        val json = encode(state)
         return try {
-            primary.parentFile?.mkdirs()
-            primary.writeText(json, Charsets.UTF_8)
-            val mirrored = tryMirrorToDownload(json)
+            atomicWriteUtf8(primary, json)
+            val mirrored = mirror != null && tryMirrorToFile(mirror, json)
             val note = if (mirrored) " + Download/$BACKUP_FILENAME" else ""
             BackupResult(true, "Сохранено: ${primary.name}$note", state)
         } catch (t: Throwable) {
-            Log.w(TAG, "exportToDisk failed", t)
+            safeLogWarn(TAG, "exportToDisk failed", t)
             BackupResult(false, "Ошибка записи бэкапа")
         }
     }
 
     fun importFromDisk(ctx: Context, current: LauncherState): BackupResult {
         val candidates = listOfNotNull(primaryFile(ctx), File("/sdcard/Download", BACKUP_FILENAME))
-        val source = candidates.firstOrNull { it.isFile && it.canRead() && it.length() in 10L..262_144L }
+        return importFromFiles(candidates, current)
+    }
+
+    internal fun importFromFiles(candidates: List<File>, current: LauncherState): BackupResult {
+        val source = candidates.firstOrNull { it.isFile && it.canRead() }
             ?: return BackupResult(false, "Файл $BACKUP_FILENAME не найден")
         return try {
-            val raw = source.readText(Charsets.UTF_8)
+            val raw = readBoundedStrictUtf8(source, MIN_BACKUP_BYTES, MAX_BACKUP_BYTES)
+                ?: return BackupResult(false, "Некорректный JSON бэкапа")
             val decoded = decode(raw, current) ?: return BackupResult(false, "Некорректный JSON бэкапа")
             BackupResult(true, "Импортировано из ${source.name}", decoded)
         } catch (t: Throwable) {
-            Log.w(TAG, "importFromDisk failed", t)
+            safeLogWarn(TAG, "importFromDisk failed", t)
             BackupResult(false, "Ошибка чтения бэкапа")
         }
     }
 
-    fun applyImportedState(store: LauncherStore, restored: LauncherState): LauncherState {
-        store.updateAppearance { cur ->
-            restored.appearance.copy(wallpaperIndices = cur.wallpaperIndices)
-        }
-        store.updateAppsLayout { restored.layout }
-        return store.updateFeatures { cur ->
-            restored.features.copy(
-                bootAutoLaunch = restored.features.bootAutoLaunch.copy(
-                    lastHandledBootId = cur.bootAutoLaunch.lastHandledBootId
-                ),
-                webRemote = restored.features.webRemote.copy(
-                    pin = cur.webRemote.pin
+    fun applyImportedState(store: LauncherStore, restored: LauncherState): LauncherState =
+        store.replaceState { cur ->
+            LauncherState(
+                appearance = restored.appearance.copy(wallpaperIndices = cur.appearance.wallpaperIndices),
+                layout = restored.layout,
+                features = restored.features.copy(
+                    bootAutoLaunch = restored.features.bootAutoLaunch.copy(
+                        lastHandledBootId = cur.features.bootAutoLaunch.lastHandledBootId
+                    ),
+                    webRemote = restored.features.webRemote.copy(
+                        pin = cur.features.webRemote.pin
+                    )
                 )
             )
         }
-    }
 
     private fun decodeAppearance(map: Map<*, *>?, base: AppearanceState): AppearanceState {
         if (map == null) return base
@@ -192,10 +284,10 @@ object SettingsBackupCodec {
 
     private fun decodeWeather(map: Map<*, *>?, base: WeatherConfig): WeatherConfig {
         if (map == null) return base
-        val city = (map["cityName"] as? String)?.trim().orEmpty()
+        val city = LauncherStore.sanitizeTextField((map["cityName"] as? String).orEmpty(), 64)
         val lat = MiniJson.asDouble(map["latitude"]) ?: Double.NaN
         val lon = MiniJson.asDouble(map["longitude"]) ?: Double.NaN
-        return if (city.isNotEmpty() && lat in -90.0..90.0 && lon in -180.0..180.0) {
+        return if (city.isNotEmpty() && lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0) {
             WeatherConfig(city, lat, lon)
         } else {
             WeatherConfig()
@@ -204,18 +296,35 @@ object SettingsBackupCodec {
 
     private fun decodeBoot(map: Map<*, *>?, base: BootAutoLaunchConfig): BootAutoLaunchConfig {
         if (map == null) return base
+        val rawPkg = map["packageName"] as? String
+        val cleanPkg = if (rawPkg != null) LauncherStore.sanitizePackageName(rawPkg).orEmpty() else base.packageName
         return base.copy(
             enabled = (map["enabled"] as? Boolean) ?: base.enabled,
-            packageName = (map["packageName"] as? String)?.trim().orEmpty()
+            packageName = cleanPkg
         )
     }
 
     private fun decodeWol(map: Map<*, *>?, base: WolTarget): WolTarget {
         if (map == null) return base
+        val rawName = map["name"] as? String
+        val rawMac = map["mac"] as? String
+        val rawBcast = map["broadcastIp"] as? String
         return WolTarget(
-            name = (map["name"] as? String)?.trim().orEmpty().ifEmpty { WolTarget.DEFAULT_NAME },
-            mac = CustomShortcuts.normalizeMac((map["mac"] as? String).orEmpty()).orEmpty(),
-            broadcastIp = CustomShortcuts.normalizeBroadcastIp((map["broadcastIp"] as? String).orEmpty())
+            name = if (rawName != null) {
+                LauncherStore.sanitizeTextField(rawName, 32).ifEmpty { WolTarget.DEFAULT_NAME }
+            } else {
+                base.name
+            },
+            mac = if (rawMac != null) {
+                CustomShortcuts.normalizeMac(rawMac).orEmpty()
+            } else {
+                base.mac
+            },
+            broadcastIp = if (rawBcast != null) {
+                CustomShortcuts.normalizeBroadcastIp(rawBcast)
+            } else {
+                base.broadcastIp
+            }
         )
     }
 
@@ -230,23 +339,52 @@ object SettingsBackupCodec {
 
     private fun readStrList(raw: Any?): List<String>? {
         val list = raw as? List<*> ?: return null
-        return list.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }.distinct()
+        return LauncherStore.sanitizePackageList(list, LauncherStore.MAX_LAYOUT_ITEMS)
     }
 
-    private fun <T : Enum<T>> parseEnum(name: String?, entries: List<T>): T? =
-        if (name == null) null else entries.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
+    private fun <T : Enum<T>> parseEnum(name: String?, entries: List<T>): T? {
+        if (name == null || name.any { it.code < 0x20 || it.code == 0x7F }) return null
+        val trimmed = name.trim { it == ' ' }
+        return entries.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }
+    }
 
     private fun primaryFile(ctx: Context): File? =
         ctx.getExternalFilesDir(null)?.let { File(it, BACKUP_FILENAME) }
 
-    private fun tryMirrorToDownload(json: String): Boolean {
+    private fun tryMirrorToFile(mirror: File, json: String): Boolean {
         return try {
-            val dir = File("/sdcard/Download")
-            if (!dir.isDirectory || !dir.canWrite()) return false
-            File(dir, BACKUP_FILENAME).writeText(json, Charsets.UTF_8)
+            val dir = mirror.parentFile
+            if (dir == null || !dir.isDirectory || !dir.canWrite()) return false
+            atomicWriteUtf8(mirror, json)
             true
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    private fun readBoundedStrictUtf8(file: File, minBytes: Int, maxBytes: Int): String? {
+        val out = ByteArrayOutputStream(minOf(maxBytes, 8192))
+        val buf = ByteArray(8192)
+        var total = 0
+        Files.newInputStream(file.toPath()).use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                if (n == 0) continue
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+        }
+        if (total < minBytes) return null
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(out.toByteArray()))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            null
         }
     }
 }

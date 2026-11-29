@@ -15,8 +15,11 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.will.ambienthome.data.AppRepository
 import com.will.ambienthome.data.LauncherStore
+import com.will.ambienthome.data.MediaSessionBridge
+import com.will.ambienthome.data.RootBridgeClient
 import com.will.ambienthome.data.SystemStatusHelper
 import com.will.ambienthome.data.WallpaperRepository
 import com.will.ambienthome.model.DiagnosticsSnapshot
@@ -24,12 +27,9 @@ import com.will.ambienthome.model.HomeMode
 import com.will.ambienthome.model.LauncherState
 import com.will.ambienthome.model.WallpaperSource
 import com.will.ambienthome.ui.TvDialogs
-import java.util.Locale
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 
 /**
- * Экран настроек Ambient Home 3.0.0 + закреплённая панель системной диагностики и проверки Wi-Fi.
+ * Экран настроек Ambient Home 3.0.2 + закреплённая панель системной диагностики и проверки Wi-Fi.
  * Расширенные секции (Ночной режим, Погода, Таймер сна, Web-пульт, WOL, JSON) вынесены в SettingsExtraHelper.
  */
 class SettingsActivity : Activity() {
@@ -41,18 +41,21 @@ class SettingsActivity : Activity() {
         private const val REQ_MEDIA_PERM = 2001
         private const val STATE_EXTERNAL_OPENED = "external_opened"
         private const val STATE_RESET_CONFIRMED = "reset_confirmed"
-        private val LOCALE_RU: Locale = Locale.forLanguageTag("ru")
-        private val WP_INTERVALS = intArrayOf(0, 5, 10, 15, 30, 60)
-        private val DIM_VALUES = intArrayOf(0, 15, 22, 35, 50)
-        private val AMBIENT_VALUES = intArrayOf(0, 3, 5, 10, 15)
     }
 
     private lateinit var store: LauncherStore
     private lateinit var extraHelper: SettingsExtraHelper
     private var state: LauncherState = LauncherState()
 
-    private val io = Executors.newSingleThreadExecutor()
+    private val localIo = newDaemonSingleExecutor("ambient-settings-io")
+    private val netIo = newDaemonSingleExecutor("ambient-settings-net")
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val dialogSlot = SafeDialogSlot<Dialog>(
+        dismissAction = { d -> try { d.dismiss() } catch (_: Throwable) {} }
+    )
+    private val dialogGen = GenerationGate()
+    private val diagGen = GenerationGate()
+    private val wifiActionGen = GenerationGate()
 
     private lateinit var scrollBox: LinearLayout
     private lateinit var diagNetView: TextView
@@ -73,14 +76,14 @@ class SettingsActivity : Activity() {
     private var customWallpapersCount: Int = 0
     private var hasMediaPerm: Boolean = true
     private var lastIp: String = ""
+    private var bridgeAvailable: Boolean = false
+    private var notifGranted: Boolean = false
+    private var bootAppLabel: String = ""
     private var wifiActionNote: String = ""
     private var resetOrderConfirmed: Boolean = false
     private var firstResume: Boolean = true
     private var resumed: Boolean = false
     private var externalSettingsOpened: Boolean = false
-    private var hiddenDialogGen: Long = 0L
-    private var wifiActionGen: Long = 0L
-    private var activeDialog: Dialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,10 +94,11 @@ class SettingsActivity : Activity() {
         }
         store = LauncherStore(this)
         state = store.readState()
+        resetOrderConfirmed = shouldResetOrderConfirmed(resetOrderConfirmed, state.layout)
         setTitle(R.string.settings)
 
         setContentView(buildRootLayout())
-        extraHelper = SettingsExtraHelper(this, store, mainHandler, ::runIo, buildExtraHost())
+        extraHelper = SettingsExtraHelper(this, store, mainHandler, ::runLocalIo, ::runNetIo, buildExtraHost())
         buildAppearanceSection()
         extraHelper.buildNightAndAmbientRows()
         extraHelper.buildSmartWidgetsSection()
@@ -103,7 +107,7 @@ class SettingsActivity : Activity() {
         buildSystemSection()
 
         hasMediaPerm = WallpaperRepository.hasMediaPermission(this)
-        if (state.appearance.wallpaperSource.requiresMediaPermission() && !hasMediaPerm) {
+        if (savedInstanceState == null && state.appearance.wallpaperSource.requiresMediaPermission() && !hasMediaPerm) {
             ensureWallpaperStoragePermission()
         }
         rowMode.requestFocus()
@@ -118,8 +122,9 @@ class SettingsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        wifiActionGen++
+        wifiActionGen.invalidate()
         state = store.readState()
+        resetOrderConfirmed = shouldResetOrderConfirmed(resetOrderConfirmed, state.layout)
         hasMediaPerm = WallpaperRepository.hasMediaPermission(this)
         if (!firstResume) wifiActionNote = ""
         firstResume = false
@@ -129,16 +134,23 @@ class SettingsActivity : Activity() {
 
     override fun onPause() {
         resumed = false
-        hiddenDialogGen++
-        wifiActionGen++
+        dialogGen.invalidate()
+        diagGen.invalidate()
+        wifiActionGen.invalidate()
+        extraHelper.onPause()
         super.onPause()
     }
 
+    override fun onStop() {
+        dialogSlot.dismissCurrent()
+        super.onStop()
+    }
+
     override fun onDestroy() {
-        activeDialog?.dismiss()
-        activeDialog = null
+        dialogSlot.dismissCurrent()
         mainHandler.removeCallbacksAndMessages(null)
-        io.shutdownNow()
+        localIo.shutdownNow()
+        netIo.shutdownNow()
         super.onDestroy()
     }
 
@@ -147,6 +159,7 @@ class SettingsActivity : Activity() {
         if (requestCode == REQ_MEDIA_PERM) {
             hasMediaPerm = WallpaperRepository.hasMediaPermission(this)
             bindRows()
+            if (hasMediaPerm) loadDiagnosticsAsync()
         }
     }
 
@@ -155,16 +168,38 @@ class SettingsActivity : Activity() {
         override fun addRow(onClick: () -> Unit): TextView = addRow("", onClick)
         override fun currentState(): LauncherState = state
         override fun currentIp(): String = lastIp
+        override fun isBridgeAvailable(): Boolean = bridgeAvailable
+        override fun isNotifListenerGranted(): Boolean = notifGranted
+        override fun bootAppLabel(): String = bootAppLabel
+        override fun isResumedNow(): Boolean = resumed
         override fun onStateChanged(next: LauncherState) {
             state = next
+            resetOrderConfirmed = shouldResetOrderConfirmed(resetOrderConfirmed, state.layout)
             bindRows()
         }
-        override fun onDialogShown(dlg: Dialog) {
-            if (activeDialog !== dlg) activeDialog?.dismiss()
-            activeDialog = dlg
+        override fun showManagedDialog(build: (() -> Unit) -> Dialog): Dialog? =
+            dialogSlot.show(::canShowDialog, build = build)
+        override fun nextDialogGen(): Long = dialogGen.next()
+        override fun invalidateDialogGen() {
+            dialogGen.invalidate()
         }
-        override fun onDialogDismissed(dlg: Dialog) {
-            if (activeDialog === dlg) activeDialog = null
+        override fun isDialogGenCurrent(gen: Long): Boolean = dialogGen.isCurrent(gen)
+        override fun markExternalSettingsOpened() = this@SettingsActivity.markExternalSettingsOpened()
+        override fun onBootLabelResolved(pkg: String, label: String) {
+            if (state.features.bootAutoLaunch.packageName == pkg) {
+                bootAppLabel = label
+                bindRows()
+            }
+        }
+        override fun onBackupImported(applied: LauncherState) {
+            state = applied
+            bootAppLabel = ""
+            resetOrderConfirmed = shouldResetOrderConfirmed(resetOrderConfirmed, state.layout)
+            if (applied.appearance.wallpaperSource.requiresMediaPermission()) {
+                ensureWallpaperStoragePermission()
+            }
+            bindRows()
+            loadDiagnosticsAsync()
         }
     }
 
@@ -175,9 +210,9 @@ class SettingsActivity : Activity() {
             setPadding(dp(56), dp(28), dp(56), dp(24))
         }
         val verName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "3.0.2"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "3.1.0"
         } catch (_: Throwable) {
-            "3.0.2"
+            "3.1.0"
         }
         outer.addView(TextView(this).apply {
             text = "Ambient Home $verName  ·  Настройки"
@@ -221,11 +256,11 @@ class SettingsActivity : Activity() {
             finish()
         }
         rowWpInterval = addRow {
-            state = store.updateAppearance { it.copy(wallpaperIntervalMin = nextOf(WP_INTERVALS, it.wallpaperIntervalMin)) }
+            state = store.updateAppearance { it.copy(wallpaperIntervalMin = nextPresetInt(WP_INTERVALS, it.wallpaperIntervalMin)) }
             bindRows()
         }
         rowDim = addRow {
-            state = store.updateAppearance { it.copy(dimPercent = nextOf(DIM_VALUES, it.dimPercent)) }
+            state = store.updateAppearance { it.copy(dimPercent = nextPresetInt(DIM_VALUES, it.dimPercent)) }
             bindRows()
         }
         rowClock = addRow {
@@ -233,7 +268,7 @@ class SettingsActivity : Activity() {
             bindRows()
         }
         rowAmbient = addRow {
-            state = store.updateAppearance { it.copy(ambientTimeoutMin = nextOf(AMBIENT_VALUES, it.ambientTimeoutMin)) }
+            state = store.updateAppearance { it.copy(ambientTimeoutMin = nextPresetInt(AMBIENT_VALUES, it.ambientTimeoutMin)) }
             bindRows()
         }
     }
@@ -247,15 +282,17 @@ class SettingsActivity : Activity() {
     private fun buildSystemSection() {
         addSectionHeader("Сеть и система")
         rowReconnectWifi = addRow {
-            val gen = ++wifiActionGen
+            val gen = wifiActionGen.next()
             wifiActionNote = "проверка и сканирование..."
             bindRows()
-            runIo {
+            runLocalIo {
                 val res = SystemStatusHelper.softReconnectWifi(applicationContext)
                 val snap = SystemStatusHelper.readDiagnostics(applicationContext, res.status)
                 mainHandler.post {
-                    if (!resumed || isFinishing || isDestroyed || gen != wifiActionGen) return@post
+                    if (!resumed || isFinishing || isDestroyed || !wifiActionGen.isCurrent(gen)) return@post
+                    diagGen.invalidate()
                     wifiActionNote = res.message
+                    lastIp = snap.status.ip
                     bindDiagnostics(snap)
                     bindRows()
                 }
@@ -303,8 +340,7 @@ class SettingsActivity : Activity() {
     private fun bindRows() {
         bindAppearanceRows()
         extraHelper.bindRows()
-        val hiddenCount = state.layout.hiddenPackages.size
-        rowHidden.text = line("Скрытые приложения", if (hiddenCount == 0) "Нет" else "$hiddenCount (нажмите, чтобы вернуть)")
+        rowHidden.text = settingsLine("Скрытые приложения", formatHiddenAppsRowValue(state.layout.hiddenPackages.size))
         rowResetOrder.text = if (resetOrderConfirmed) "Порядок и избранное (★) сброшены ✓" else "Сбросить порядок и избранное (★)"
         rowReconnectWifi.text = if (wifiActionNote.isEmpty()) "Сканировать / переподключить Wi-Fi (WifiManager)" else "Wi-Fi  ·  $wifiActionNote"
         rowRefreshDiag.text = "Обновить диагностику системы"
@@ -312,30 +348,46 @@ class SettingsActivity : Activity() {
 
     private fun bindAppearanceRows() {
         val ap = state.appearance
-        rowMode.text = line("Режим главного экрана", if (ap.homeMode == HomeMode.DOCK) "Док (Apple TV)" else "Сетка приложений")
+        rowMode.text = settingsLine("Режим главного экрана", if (ap.homeMode == HomeMode.DOCK) "Док (Apple TV)" else "Сетка приложений")
         val wpInfo = if (ap.wallpaperSource.requiresMediaPermission()) {
             if (!hasMediaPerm) "${ap.wallpaperSource.label} (нет доступа к фото)"
             else "${ap.wallpaperSource.label} (найдено: $customWallpapersCount)"
         } else ap.wallpaperSource.label
-        rowWpSource.text = line("Источник обоев", wpInfo)
+        rowWpSource.text = settingsLine("Источник обоев", wpInfo)
         rowWpNow.text = "Сменить обои сейчас"
-        rowWpInterval.text = line("Автосмена обоев", if (ap.wallpaperIntervalMin <= 0) "Выкл" else "${ap.wallpaperIntervalMin} мин")
+        rowWpInterval.text = settingsLine("Автосмена обоев", if (ap.wallpaperIntervalMin <= 0) "Выкл" else "${ap.wallpaperIntervalMin} мин")
         val dimText = if (ap.wallpaperSource == WallpaperSource.GRADIENT) "${ap.dimPercent} % (для фото)" else "${ap.dimPercent} %"
-        rowDim.text = line("Затемнение обоев", dimText)
-        rowClock.text = line("Часы и дата", if (ap.showClock) "Вкл" else "Выкл")
-        rowAmbient.text = line("Ambient-заставка на HOME", if (ap.ambientTimeoutMin <= 0) "Выкл" else "через ${ap.ambientTimeoutMin} мин")
+        rowDim.text = settingsLine("Затемнение обоев", dimText)
+        rowClock.text = settingsLine("Часы и дата", if (ap.showClock) "Вкл" else "Выкл")
+        rowAmbient.text = settingsLine("Ambient-заставка на HOME", if (ap.ambientTimeoutMin <= 0) "Выкл" else "через ${ap.ambientTimeoutMin} мин")
     }
 
     private fun loadDiagnosticsAsync() {
-        runIo {
-            val snap = SystemStatusHelper.readDiagnostics(applicationContext)
-            val perm = WallpaperRepository.hasMediaPermission(applicationContext)
+        val gen = diagGen.next()
+        val appCtx = applicationContext
+        val bootPkg = state.features.bootAutoLaunch.packageName
+        runLocalIo {
+            val snap = SystemStatusHelper.readDiagnostics(appCtx)
+            val perm = WallpaperRepository.hasMediaPermission(appCtx)
             val customCount = if (perm) WallpaperRepository.listCustomFiles().size else 0
+            val bridgeOk = RootBridgeClient.isAvailable(appCtx)
+            val notifOk = MediaSessionBridge.isListenerGranted(appCtx)
+            val ensuredPin = LanWebRemoteService.ensurePinGenerated(store)
+            val resolvedBoot = if (bootPkg.isNotEmpty()) {
+                AppRepository.resolveLabels(appCtx, listOf(bootPkg)).firstOrNull()?.second.orEmpty()
+            } else ""
             mainHandler.post {
-                if (isFinishing || isDestroyed) return@post
+                if (!diagGen.isCurrent(gen) || isFinishing || isDestroyed) return@post
                 hasMediaPerm = perm
                 customWallpapersCount = customCount
                 lastIp = snap.status.ip
+                bridgeAvailable = bridgeOk
+                notifGranted = notifOk
+                if (state.features.bootAutoLaunch.packageName == bootPkg) bootAppLabel = resolvedBoot
+                val mergedPin = mergeEnsuredPin(state.features.webRemote.pin, ensuredPin)
+                if (mergedPin != state.features.webRemote.pin) {
+                    state = state.copy(features = state.features.copy(webRemote = state.features.webRemote.copy(pin = mergedPin)))
+                }
                 bindDiagnostics(snap)
                 bindRows()
             }
@@ -344,67 +396,53 @@ class SettingsActivity : Activity() {
 
     private fun bindDiagnostics(d: DiagnosticsSnapshot) {
         val st = d.status
-        val netText = when {
-            st.ethernetConnected -> "Сеть: Ethernet · IP ${st.ip.ifEmpty { "—" }}"
-            st.wifiConnected -> buildWifiNetLine(st)
-            else -> "Сеть: НЕТ ПОДКЛЮЧЕНИЯ"
-        }
-        diagNetView.text = netText
+        diagNetView.text = formatDiagnosticsNetLine(st)
         diagNetView.setTextColor(if (st.isOnline) 0xFF7FD8A0.toInt() else 0xFFF87171.toInt())
         diagHwView.text = d.formatHardwareLine()
     }
 
-    private fun buildWifiNetLine(st: com.will.ambienthome.model.SystemStatus): String {
-        val parts = ArrayList<String>(4)
-        parts.add("Wi-Fi: ${st.ssid.ifEmpty { "подключён" }}")
-        parts.add("IP ${st.ip.ifEmpty { "—" }}")
-        if (st.rssi > -120) parts.add("${st.rssi} dBm")
-        if (st.linkSpeedMbps > 0) parts.add("${st.linkSpeedMbps} Мбит/с")
-        return parts.joinToString(" · ")
-    }
-
     private fun openHiddenAppsDialog() {
         val hidden = state.layout.hiddenPackages.sorted()
-        if (hidden.isEmpty()) return
-        val gen = ++hiddenDialogGen
-        runIo {
-            val resolved = AppRepository.resolveLabels(applicationContext, hidden)
-                .sortedWith(compareBy<Pair<String, String>> { it.second.lowercase(LOCALE_RU) }.thenBy { it.first })
+        if (hidden.isEmpty()) {
+            safeToast("Нет скрытых приложений")
+            return
+        }
+        val gen = dialogGen.next()
+        runLocalIo {
+            val resolved = sortByRussianLabel(AppRepository.resolveLabels(applicationContext, hidden))
             mainHandler.post {
-                if (!resumed || isFinishing || isDestroyed || gen != hiddenDialogGen) return@post
-                activeDialog?.dismiss()
-                var dlg: Dialog? = null
-                dlg = TvDialogs.showHiddenApps(
-                    ctx = this,
-                    hiddenItems = resolved,
-                    onUnhide = { pkg ->
-                        state = store.updateAppsLayout { it.copy(hiddenPackages = it.hiddenPackages - pkg) }
-                        bindRows()
-                    },
-                    onDismiss = { if (activeDialog === dlg) activeDialog = null }
-                )
-                activeDialog = dlg
+                if (!canShowDialog() || !dialogGen.isCurrent(gen)) return@post
+                dialogSlot.show(::canShowDialog) { onDismiss ->
+                    TvDialogs.showHiddenApps(
+                        ctx = this,
+                        hiddenItems = resolved,
+                        onUnhide = { pkg ->
+                            state = store.updateAppsLayout { it.copy(hiddenPackages = it.hiddenPackages - pkg) }
+                            bindRows()
+                        },
+                        onDismiss = onDismiss
+                    )
+                }
             }
         }
     }
 
     private fun openResetOrderConfirmDialog() {
-        hiddenDialogGen++
-        activeDialog?.dismiss()
-        var dlg: Dialog? = null
-        dlg = TvDialogs.showConfirm(
-            ctx = this,
-            title = "Сбросить порядок и избранное (★)?",
-            message = "Все закреплённые приложения (★) и ручной порядок в доке вернутся к стандартным.",
-            confirmLabel = "Сбросить порядок и избранное",
-            onConfirm = {
-                state = store.updateAppsLayout { it.copy(dockOrder = emptyList(), pinnedPackages = emptyList()) }
-                resetOrderConfirmed = true
-                bindRows()
-            },
-            onDismiss = { if (activeDialog === dlg) activeDialog = null }
-        )
-        activeDialog = dlg
+        dialogGen.invalidate()
+        dialogSlot.show(::canShowDialog) { onDismiss ->
+            TvDialogs.showConfirm(
+                ctx = this,
+                title = "Сбросить порядок и избранное (★)?",
+                message = "Все закреплённые приложения (★) и ручной порядок в доке вернутся к стандартным.",
+                confirmLabel = "Сбросить порядок и избранное",
+                onConfirm = {
+                    state = store.updateAppsLayout { it.copy(dockOrder = emptyList(), pinnedPackages = emptyList()) }
+                    resetOrderConfirmed = true
+                    bindRows()
+                },
+                onDismiss = onDismiss
+            )
+        }
     }
 
     private fun addSectionHeader(title: String) {
@@ -447,20 +485,22 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun runIo(task: () -> Unit) {
-        if (io.isShutdown || isFinishing || isDestroyed) return
+    private fun canShowDialog(): Boolean = resumed && !isFinishing && !isDestroyed
+
+    private fun safeToast(msg: String) {
+        if (!canShowDialog()) return
         try {
-            io.execute { try { task() } catch (t: Throwable) { Log.w(TAG, "io task failed", t) } }
-        } catch (e: RejectedExecutionException) {
-            Log.w(TAG, "runIo rejected", e)
+            Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {
         }
     }
 
-    private fun line(name: String, value: String): String = "$name    ·   $value"
+    private fun runLocalIo(task: () -> Unit) {
+        submitGuarded(localIo, !isFinishing && !isDestroyed, { Log.w(TAG, "settings-local-io failed", it) }, task)
+    }
 
-    private fun nextOf(values: IntArray, current: Int): Int {
-        val idx = values.indexOf(current)
-        return values[if (idx < 0) 0 else (idx + 1) % values.size]
+    private fun runNetIo(task: () -> Unit) {
+        submitGuarded(netIo, !isFinishing && !isDestroyed, { Log.w(TAG, "settings-net-io failed", it) }, task)
     }
 
     private fun dp(v: Int): Int = Math.round(v * resources.displayMetrics.density)

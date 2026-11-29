@@ -19,11 +19,11 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
-import kotlin.math.exp
 
 /**
- * Компактный View-контроллер главного экрана Ambient Home 3.0.0 (60 fps даже на бюджетных TV GPU).
- * Навигация выделена в HomeNavigation, отрисовка — в HomeRenderer + TopBarRenderer + HomeWidgetsRenderer.
+ * Compact View controller for Ambient Home 3.0.2 (60fps zero-alloc on Mali-450).
+ * Navigation delegated to HomeNavigation; rendering to HomeRenderer + TopBarRenderer + HomeWidgetsRenderer;
+ * physics curves & safe-area geometry sourced from UiDesignSpec.
  */
 class HomeCanvasView(
     context: Context,
@@ -49,13 +49,12 @@ class HomeCanvasView(
     }
 
     private companion object {
-        const val FOCUS_ANIM_MS = 155f
         val LOCALE_RU: Locale = Locale.forLanguageTag("ru")
     }
 
     private val renderer = HomeRenderer()
     private val renderFrame = HomeRenderFrame()
-    private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val timeFmt = SimpleDateFormat("HH:mm", Locale.US)
     private val dateFmt = SimpleDateFormat("EEEE, d MMMM", LOCALE_RU)
     private val tmpDate = Date()
 
@@ -75,7 +74,7 @@ class HomeCanvasView(
     private var dockScroll: Float = 0f
     private var targetDockScroll: Float = 0f
     private var lastFrameMs: Long = 0L
-    private var focusScale: Float = 1.14f
+    private var focusScale: Float = UiDesignSpec.FOCUS_SCALE_MAX
     private var focusAnimStartMs: Long = 0L
     private var focusAnimating: Boolean = false
 
@@ -85,7 +84,9 @@ class HomeCanvasView(
     private var showClockEnabled: Boolean = initialShowClock
 
     private var showHintUntilMs: Long = SystemClock.uptimeMillis() + 14_000L
-    private val hideHintTask = Runnable { invalidate() }
+    private val hideHintTask = Runnable {
+        if (!nav.ambientActive && nav.mode == HomeMode.DOCK) invalidate()
+    }
 
     private var lastBakedW: Int = 0
     private var lastBakedH: Int = 0
@@ -100,7 +101,7 @@ class HomeCanvasView(
         visibleTopCount = renderer.syncTopMeta(status, weather, btConnected, sleepTimer)
     }
 
-    // ------------------------------------------------------------ Публичный узкий интерфейс (7 методов)
+    // ------------------------------------------------------------ Public narrow API (7 methods)
 
     fun setApps(visibleApps: List<AppEntry>, pinned: Set<String>, preservePackage: String? = null) {
         val prevPkg = preservePackage ?: currentFocusedApp()?.packageName
@@ -114,7 +115,7 @@ class HomeCanvasView(
         nav = HomeNavigation.clamp(nextNav, apps.size, visibleTopCount, hasMediaNow())
         renderer.syncApps(apps, pinnedSet, currentViewWidth())
         updateTargetDockScroll(snap = true)
-        invalidate()
+        if (!nav.ambientActive) invalidate()
     }
 
     fun setSystemStatus(newStatus: SystemStatus) {
@@ -209,6 +210,12 @@ class HomeCanvasView(
         val changed = nav.ambientActive != enabled
         if (!changed && !forceSync) return
         nav = nav.copy(ambientActive = enabled)
+        if (enabled) {
+            dockScroll = targetDockScroll
+            focusAnimating = false
+            focusScale = UiDesignSpec.FOCUS_SCALE_MAX
+            lastFrameMs = 0L
+        }
         syncAmbientClock()
         if (changed) {
             if (enabled) renderer.release(panelsOnly = true)
@@ -216,7 +223,7 @@ class HomeCanvasView(
         }
     }
 
-    // ------------------------------------------------------------ Жизненный цикл View
+    // ------------------------------------------------------------ View lifecycle
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -226,6 +233,7 @@ class HomeCanvasView(
     override fun onDetachedFromWindow() {
         removeCallbacks(hideHintTask)
         resetInputGuards()
+        lastFrameMs = 0L
         renderer.release()
         super.onDetachedFromWindow()
     }
@@ -238,6 +246,7 @@ class HomeCanvasView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         visibleTopCount = renderer.syncViewport(w, h, status, weather, btConnected, sleepTimer, apps, pinnedSet)
+        nav = HomeNavigation.clamp(nav, apps.size, visibleTopCount, hasMediaNow())
         if (w > 0 && h > 0 && (w != lastBakedW || h != lastBakedH)) {
             lastBakedW = w
             lastBakedH = h
@@ -250,19 +259,20 @@ class HomeCanvasView(
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
+        if (nav.ambientActive) {
+            lastFrameMs = 0L
+            return
+        }
         val now = SystemClock.uptimeMillis()
         val dt = if (lastFrameMs == 0L) 16f else (now - lastFrameMs).coerceIn(1L, 50L).toFloat()
-        lastFrameMs = now
         val needsNextFrame = stepFocusAndScroll(now, dt)
-        val chromeAlpha = if (nav.ambientActive) 0 else 255
-        if (chromeAlpha > 0) {
-            populateRenderFrame(w, h, chromeAlpha, now)
-            renderer.draw(canvas, renderFrame)
-        }
+        lastFrameMs = if (needsNextFrame) now else 0L
+        populateRenderFrame(w, h, 255, now)
+        renderer.draw(canvas, renderFrame)
         if (needsNextFrame) postInvalidateOnAnimation()
     }
 
-    // ------------------------------------------------------------ Пульт и Air-Mouse
+    // ------------------------------------------------------------ D-pad & Air-Mouse
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (isVolumeKey(keyCode)) return super.onKeyDown(keyCode, event)
@@ -342,12 +352,13 @@ class HomeCanvasView(
             else -> return super.onTouchEvent(event)
         }
         val vw = currentViewWidth()
-        populateRenderFrame(vw, if (height > 0) height else resources.displayMetrics.heightPixels, 255, SystemClock.uptimeMillis())
-        dispatchHitTarget(renderer.hitTest(event.x, event.y, renderFrame), vw)
+        val vh = currentViewHeight()
+        populateRenderFrame(vw, vh, 255, SystemClock.uptimeMillis())
+        dispatchHitTarget(renderer.hitTest(event.x, event.y, renderFrame), vw, vh)
         return true
     }
 
-    // ------------------------------------------------------------ Внутренние хелперы
+    // ------------------------------------------------------------ Private helpers
 
     private fun handleActiveKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         return when (keyCode) {
@@ -399,7 +410,7 @@ class HomeCanvasView(
         renderFrame.updateWidgets(nightActive, btConnected, weather, sleepTimer, nowPlaying, countdownBanner)
     }
 
-    private fun dispatchHitTarget(hit: HomeRenderer.HitTarget, viewWidth: Int) {
+    private fun dispatchHitTarget(hit: HomeRenderer.HitTarget, viewWidth: Int, viewHeight: Int) {
         when (hit) {
             is HomeRenderer.HitTarget.TopButton -> {
                 nav = nav.copy(row = HomeNavigation.ROW_TOP, topFocus = hit.index)
@@ -412,7 +423,8 @@ class HomeCanvasView(
                 host.onMediaAction(hit.button)
             }
             is HomeRenderer.HitTarget.DockChevron -> {
-                val res = HomeNavigation.scrollDockChevron(nav, hit.dir, dockScroll, apps.size, renderer.maxDockVisible(viewWidth))
+                val maxVis = renderer.maxDockVisible(viewWidth, viewHeight)
+                val res = HomeNavigation.scrollDockChevron(nav, hit.dir, dockScroll, apps.size, maxVis)
                 nav = res.state
                 if (res.focusChanged) {
                     updateTargetDockScroll(snap = false)
@@ -488,6 +500,8 @@ class HomeCanvasView(
 
     private fun currentViewWidth(): Int = if (width > 0) width else resources.displayMetrics.widthPixels
 
+    private fun currentViewHeight(): Int = if (height > 0) height else resources.displayMetrics.heightPixels
+
     private fun isCenterKey(keyCode: Int): Boolean =
         keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
             keyCode == KeyEvent.KEYCODE_ENTER ||
@@ -505,7 +519,7 @@ class HomeCanvasView(
     }
 
     private fun updateTargetDockScroll(snap: Boolean) {
-        val maxVis = renderer.maxDockVisible(currentViewWidth())
+        val maxVis = renderer.maxDockVisible(currentViewWidth(), currentViewHeight())
         targetDockScroll = HomeNavigation.computeTargetDockScroll(nav.focusIndex, apps.size, maxVis)
         if (snap) dockScroll = targetDockScroll
     }
@@ -513,18 +527,18 @@ class HomeCanvasView(
     private fun stepFocusAndScroll(now: Long, dtMs: Float): Boolean {
         var active = false
         if (focusAnimating) {
-            val t = ((now - focusAnimStartMs) / FOCUS_ANIM_MS).coerceIn(0f, 1f)
-            val inv = 1f - t
-            focusScale = 1f + 0.14f * (1f - inv * inv * inv)
-            if (t >= 1f) {
-                focusScale = 1.14f
+            val elapsed = (now - focusAnimStartMs).toFloat()
+            focusScale = UiDesignSpec.focusScaleAt(elapsed)
+            if (elapsed >= UiDesignSpec.FOCUS_ANIM_MS) {
+                focusScale = UiDesignSpec.FOCUS_SCALE_MAX
                 focusAnimating = false
-            } else active = true
+            } else {
+                active = true
+            }
         }
-        val diff = targetDockScroll - dockScroll
-        if (abs(diff) > 0.002f) {
-            dockScroll += diff * (1f - exp(-dtMs * 0.016f)).coerceIn(0.12f, 0.55f)
-            active = true
+        if (abs(targetDockScroll - dockScroll) > UiDesignSpec.DOCK_SCROLL_SNAP_EPS) {
+            dockScroll = UiDesignSpec.stepDockScroll(dockScroll, targetDockScroll, dtMs)
+            if (abs(targetDockScroll - dockScroll) > UiDesignSpec.DOCK_SCROLL_SNAP_EPS) active = true
         } else {
             dockScroll = targetDockScroll
         }
