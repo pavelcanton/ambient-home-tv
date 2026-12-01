@@ -4,6 +4,31 @@ All notable changes to **Ambient Home** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-01
+
+Major **LAN Web Remote PWA**, zero-dependency QR pairing, unrooted volume/media control, interactive Dock editor, browser backup/restore, and per-IP auth hardening release (`versionCode=320`).
+
+### Added
+- **Standalone Web Remote PWA & API v3.2.0 (`res/raw/web_remote.html`, `data/LanWebRemoteRouter.kt`, `LanWebRemoteService.kt`):**
+  - `GET /manifest.json` (`application/manifest+json`) for standalone mobile/desktop installation (`theme_color: #090d14`).
+  - Unrooted `volume_set`, `volume_mute`, and `media_play_pause` / `media_next` / `media_prev` actions via `AudioManager.dispatchMediaKeyEvent` working over any foreground app without root.
+  - Couch Touchpad swipe/tap mode toggle and desktop PC keyboard shortcuts (arrows, Enter, Esc/Backspace, Space) in `web_remote.html`.
+  - Interactive Dock & app visibility editor (`POST /api/dock` with `pin`/`unpin`/`hide`/`unhide`/`move`/`reset`, `model/AppOrdering.kt`) blocking self-hide of `com.will.ambienthome`, plus `withBusy` double-tap launch protection.
+  - Browser JSON backup export & import (`GET/POST /api/backup`, `<= 64 KiB`, never exports PIN, preserves existing PIN and `lastHandledBootId` on restore).
+  - Extended telemetry in `GET /api/status` & `SystemStatusHelper.kt` (`storageAvailMb`, `storageTotalMb`, `torrServeUp`, `volume`, `layout`, `allApps`, `wallpaperSource`, thermal badge, `linkSpeedMbps`, `cpuGov`).
+  - Optional root-bridge live PNG screenshot (`GET /api/screenshot` + `SCREENSHOT` command in `RootBridgeClient.kt` and `extras/root-bridge/ambient_remote_bridge.sh`: atomic `0600` non-symlink file with `chown -h`/`chcon -h`, non-blocking `ReentrantLock.tryLock()`, post-completion 2s cooldown, 8s hardware capture / 15s PWA timeout, PNG magic + `<= 8 MiB` + `Cache-Control: no-store`, zero path parameters) and two-step confirmed reboot (`POST /api/action {"action":"reboot","confirm":"REBOOT"}` + `REBOOT` bridge command).
+- **Zero-Dependency QR Code Pairing (`model/MiniQr.kt`, `ui/QrCodeView.kt`, `ui/FeatureDialogs.kt`):** Pure-Kotlin ISO/IEC 18004 Byte-mode QR encoder (Versions 1–4, ECC-L, up to 78 UTF-8 bytes) rendered directly on `Canvas` (`0` Bitmaps, `0%` idle GPU, strict `ui ⇸ data` boundary) in the Web Remote info modal, encoding `http://<tv-ip>:<port>` without PIN in the URL.
+- **WebP Wallpaper Upload & Auto-Switch (`LanWebRemoteService.kt`, `model/WebRemoteProtocol.kt`):** Added `.webp` support with magic-byte validation (`image/webp` in `MediaStore`) and automatic `WallpaperSource.BUILTIN -> ALL` switching (`saved_switched_all:<file>`).
+
+### Security, Architecture & Hardening
+- **Per-IP Auth Rate Limiter (`model/WebRemoteProtocol.kt`, `data/LanWebRemoteServer.kt`, `data/LanWebRemoteRouter.kt`):** Added thread-safe bounded 64-IP LRU `IpRateLimiter` keyed by `remoteIp` so 5 invalid PIN attempts lock out only the offending IP for 15s (`429 Retry-After: 15`) without causing a LAN-wide DoS.
+- **Serialized Clipboard Paste (`LanWebRemoteService.kt`):** Guarded `/api/text` with `pasteLock` and a 220 ms settle window to eliminate clipboard race conditions.
+- **Deep Modular Refactor (`deslop-please`):** Extracted `model/WebRemoteProtocol.kt` (`335L`) and `model/AppOrdering.kt` (`29L`), unified `APP_VERSION = "3.2.0"` in `model/Models.kt`, split `test/LanWebRemoteTest.kt` out of `test/DataAndRemoteTest.kt` (all `src/**/*.kt` `< 600L`, `data/` capped at 15 files), and aligned `scripts/export-github-repo.ps1` helper names with `PSScriptAnalyzer 1.25+`.
+- **Root Bridge Hardening (`extras/root-bridge/ambient_remote_bridge.sh`):** Added symlink/directory guards, pre-`rm` temp symlink refusal, conditional `chmod 600` before `chown -h`/`chcon -h`, and strict zero-arg validation on `SCREENSHOT` and `REBOOT`.
+
+### Verification
+- **23,253 / 23,253 automated checks PASS** across 10 suites (`9` Kotlin pure-JVM suites = `22,846` checks including new `LanWebRemoteTest` 860, `DataServicesHardTest` 331, and `UiGeometryHardTest` 19,636 + `web_remote_test.mjs` 407/407), verified R8 `classes.dex` (`498,852` bytes / `487.2 KB`, `STORED mod4=0`), `zipalign -p 4`, `apksigner` v2+v3 (`3,269,596` bytes / `3.12 MB`), `shellcheck -s sh` / `shfmt -ln posix` (`0` warnings), and `export-github-repo.ps1` (`0` leaks).
+
 ## [3.1.0] - 2026-11-29
 
 Major visual redesign (*"Obsidian Glass & Warm Cinema Horology"*) and full 6-module adversarial security, concurrency, and test-hardening release (`versionCode=21`).

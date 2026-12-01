@@ -3,6 +3,8 @@ package com.will.ambienthome.ui
 import com.will.ambienthome.model.AmbientClockStyle
 import com.will.ambienthome.model.HomeMode
 import com.will.ambienthome.model.HomeNavigation
+import com.will.ambienthome.model.MiniQr
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
@@ -48,6 +50,7 @@ object UiGeometryHardTest {
         testResponsiveDialogClamping()
         testDegenerateAndAdversarialViewports()
         testRound2SpatialScrimKeylineAndLiftedHitOracles()
+        testMiniQrSizingAndUiDataBoundary()
 
         println("UiGeometryHardTest: $passed passed, $failed failed")
         if (failures.isNotEmpty()) {
@@ -731,5 +734,48 @@ object UiGeometryHardTest {
         check(UiDesignSpec.hitTestDock(dock, sc, cx5, dock.tileTop - 13f * dock.u) == 5, "Adjacent dock tile top edge must hit idx=5")
         val capPortrait = UiDesignSpec.computeCaptionRect(480, 800, 0, 120f)
         check(capPortrait.containedIn(UiDesignSpec.safeRect(480, 800)), "Portrait caption must fit inside safeRect")
+    }
+
+    // ------------------------------------------------------------ Suite 10: MiniQr Sizing & Strict ui ⇸ data Boundary
+
+    private fun testMiniQrSizingAndUiDataBoundary() {
+        val lanUrl = "http://192.168.0.50:8765"
+        val qr = MiniQr.encode(lanUrl)
+        check(qr.size == 25 || qr.size == 29, "LAN URL QR size must be 25 or 29, got ${qr.size}")
+        val totalModules = qr.size + 8 // 4-module quiet zone on both sides
+        // 148dp QR view at xhdpi (2.0 = 296px) & hdpi (1.5 = 222px) must have >= 4px per module
+        check(296 / totalModules >= 6, "QR cell size at 1080p xhdpi too small: ${296 / totalModules}px")
+        check(222 / totalModules >= 4, "QR cell size at 720p hdpi too small: ${222 / totalModules}px")
+        // Verify version 1..4 sizing monotonicity
+        val s1 = MiniQr.encode("http://10.0.0.1").size
+        val s2 = MiniQr.encode("http://192.168.0.50:8765").size
+        val s3 = MiniQr.encode("http://[fe80::1234:5678:9abc:def0]:8765").size
+        val s4 = MiniQr.encode("http://192.168.0.50:8765/" + "x".repeat(53)).size
+        check(s1 == 21 && s2 == 25 && s3 == 29 && s4 == 33, "QR v1..v4 sizes mismatch: $s1,$s2,$s3,$s4")
+
+        // Enforce strict ui ⇸ data import boundary & QrCodeView 0-Bitmap invariant when source dir is visible
+        val uiDir = listOf(
+            File("src/com/will/ambienthome/ui"),
+            File("launcher/src/com/will/ambienthome/ui")
+        ).firstOrNull { it.isDirectory }
+        if (uiDir != null) {
+            val uiFiles = uiDir.listFiles { f -> f.isFile && f.name.endsWith(".kt") }?.sortedBy { it.name }.orEmpty()
+            check(uiFiles.isNotEmpty(), "Expected ui/*.kt files in ${uiDir.path}")
+            for (f in uiFiles) {
+                val src = f.readText(Charsets.UTF_8)
+                check(!src.contains("import com.will.ambienthome.data"), "ui ⇸ data violation in ${f.name}")
+            }
+            val qrView = File(uiDir, "QrCodeView.kt")
+            check(qrView.isFile, "QrCodeView.kt must exist in ui/")
+            if (qrView.isFile) {
+                val qrSrc = qrView.readText(Charsets.UTF_8)
+                check(
+                    !qrSrc.contains("import android.graphics.Bitmap") &&
+                        !qrSrc.contains("Bitmap.") &&
+                        !qrSrc.contains("BitmapFactory"),
+                    "QrCodeView.kt must not allocate/import Bitmap"
+                )
+            }
+        }
     }
 }

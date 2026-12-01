@@ -3,54 +3,81 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0a0f18">
-<title>Ambient Home — Пульт</title>
+<meta name="theme-color" content="#090d14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.json">
+<title>Ambient Home 3.2.0 — Пульт</title>
 <style>
-:root{--bg:#090d14;--card:#121926;--btn:#1a2436;--btn2:#233149;--acc:#7fd8a0;--warn:#fbbf24;--err:#f87171;--txt:#f3f6fb;--mut:#8fa0b8;--bd:rgba(255,255,255,.34)}
+:root{--bg:#090d14;--card:#121926;--card2:#0e1522;--btn:#1a2436;--btn2:#233149;--acc:#7fd8a0;--warn:#fbbf24;--err:#f87171;--txt:#f3f6fb;--mut:#94a6be;--bd:rgba(255,255,255,.34)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0 auto;background:var(--bg);color:var(--txt);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:calc(12px + env(safe-area-inset-top,0px)) calc(12px + env(safe-area-inset-right,0px)) calc(36px + env(safe-area-inset-bottom,0px)) calc(12px + env(safe-area-inset-left,0px));max-width:560px}
 h1,h2,h3{margin:0 0 8px;font-weight:600}
-h1{font-size:19px;display:flex;justify-content:space-between;align-items:center}
-.tag{font-size:12px;padding:3px 8px;border-radius:999px;background:rgba(127,216,160,.14);color:var(--acc)}
-.tag.warn{background:rgba(251,191,36,.15);color:var(--warn)}
-.bridge-tag{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(251,191,36,.14);color:var(--warn);font-weight:500;margin-left:6px;vertical-align:middle}
-.notice{border-color:rgba(251,191,36,.34);background:rgba(251,191,36,.07);font-size:13px;line-height:1.45;color:#fde68a}
-.bridge-off{opacity:.82}
+h1{font-size:19px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+h3{font-size:15.5px}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.tag{font-size:12px;padding:3px 9px;border-radius:999px;background:rgba(127,216,160,.16);color:var(--acc);font-weight:600}
+.tag.warn{background:rgba(251,191,36,.16);color:var(--warn)}
+.bridge-tag{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(251,191,36,.15);color:var(--warn);font-weight:500;margin-left:6px;vertical-align:middle}
+.pill-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.pill{font-size:12px;padding:4px 9px;border-radius:999px;background:var(--card2);border:1px solid rgba(255,255,255,.18);color:#dbe5f2}
+.pill.ok{border-color:rgba(127,216,160,.48);color:var(--acc)}
+.pill.warm,.pill.warn{border-color:rgba(251,191,36,.52);color:var(--warn)}
+.pill.hot{border-color:rgba(248,113,113,.58);color:#fca5a5}
+.notice{border-color:rgba(251,191,36,.36);background:rgba(251,191,36,.08);font-size:13px;line-height:1.45;color:#fde68a}
+.bridge-off{opacity:.86}
 button:disabled,input:disabled{opacity:.48;cursor:not-allowed}
 .bridge-off button:disabled{opacity:.54}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:14px;margin-bottom:12px}
 .mut{color:var(--mut);font-size:13px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .row > input,.row > select{min-width:0}
-button{appearance:none;border:1px solid var(--bd);background:var(--btn);color:var(--txt);border-radius:12px;min-height:44px;padding:11px 14px;font:inherit;font-weight:500;cursor:pointer;touch-action:manipulation;transition:transform .08s,background .12s}
+button{appearance:none;border:1px solid var(--bd);background:var(--btn);color:var(--txt);border-radius:12px;min-height:44px;padding:10px 14px;font:inherit;font-weight:500;cursor:pointer;touch-action:manipulation;transition:transform .08s,background .12s}
 button:active{transform:scale(.96);background:var(--btn2)}
-button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.primary{background:rgba(127,216,160,.18);border-color:rgba(127,216,160,.45);color:var(--acc)}
-.danger{background:rgba(248,113,113,.15);border-color:rgba(248,113,113,.4);color:#fca5a5}
+button:focus-visible,input:focus-visible,select:focus-visible,.touchpad:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.primary{background:rgba(127,216,160,.18);border-color:rgba(127,216,160,.48);color:var(--acc)}
+.danger{background:rgba(248,113,113,.15);border-color:rgba(248,113,113,.45);color:#fca5a5}
+.seg{display:inline-flex;background:var(--card2);border:1px solid var(--bd);border-radius:12px;padding:2px;gap:2px}
+.seg button{min-height:44px;padding:6px 12px;border:none;background:transparent;border-radius:9px;font-size:13px}
+.seg button.active{background:rgba(127,216,160,.22);color:var(--acc)}
 input,select{width:100%;min-height:44px;background:#0c121c;color:var(--txt);border:1px solid var(--bd);border-radius:11px;padding:11px 12px;font:inherit;font-size:16px}
+input[type=range]{width:auto;flex:1;padding:0;border:none;background:transparent;accent-color:var(--acc);min-height:44px}
+.vol-val{min-width:46px;text-align:right;font-variant-numeric:tabular-nums;font-size:14px}
 .dpad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-width:250px;margin:6px auto 10px}
 .dpad button{height:54px;font-size:18px;min-width:0}
-.dpad .ok{background:rgba(127,216,160,.2);border-color:rgba(127,216,160,.55);font-weight:700}
+.dpad .ok{background:rgba(127,216,160,.22);border-color:rgba(127,216,160,.55);font-weight:700}
 .dpad .sp{visibility:hidden}
+.touchpad{height:184px;border-radius:16px;background:radial-gradient(circle at 50% 45%,#1a2538,#0e1522);border:1px dashed rgba(127,216,160,.48);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;margin:6px 0 10px;user-select:none;touch-action:none;cursor:grab;color:#dbe9f8;padding:12px;text-align:center}
+.touchpad:active{background:radial-gradient(circle at 50% 45%,#22324a,#111a2b)}
+.touchpad.disabled{opacity:.48;cursor:not-allowed}
 .nav4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-.nav4 button{padding:11px 6px;min-width:0}
+.nav4 button{padding:10px 6px;min-width:0;font-size:13.5px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.grid2 button{min-width:0}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.grid3 button{min-width:0;font-size:18px}
 .apps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .app-item{display:flex;gap:6px;align-items:center;min-width:0}
 .app-item .launch{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .app-item .kill{min-width:44px;min-height:44px;padding:10px;font-size:14px;flex-shrink:0}
+.dock-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 8px;border-radius:12px;background:var(--card2);border:1px solid rgba(255,255,255,.14);margin-bottom:6px}
+.dock-row span{flex:1 1 120px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.dock-row button{min-height:44px;min-width:44px;padding:6px 8px;font-size:13.5px;flex-shrink:0}
+@media (max-width:440px){.dock-row span{flex-basis:100%}}
 #refreshBtn{min-width:44px;min-height:44px;padding:8px 10px;font-size:16px}
+#muteBtn{min-width:48px;min-height:44px;padding:8px 10px;font-size:18px}
 #logoutBtn{min-height:44px;padding:10px 14px;font-size:13px}
-.toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:#192334;border:1px solid rgba(127,216,160,.4);color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;display:none;z-index:99;max-width:92vw}
+.toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:#192334;border:1px solid rgba(127,216,160,.45);color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;display:none;z-index:110;max-width:92vw}
+.modal-bg{position:fixed;inset:0;background:rgba(4,8,15,.82);display:flex;align-items:center;justify-content:center;padding:16px;z-index:100}
+.modal{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:16px;max-width:480px;width:100%;max-height:90vh;overflow-y:auto}
+.shot-img{width:100%;max-height:60vh;object-fit:contain;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:#000;margin:8px 0;display:block}
 .hidden{display:none!important}
-.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.grid2 button{min-width:0}
 code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#bfead0}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}button:active{transform:none}}
 </style>
 </head>
 <body>
 <header>
-  <h1><span>Ambient Home 3.1.0</span><span class="tag" id="badge">LAN</span></h1>
+  <h1><span>Ambient Home 3.2.0</span><span class="tag" id="badge">LAN</span></h1>
 </header>
 
 <main>
@@ -66,37 +93,59 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
 
 <div id="appWrap" class="hidden">
   <div class="card">
-    <div class="row" style="justify-content:space-between;margin-bottom:6px">
+    <div class="row" style="justify-content:space-between;margin-bottom:4px">
       <strong id="telNet">Сеть: —</strong>
       <button id="refreshBtn" type="button" aria-label="Обновить статус" title="Обновить статус">↻</button>
     </div>
-    <div class="mut" id="telHw">Телеметрия загружается…</div>
-    <div class="mut" id="telMeta" style="margin-top:4px"></div>
+    <div class="pill-row" id="telHw" aria-live="polite"><span class="mut">Телеметрия загружается…</span></div>
+    <div class="mut" id="telMeta" style="margin-top:8px"></div>
   </div>
 
   <div class="card notice hidden" id="unrootedBanner">
-    <strong>Стандартный Android TV (без root-моста):</strong> запуск приложений, телеметрия, ночной режим, таймер сна (чёрный экран), погода, загрузка обоев, Wake-on-LAN и MacroDroid REST API работают полностью. D-pad, вставка текста, HDMI-сон и Force-Stop требуют опциональный root-мост (<code>remote.fifo</code>).
+    <strong>Стандартный Android TV (без root-моста):</strong> громкость, глобальное управление медиа (⏮/⏯/⏭ поверх любых приложений), запуск и редактор Dock, телеметрия, ночной режим, таймер сна, погода, обои, бэкап и Wake-on-LAN работают полностью. D-pad, Touchpad, вставка текста, HDMI-сон, Force-Stop, скриншот и перезагрузка требуют опциональный root-мост (<code>remote.fifo</code>).
+  </div>
+
+  <div class="card" id="mediaCard">
+    <h3 class="card-head"><span>Громкость и медиа</span><span class="tag">без root</span></h3>
+    <div class="row" style="margin-bottom:10px">
+      <button id="muteBtn" type="button" aria-pressed="false" aria-label="Отключить звук">🔊</button>
+      <input id="volSlider" type="range" min="0" max="15" value="0" aria-label="Громкость ТВ">
+      <span id="volVal" class="vol-val">0/15</span>
+    </div>
+    <div class="grid3">
+      <button type="button" data-act="media_prev" aria-label="Предыдущий трек">⏮</button>
+      <button type="button" class="primary" data-act="media_play_pause" aria-label="Воспроизведение или пауза">⏯</button>
+      <button type="button" data-act="media_next" aria-label="Следующий трек">⏭</button>
+    </div>
   </div>
 
   <div class="card" id="dpadCard">
-    <h3>Пульт D-pad<span class="bridge-tag hidden" id="dpadLock">только root-мост</span></h3>
+    <h3 class="card-head">
+      <span>Навигация<span class="bridge-tag hidden" id="dpadLock">только root-мост</span></span>
+      <span class="seg" role="tablist" aria-label="Режим навигации">
+        <button id="modeDpad" class="active" type="button" role="tab" aria-selected="true">D-pad</button>
+        <button id="modePad" type="button" role="tab" aria-selected="false">Touchpad</button>
+      </span>
+    </h3>
     <div id="dpadControls">
-      <div class="dpad">
-        <span class="sp"></span><button type="button" data-key="19" aria-label="Вверх">▲</button><span class="sp"></span>
-        <button type="button" data-key="21" aria-label="Влево">◀</button><button type="button" class="ok" data-key="23">OK</button><button type="button" data-key="22" aria-label="Вправо">▶</button>
-        <span class="sp"></span><button type="button" data-key="20" aria-label="Вниз">▼</button><span class="sp"></span>
+      <div id="dpadBox">
+        <div class="dpad">
+          <span class="sp"></span><button type="button" data-key="19" aria-label="Вверх">▲</button><span class="sp"></span>
+          <button type="button" data-key="21" aria-label="Влево">◀</button><button type="button" class="ok" data-key="23">OK</button><button type="button" data-key="22" aria-label="Вправо">▶</button>
+          <span class="sp"></span><button type="button" data-key="20" aria-label="Вниз">▼</button><span class="sp"></span>
+        </div>
       </div>
-      <div class="nav4" style="margin-bottom:8px">
+      <div id="padBox" class="hidden">
+        <div class="touchpad" id="touchpad" tabindex="0" role="application" aria-label="Сенсорная панель навигации: свайп для стрелок, тап для OK, двойной тап для Назад">
+          <strong>Свайп = стрелки · Тап = OK</strong>
+          <span class="mut">Двойной тап = Назад</span>
+        </div>
+      </div>
+      <div class="nav4">
         <button type="button" data-key="4">Назад</button>
         <button type="button" data-key="3">Домой</button>
         <button type="button" data-key="82">Меню</button>
-        <button type="button" data-key="85" aria-label="Воспроизведение или пауза">⏯</button>
-      </div>
-      <div class="nav4">
-        <button type="button" data-key="25" aria-label="Уменьшить громкость">🔉 -</button>
-        <button type="button" data-key="164" aria-label="Отключить звук">🔇</button>
-        <button type="button" data-key="24" aria-label="Увеличить громкость">🔊 +</button>
-        <button type="button" data-key="87" aria-label="Следующий трек">⏭</button>
+        <button id="kbdToggle" type="button" class="primary" aria-pressed="true">⌨ ПК: ВКЛ</button>
       </div>
     </div>
   </div>
@@ -110,7 +159,7 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
   </div>
 
   <div class="card">
-    <h3>Быстрое управление</h3>
+    <h3>Быстрое управление и система</h3>
     <div class="grid2" style="margin-bottom:8px">
       <button type="button" data-act="night_toggle" id="nightBtn" aria-pressed="false">🎞 Ночной режим</button>
       <button type="button" data-act="next_wallpaper">🖼 След. обои</button>
@@ -118,6 +167,8 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
       <button type="button" data-act="wol" id="wolBtn">⚡ Включить ПК</button>
       <button type="button" data-act="hdmi_sleep" data-bridge="1">💤 HDMI Сон</button>
       <button type="button" data-act="hdmi_wake" data-bridge="1">☀ Пробудить</button>
+      <button type="button" id="shotBtn" data-bridge="1">📸 Скриншот ТВ</button>
+      <button type="button" class="danger" id="rebootBtn" data-bridge="1">⟳ Перезагрузка</button>
     </div>
     <div class="row" style="margin-bottom:8px">
       <select id="sleepSel" aria-label="Длительность таймера сна" style="flex:1">
@@ -134,16 +185,30 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
   </div>
 
   <div class="card">
-    <h3 id="appsHeading">Приложения (запуск / ✕ остановка)</h3>
+    <h3 class="card-head">
+      <span id="appsHeading">Приложения (запуск / ✕ остановка)</span>
+      <button id="toggleDockEdit" type="button" aria-expanded="false">✎ Редактор Dock</button>
+    </h3>
     <div class="apps" id="appsBox"></div>
+    <div id="dockEditor" class="hidden" style="margin-top:8px"></div>
   </div>
 
   <div class="card">
-    <h3>Заливка своих обоев (JPEG / PNG ≤ 10 МБ)</h3>
+    <h3>Обои (JPEG / PNG / WebP ≤ 10 МБ)</h3>
     <div class="row">
-      <input id="wpFile" type="file" accept="image/jpeg,image/png" aria-label="Файл обоев JPEG или PNG" style="flex:1">
+      <input id="wpFile" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Файл обоев JPEG, PNG или WebP" style="flex:1">
       <button class="primary" id="wpUploadBtn" type="button">Загрузить</button>
     </div>
+  </div>
+
+  <div class="card">
+    <h3>Бэкап и восстановление настроек (JSON)</h3>
+    <div class="grid2">
+      <button class="primary" id="exportBtn" type="button">⬇ Скачать бэкап</button>
+      <button id="importBtn" type="button">⬆ Импорт JSON</button>
+    </div>
+    <input id="backupFile" type="file" accept=".json,application/json" class="hidden" aria-label="Файл резервной копии JSON">
+    <div class="mut" style="margin-top:8px">PIN не попадает в экспорт и сохраняется при восстановлении.</div>
   </div>
 
   <div class="card">
@@ -164,12 +229,17 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
 </div>
 </main>
 
+<div class="modal-bg hidden" id="modalBg" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal" id="modalBody"></div>
+</div>
 <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 <script>
 (function(){
   const LS_KEY = 'ambient_home_pin_v3';
+  const SELF_PKG = 'com.will.ambienthome';
+  const MAX_BACKUP_BYTES = 65536;
   const ALLOWED_AFR = new Set([24, 25, 30, 50, 60]);
-  const ERR_MAP = {
+  const ERR_MAP = Object.assign(Object.create(null), {
     rate_limited: 'Слишком много попыток — подождите 15 секунд',
     unauthorized: 'Неверный или обновлённый PIN',
     forbidden: 'Доступ разрешён только из локальной сети (LAN)',
@@ -178,7 +248,7 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     payload_too_large: 'Файл слишком большой (максимум 10 МБ)',
     empty_upload: 'Выбран пустой файл',
     invalid_filename: 'Некорректное имя файла',
-    invalid_image_magic: 'Файл не является корректным JPEG или PNG',
+    invalid_image_magic: 'Файл не является корректным JPEG, PNG или WebP',
     invalid_afr_mode: 'Частота не поддерживается root-мостом',
     invalid_json: 'Некорректный формат запроса',
     invalid_keycode: 'Некорректный код клавиши',
@@ -189,11 +259,18 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     unknown_action: 'Неизвестная команда',
     invalid_minutes: 'Некорректная длительность таймера сна',
     invalid_volume: 'Некорректный идентификатор USB-накопителя',
+    invalid_level: 'Некорректный уровень громкости',
     invalid_city: 'Некорректное название города',
     invalid_coordinates: 'Некорректные координаты города',
     invalid_wol_name: 'Некорректное имя ПК для WOL',
     invalid_night_hours: 'Некорректные часы ночного режима (0–23)',
     invalid_clock_style: 'Некорректный стиль часов',
+    confirm_required: 'Требуется подтверждение перезагрузки',
+    invalid_backup: 'Некорректный JSON-файл резервной копии',
+    invalid_dock_op: 'Некорректная операция редактора Dock',
+    screenshot_timeout: 'Таймаут снятия скриншота ТВ',
+    screenshot_failed: 'Не удалось снять скриншот ТВ',
+    screenshot_rate_limited: 'Скриншот можно делать раз в 2 секунды',
     home_not_active: 'Откройте главный экран Ambient Home на ТВ',
     protected_package: 'Системное приложение защищено от остановки',
     forbidden_package: 'Системное приложение защищено от остановки',
@@ -227,17 +304,23 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     clipboard_failed: 'Не удалось записать в буфер обмена',
     storage_write_failed: 'Не удалось сохранить обои на ТВ',
     request_timeout: 'Превышено время ожидания ответа ТВ'
-  };
-  const OK_MAP = {
+  });
+  const OK_MAP = Object.assign(Object.create(null), {
     night_updated: 'Ночной режим обновлён',
     next_wallpaper: 'Обои переключены',
     ambient_now: 'Заставка запущена',
+    media_prev: 'Предыдущий трек',
     media_play_pause: 'Воспроизведение / пауза',
     media_next: 'Следующий трек',
+    volume_updated: 'Громкость обновлена',
+    saved_switched_all: 'Обои загружены — источник переключён на Все',
+    reboot_sent: 'Команда перезагрузки отправлена',
+    backup_restored: 'Настройки восстановлены из бэкапа',
+    dock_updated: 'Dock обновлён',
     sleep_sent: 'Команда HDMI-сна отправлена',
     wake_sent: 'Команда пробуждения отправлена',
     config_saved: 'Настройки сохранены'
-  };
+  });
   function lsGet(k){ try{ return localStorage.getItem(k) || ''; }catch(_){ return ''; } }
   function lsSet(k, v){ try{ localStorage.setItem(k, v); }catch(_){} }
   function lsRemove(k){ try{ localStorage.removeItem(k); }catch(_){} }
@@ -246,19 +329,39 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
   const $ = id => document.getElementById(id);
   let toastTimer = null;
   let refreshTimer = null;
+  let volTimer = null;
+  let tapTimer = null;
+  let activeShotUrl = null;
   let sessionEpoch = 0;
   let latestStatusSeq = 0;
   let bridgeAvail = true;
   let wolDisabled = false;
+  let kbdOn = true;
+  let dockEdit = false;
+  let volMax = 15;
+  let lastSentVol = null;
+  let padDown = false;
+  let padSx = 0;
+  let padSy = 0;
   function showToast(msg){
     const t = $('toast'); t.textContent = msg; t.style.display = 'block';
     clearTimeout(toastTimer); toastTimer = setTimeout(()=>{ t.style.display='none'; }, 2800);
+  }
+  function closeModal(){
+    const bg = $('modalBg');
+    if(bg) bg.classList.add('hidden');
+    const body = $('modalBody');
+    if(body) body.textContent = '';
+    if(activeShotUrl){
+      try{ URL.revokeObjectURL(activeShotUrl); }catch(_){}
+      activeShotUrl = null;
+    }
   }
   function errMsg(r, fallback){
     const d = (r && r.data && typeof r.data === 'object' && !Array.isArray(r.data)) ? r.data : {};
     const errCode = typeof d.error === 'string' ? d.error : '';
     const msgCode = typeof d.message === 'string' ? d.message : '';
-    if((r && r.status === 429) || errCode === 'rate_limited') return ERR_MAP.rate_limited;
+    if(errCode === 'rate_limited' || (r && r.status === 429 && (!errCode || !ERR_MAP[errCode]))) return ERR_MAP.rate_limited;
     if((r && r.status === 401) || errCode === 'unauthorized') return ERR_MAP.unauthorized;
     if((r && r.status === 403) || errCode === 'forbidden') return ERR_MAP.forbidden;
     if(r && r.status === 503 && (!errCode || errCode === 'bad_json')) return ERR_MAP.service_unavailable;
@@ -278,16 +381,31 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
       if(ep === sessionEpoch && pin) loadStatus(false);
     }, ms);
   }
+  function setDockEditMode(on){
+    dockEdit = !!on;
+    $('dockEditor').classList.toggle('hidden', !dockEdit);
+    $('appsBox').classList.toggle('hidden', dockEdit);
+    const btn = $('toggleDockEdit');
+    btn.textContent = dockEdit ? '✓ Готово' : '✎ Редактор Dock';
+    btn.setAttribute('aria-expanded', dockEdit ? 'true' : 'false');
+  }
   function resetToLogin(errText){
     sessionEpoch++;
-    clearTimeout(refreshTimer);
-    refreshTimer = null;
+    clearTimeout(refreshTimer); refreshTimer = null;
+    clearTimeout(volTimer); volTimer = null;
+    clearTimeout(tapTimer); tapTimer = null;
+    padDown = false;
+    lastSentVol = null;
+    closeModal();
+    setDockEditMode(false);
     lsRemove(LS_KEY);
     pin = '';
     $('pinInput').value = '';
     $('textInput').value = '';
     $('cityIn').value = '';
     $('macIn').value = '';
+    $('wpFile').value = '';
+    $('backupFile').value = '';
     $('appWrap').classList.add('hidden');
     $('loginCard').classList.remove('hidden');
     $('loginErr').textContent = errText || '';
@@ -314,9 +432,9 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     const reqPin = pin;
     const headers = Object.assign({'X-Auth-Token': reqPin}, extraHeaders || {});
     let body = undefined;
-    if(rawBytes){ body = rawBytes; }
+    if(rawBytes !== undefined){ body = rawBytes; }
     else if(bodyObj !== undefined){ headers['Content-Type']='application/json'; body = JSON.stringify(bodyObj); }
-    const timeoutMs = rawBytes ? 30000 : 8000;
+    const timeoutMs = rawBytes !== undefined ? 30000 : 8000;
     let ctrl = null, timer = null;
     if(typeof AbortController === 'function'){
       ctrl = new AbortController();
@@ -353,6 +471,58 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
       if(timer) clearTimeout(timer);
     }
   }
+  async function apiRaw(method, path, mode, timeoutMs){
+    const reqEpoch = sessionEpoch;
+    const reqPin = pin;
+    const headers = {'X-Auth-Token': reqPin};
+    let ctrl = null, timer = null;
+    if(typeof AbortController === 'function'){
+      ctrl = new AbortController();
+      timer = setTimeout(()=>{ ctrl.abort(); }, timeoutMs || 10000);
+    }
+    try{
+      const opts = {method, headers};
+      if(ctrl) opts.signal = ctrl.signal;
+      const res = await fetch(path, opts);
+      const stale = reqEpoch !== sessionEpoch;
+      if(res.status === 401){
+        if(!stale) resetToLogin(ERR_MAP.unauthorized);
+        return {ok:false, status:401, data:{ok:false, error:'unauthorized'}, stale};
+      }
+      if(!res.ok){
+        let raw = null;
+        try{ raw = await res.json(); }catch(jErr){
+          if((jErr && jErr.name === 'AbortError') || (ctrl && ctrl.signal && ctrl.signal.aborted)) throw jErr;
+        }
+        const data = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {ok:false, error:'bad_json'};
+        return {ok:false, status:res.status, data, stale};
+      }
+      if(mode === 'blob'){
+        const blob = await res.blob();
+        return {ok: reqEpoch === sessionEpoch, status:res.status, blob, stale: reqEpoch !== sessionEpoch};
+      }
+      const text = await res.text();
+      return {ok: reqEpoch === sessionEpoch, status:res.status, text, stale: reqEpoch !== sessionEpoch};
+    }catch(err){
+      const stale = reqEpoch !== sessionEpoch;
+      const isAbort = (err && err.name === 'AbortError') || (ctrl && ctrl.signal && ctrl.signal.aborted);
+      if(isAbort){
+        return {ok:false, status:408, data:{ok:false, error:'request_timeout', message:ERR_MAP.request_timeout}, stale};
+      }
+      return {ok:false, status:0, data:{ok:false, error:'network_error', message:ERR_MAP.network_error}, stale};
+    }finally{
+      if(timer) clearTimeout(timer);
+    }
+  }
+  function triggerDownload(url, filename){
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    if(document.body && typeof document.body.appendChild === 'function') document.body.appendChild(a);
+    a.click();
+    if(typeof a.remove === 'function') a.remove();
+    else if(a.parentNode) a.parentNode.removeChild(a);
+  }
   function applyBridgeMode(avail){
     bridgeAvail = avail;
     $('badge').textContent = avail ? 'Bridge OK' : 'Без root-моста';
@@ -361,6 +531,12 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     $('dpadLock').classList.toggle('hidden', avail);
     $('pasteLock').classList.toggle('hidden', avail);
     $('dpadControls').classList.toggle('bridge-off', !avail);
+    const pad = $('touchpad');
+    if(pad){
+      pad.classList.toggle('disabled', !avail);
+      pad.setAttribute('aria-disabled', avail ? 'false' : 'true');
+      pad.title = avail ? '' : ERR_MAP.bridge_fifo_missing;
+    }
     document.querySelectorAll('button[data-key],button[data-bridge]').forEach(b => {
       b.disabled = !avail || (b.dataset && b.dataset.busy === '1');
       b.title = avail ? '' : ERR_MAP.bridge_fifo_missing;
@@ -368,6 +544,76 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     $('textInput').disabled = !avail;
     $('sendTextBtn').disabled = !avail || ($('sendTextBtn').dataset && $('sendTextBtn').dataset.busy === '1');
     $('appsHeading').textContent = avail ? 'Приложения (запуск / ✕ остановка)' : 'Приложения (запуск)';
+  }
+  function addPill(container, text, extraCls){
+    const sp = document.createElement('span');
+    sp.className = extraCls ? 'pill ' + extraCls : 'pill';
+    sp.textContent = text;
+    container.appendChild(sp);
+  }
+  function renderHealth(t){
+    const rssiOk = typeof t.rssi === 'number' && Number.isFinite(t.rssi) && t.rssi > -120;
+    const linkOk = typeof t.linkSpeedMbps === 'number' && Number.isFinite(t.linkSpeedMbps) && t.linkSpeedMbps > 0;
+    $('telNet').textContent = (t.ssid ? 'Wi-Fi: '+t.ssid : 'LAN') + (t.ip ? ' · '+t.ip : '') + (rssiOk ? ' · '+t.rssi+' dBm' : '') + (linkOk ? ' · '+t.linkSpeedMbps+' Mbps' : '');
+    const box = $('telHw'); box.textContent = '';
+    if(typeof t.socTempC === 'number' && Number.isFinite(t.socTempC)){
+      const cls = t.socTempC < 60 ? 'ok' : (t.socTempC < 73 ? 'warm' : 'hot');
+      addPill(box, 'SoC '+t.socTempC.toFixed(1)+'°C', cls);
+    }
+    const gov = typeof t.cpuGov === 'string' ? t.cpuGov.trim() : '';
+    const hasCpuFreq = typeof t.cpuFreqMhz === 'number' && Number.isFinite(t.cpuFreqMhz) && t.cpuFreqMhz > 0;
+    if(gov && hasCpuFreq) addPill(box, 'CPU '+gov+' · '+t.cpuFreqMhz+' МГц');
+    else if(hasCpuFreq) addPill(box, 'CPU '+t.cpuFreqMhz+' МГц');
+    else if(gov) addPill(box, 'CPU '+gov);
+    if(typeof t.gpuFreqMhz === 'number' && Number.isFinite(t.gpuFreqMhz) && t.gpuFreqMhz > 0){
+      addPill(box, 'GPU '+t.gpuFreqMhz+' МГц');
+    }
+    if(typeof t.memTotalMb === 'number' && Number.isFinite(t.memTotalMb) && t.memTotalMb > 0){
+      const availMb = (typeof t.memAvailMb === 'number' && Number.isFinite(t.memAvailMb) && t.memAvailMb >= 0) ? t.memAvailMb : 0;
+      addPill(box, 'RAM '+(availMb/1024).toFixed(2)+'/'+(t.memTotalMb/1024).toFixed(2)+' ГБ');
+    }
+    if(typeof t.storageTotalMb === 'number' && Number.isFinite(t.storageTotalMb) && t.storageTotalMb > 0){
+      const sAvail = (typeof t.storageAvailMb === 'number' && Number.isFinite(t.storageAvailMb) && t.storageAvailMb >= 0) ? t.storageAvailMb : 0;
+      addPill(box, 'Disk '+(sAvail/1024).toFixed(1)+'/'+(t.storageTotalMb/1024).toFixed(1)+' ГБ');
+    }
+    if(typeof t.uptimeSec === 'number' && Number.isFinite(t.uptimeSec) && t.uptimeSec > 0){
+      if(t.uptimeSec >= 86400){
+        const upD = Math.floor(t.uptimeSec/86400), upH = Math.floor((t.uptimeSec%86400)/3600);
+        addPill(box, 'Uptime '+upD+'д '+upH+'ч');
+      } else {
+        const upH = Math.floor(t.uptimeSec/3600), upM = Math.floor((t.uptimeSec%3600)/60);
+        addPill(box, 'Uptime '+upH+'ч '+upM+'м');
+      }
+    }
+    if(typeof t.torrServeUp === 'boolean'){
+      addPill(box, t.torrServeUp ? 'TorrServe: ON' : 'TorrServe: OFF', t.torrServeUp ? 'ok' : 'warn');
+    }
+    if(box.children.length === 0){
+      const m = document.createElement('span'); m.className = 'mut';
+      m.textContent = 'Системные датчики ограничены Android';
+      box.appendChild(m);
+    }
+  }
+  function updateMuteUi(muted){
+    const btn = $('muteBtn');
+    btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    btn.textContent = muted ? '🔇' : '🔊';
+    btn.setAttribute('aria-label', muted ? 'Включить звук' : 'Отключить звук');
+  }
+  function syncVolume(vol){
+    if(!vol || typeof vol !== 'object' || Array.isArray(vol)) return;
+    if(typeof vol.max === 'number' && Number.isFinite(vol.max) && vol.max > 0){
+      volMax = Math.min(100, Math.round(vol.max));
+    }
+    const slider = $('volSlider');
+    slider.max = String(volMax);
+    if(!volTimer && typeof vol.level === 'number' && Number.isFinite(vol.level)){
+      const clamped = Math.max(0, Math.min(volMax, Math.round(vol.level)));
+      slider.value = String(clamped);
+      $('volVal').textContent = clamped + '/' + volMax;
+      lastSentVol = clamped;
+    }
+    if(typeof vol.muted === 'boolean') updateMuteUi(vol.muted);
   }
   async function loadStatus(showErrToast){
     const ep = sessionEpoch;
@@ -390,26 +636,13 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     const avail = !!data.bridgeAvailable;
     applyBridgeMode(avail);
     const t = (data.telemetry && typeof data.telemetry === 'object' && !Array.isArray(data.telemetry)) ? data.telemetry : {};
-    const rssiOk = typeof t.rssi === 'number' && Number.isFinite(t.rssi) && t.rssi > -120;
-    $('telNet').textContent = (t.ssid ? 'Wi-Fi: '+t.ssid : 'LAN') + (t.ip ? ' · '+t.ip : '') + (rssiOk ? ' · '+t.rssi+' dBm' : '');
-    const hw = [];
-    if(typeof t.socTempC === 'number' && Number.isFinite(t.socTempC)) hw.push('SoC '+t.socTempC.toFixed(1)+'°C');
-    if(typeof t.cpuFreqMhz === 'number' && Number.isFinite(t.cpuFreqMhz) && t.cpuFreqMhz > 0) hw.push('CPU '+t.cpuFreqMhz+' МГц');
-    if(typeof t.gpuFreqMhz === 'number' && Number.isFinite(t.gpuFreqMhz) && t.gpuFreqMhz > 0) hw.push('GPU '+t.gpuFreqMhz+' МГц');
-    if(typeof t.memTotalMb === 'number' && Number.isFinite(t.memTotalMb) && t.memTotalMb > 0){
-      const availMb = (typeof t.memAvailMb === 'number' && Number.isFinite(t.memAvailMb)) ? t.memAvailMb : 0;
-      hw.push('RAM '+availMb+'/'+t.memTotalMb+' МБ');
-    }
-    if(typeof t.uptimeSec === 'number' && Number.isFinite(t.uptimeSec) && t.uptimeSec > 0){
-      const upH = Math.floor(t.uptimeSec/3600), upM = Math.floor((t.uptimeSec%3600)/60);
-      hw.push(upH+'ч '+upM+'м');
-    }
-    $('telHw').textContent = hw.length ? hw.join(' · ') : 'Системные датчики ограничены Android';
+    renderHealth(t);
     const parts = [];
     if(data.nightLabel) parts.push('Ночь: '+data.nightLabel);
     if(data.sleepActive) parts.push('Сон: '+(data.sleepBadge ? data.sleepBadge : 'активен'));
     if(data.weatherSummary) parts.push('Погода: '+(data.weatherCity ? data.weatherCity+' ' : '')+data.weatherSummary);
     $('telMeta').textContent = parts.join('  ·  ');
+    syncVolume(data.volume);
     const nightOn = !!data.nightActive;
     $('nightBtn').textContent = nightOn ? '🎞 Ночь: ВКЛ' : '🎞 Ночь: ВЫКЛ';
     $('nightBtn').setAttribute('aria-pressed', nightOn ? 'true' : 'false');
@@ -422,27 +655,32 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     const activeEl = (typeof document !== 'undefined' && 'activeElement' in document) ? document.activeElement : null;
     if(typeof data.weatherCity === 'string' && activeEl !== $('cityIn')) $('cityIn').value = data.weatherCity;
     if(typeof data.wolMac === 'string' && activeEl !== $('macIn')) $('macIn').value = data.wolMac;
-    renderApps(data.apps, avail);
+    renderApps(data.apps, avail, data.layout);
+    renderDockEditor(Array.isArray(data.allApps) ? data.allApps : data.apps, data.layout);
     renderAfr(avail ? data.displayModes : []);
     renderUsb(avail ? data.usb : []);
     return true;
   }
-  function renderApps(list, avail){
+  function renderApps(list, avail, layout){
     const box = $('appsBox'); box.textContent = '';
     if(!Array.isArray(list)) return;
+    const ly = (layout && typeof layout === 'object' && !Array.isArray(layout)) ? layout : {};
+    const pinnedSet = new Set(Array.isArray(ly.pinned) ? ly.pinned : []);
     list.forEach(a => {
       if(!a || typeof a !== 'object') return;
       const pkg = typeof a.package === 'string' ? a.package : '';
       if(!pkg) return;
       const appName = (typeof a.label === 'string' && a.label) ? a.label : pkg;
+      const isPinned = a.pinned === true || pinnedSet.has(pkg);
       const wrap = document.createElement('div'); wrap.className = 'app-item';
-      const b1 = document.createElement('button'); b1.type = 'button'; b1.className = 'launch'; b1.textContent = appName;
-      b1.onclick = async ()=>{
+      const b1 = document.createElement('button'); b1.type = 'button'; b1.className = 'launch';
+      b1.textContent = isPinned ? ('★ ' + appName) : appName;
+      b1.onclick = ()=> withBusy(b1, async ()=>{
         const r = await api('POST','/api/launch',{package:pkg});
         if(r.stale) return;
         if(r.ok) showToast('Запуск: '+appName);
         else if(r.status !== 401) showToast(errMsg(r, 'Не удалось запустить'));
-      };
+      });
       wrap.appendChild(b1);
       if(!a.virtual && avail){
         const b2 = document.createElement('button'); b2.type = 'button'; b2.className = 'kill danger'; b2.textContent = '✕';
@@ -461,6 +699,67 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
       }
       box.appendChild(wrap);
     });
+  }
+  async function sendDockOp(payload){
+    const r = await api('POST', '/api/dock', payload);
+    if(r.stale) return;
+    if(r.ok){
+      const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
+      showToast(OK_MAP[rawMsg] || OK_MAP.dock_updated);
+      await loadStatus(false);
+    } else if(r.status !== 401){
+      showToast(errMsg(r, 'Ошибка обновления Dock'));
+    }
+  }
+  function buildDockRow(a, idx, total){
+    const row = document.createElement('div'); row.className = 'dock-row';
+    const sp = document.createElement('span'); sp.textContent = (a.hidden ? '[скрыто] ' : '') + a.appName;
+    const pinBtn = document.createElement('button'); pinBtn.type = 'button'; pinBtn.textContent = a.pinned ? '★' : '☆';
+    pinBtn.setAttribute('aria-pressed', a.pinned ? 'true' : 'false');
+    pinBtn.setAttribute('aria-label', (a.pinned ? 'Открепить ' : 'Закрепить ') + a.appName);
+    pinBtn.onclick = ()=> withBusy(pinBtn, ()=> sendDockOp({op: a.pinned ? 'unpin' : 'pin', package: a.pkg}));
+    const upBtn = document.createElement('button'); upBtn.type = 'button'; upBtn.textContent = '↑';
+    upBtn.setAttribute('aria-label', 'Выше: ' + a.appName); upBtn.disabled = idx === 0;
+    upBtn.onclick = ()=> withBusy(upBtn, ()=> sendDockOp({op: 'move', package: a.pkg, direction: 'up'}));
+    const dnBtn = document.createElement('button'); dnBtn.type = 'button'; dnBtn.textContent = '↓';
+    dnBtn.setAttribute('aria-label', 'Ниже: ' + a.appName); dnBtn.disabled = idx === total - 1;
+    dnBtn.onclick = ()=> withBusy(dnBtn, ()=> sendDockOp({op: 'move', package: a.pkg, direction: 'down'}));
+    const hidBtn = document.createElement('button'); hidBtn.type = 'button';
+    hidBtn.textContent = a.hidden ? 'Показать' : 'Скрыть';
+    hidBtn.setAttribute('aria-label', (a.hidden ? 'Показать ' : 'Скрыть ') + a.appName);
+    if(a.pkg === SELF_PKG){ hidBtn.disabled = true; hidBtn.title = 'Нельзя скрыть Ambient Home'; }
+    hidBtn.onclick = ()=> withBusy(hidBtn, ()=> sendDockOp({op: a.hidden ? 'unhide' : 'hide', package: a.pkg}));
+    row.appendChild(sp); row.appendChild(pinBtn); row.appendChild(upBtn); row.appendChild(dnBtn); row.appendChild(hidBtn);
+    return row;
+  }
+  function renderDockEditor(list, layout){
+    const ed = $('dockEditor'); ed.textContent = '';
+    if(!Array.isArray(list)) return;
+    const ly = (layout && typeof layout === 'object' && !Array.isArray(layout)) ? layout : {};
+    const pinnedSet = new Set(Array.isArray(ly.pinned) ? ly.pinned : []);
+    const hiddenSet = new Set(Array.isArray(ly.hidden) ? ly.hidden : []);
+    const items = [];
+    list.forEach(a => {
+      if(!a || typeof a !== 'object') return;
+      const pkg = typeof a.package === 'string' ? a.package : '';
+      if(!pkg) return;
+      const appName = (typeof a.label === 'string' && a.label) ? a.label : pkg;
+      const pinned = typeof a.pinned === 'boolean' ? a.pinned : pinnedSet.has(pkg);
+      const hidden = typeof a.hidden === 'boolean' ? a.hidden : hiddenSet.has(pkg);
+      items.push({pkg, appName, pinned, hidden});
+    });
+    items.forEach((a, idx) => ed.appendChild(buildDockRow(a, idx, items.length)));
+    if(items.length > 0){
+      const resetWrap = document.createElement('div'); resetWrap.className = 'row';
+      resetWrap.style.justifyContent = 'flex-end'; resetWrap.style.marginTop = '8px';
+      const rBtn = document.createElement('button'); rBtn.type = 'button'; rBtn.textContent = '↺ Сбросить Dock';
+      rBtn.onclick = ()=>{
+        if(!confirm('Сбросить порядок и скрытые приложения Dock?')) return;
+        return withBusy(rBtn, ()=> sendDockOp({op: 'reset'}));
+      };
+      resetWrap.appendChild(rBtn);
+      ed.appendChild(resetWrap);
+    }
   }
   function renderAfr(modes){
     const row = $('afrRow'); row.textContent = '';
@@ -497,25 +796,35 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
       row.appendChild(b);
     });
   }
+  function isWebpMagic(bytes){
+    return bytes.length >= 12 &&
+      bytes[0]===0x52 && bytes[1]===0x49 && bytes[2]===0x46 && bytes[3]===0x46 &&
+      bytes[8]===0x57 && bytes[9]===0x45 && bytes[10]===0x42 && bytes[11]===0x50;
+  }
   function detectUploadExt(bytes, file){
     if(bytes.length >= 8 && bytes[0]===0x89 && bytes[1]===0x50 && bytes[2]===0x4E && bytes[3]===0x47 &&
        bytes[4]===0x0D && bytes[5]===0x0A && bytes[6]===0x1A && bytes[7]===0x0A) return 'png';
     if(bytes.length >= 3 && bytes[0]===0xFF && bytes[1]===0xD8 && bytes[2]===0xFF) return 'jpg';
+    if(isWebpMagic(bytes)) return 'webp';
     const mime = (file && typeof file.type === 'string') ? file.type.trim().toLowerCase() : '';
     if(mime === 'image/png') return 'png';
+    if(mime === 'image/webp') return 'webp';
     const fname = (file && typeof file.name === 'string') ? file.name : '';
     const dot = fname.lastIndexOf('.');
-    if(dot >= 0 && fname.slice(dot + 1).toLowerCase() === 'png') return 'png';
+    const ext = dot >= 0 ? fname.slice(dot + 1).toLowerCase() : '';
+    if(ext === 'png') return 'png';
+    if(ext === 'webp') return 'webp';
     return 'jpg';
   }
   function isKnownBadImage(bytes, file){
     const mime = (file && typeof file.type === 'string') ? file.type.trim().toLowerCase() : '';
-    if(mime && mime !== 'image/jpeg' && mime !== 'image/jpg' && mime !== 'image/png' && mime !== 'application/octet-stream'){
+    if(mime && mime !== 'image/jpeg' && mime !== 'image/jpg' && mime !== 'image/png' && mime !== 'image/webp' && mime !== 'application/octet-stream'){
       return true;
     }
+    if(mime === 'image/webp' && !isWebpMagic(bytes)) return true;
     if(bytes.length >= 4){
       const b0=bytes[0], b1=bytes[1], b2=bytes[2], b3=bytes[3];
-      if(b0===0x52 && b1===0x49 && b2===0x46 && b3===0x46) return true;
+      if(b0===0x52 && b1===0x49 && b2===0x46 && b3===0x46 && !isWebpMagic(bytes)) return true;
       if(b0===0x47 && b1===0x49 && b2===0x46 && b3===0x38) return true;
       if(b0===0x25 && b1===0x50 && b2===0x44 && b3===0x46) return true;
     }
@@ -523,16 +832,76 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     while(i < bytes.length && i < 16 && (bytes[i]===0x20 || bytes[i]===0x09 || bytes[i]===0x0A || bytes[i]===0x0D)) i++;
     return i < bytes.length && bytes[i] === 0x3C;
   }
+  async function sendKey(code){
+    if(!bridgeAvail || !pin) return;
+    const r = await api('POST','/api/key',{code:Number(code)});
+    if(!r.stale && !r.ok && r.status !== 401) showToast(errMsg(r, 'Ошибка отправки клавиши'));
+  }
+  async function sendVolume(level){
+    if(!pin) return;
+    const clamped = Math.max(0, Math.min(volMax, Math.round(Number(level) || 0)));
+    lastSentVol = clamped;
+    const r = await api('POST','/api/action',{action:'volume_set', level:clamped});
+    if(r.stale) return;
+    if(!r.ok && r.status !== 401) showToast(errMsg(r, 'Ошибка громкости'));
+  }
+  function openScreenshotModal(blob){
+    closeModal();
+    const objUrl = URL.createObjectURL(blob);
+    activeShotUrl = objUrl;
+    const body = $('modalBody');
+    const title = document.createElement('h3'); title.id = 'modalTitle'; title.textContent = 'Скриншот ТВ';
+    const img = document.createElement('img'); img.className = 'shot-img'; img.alt = 'Скриншот экрана ТВ'; img.src = objUrl;
+    const actions = document.createElement('div'); actions.className = 'row'; actions.style.justifyContent = 'flex-end';
+    const closeBtn = document.createElement('button'); closeBtn.id = 'modalCloseBtn'; closeBtn.type = 'button'; closeBtn.textContent = 'Закрыть';
+    closeBtn.onclick = closeModal;
+    const dlBtn = document.createElement('button'); dlBtn.id = 'shotDlBtn'; dlBtn.type = 'button'; dlBtn.className = 'primary'; dlBtn.textContent = '⬇ Скачать PNG';
+    dlBtn.onclick = ()=>{
+      triggerDownload(objUrl, 'ambient_shot_' + Date.now() + '.png');
+      showToast('Скриншот сохранён');
+    };
+    actions.appendChild(closeBtn);
+    actions.appendChild(dlBtn);
+    body.appendChild(title);
+    body.appendChild(img);
+    body.appendChild(actions);
+    $('modalBg').classList.remove('hidden');
+  }
+  function openRebootModal(){
+    closeModal();
+    const body = $('modalBody');
+    const title = document.createElement('h3'); title.id = 'modalTitle'; title.textContent = 'Перезагрузить ТВ?';
+    const desc = document.createElement('p'); desc.className = 'mut';
+    desc.textContent = 'Приставка перезагрузится на ~35 секунд. Нажмите «Подтвердить перезагрузку» для отправки команды через root-мост.';
+    const actions = document.createElement('div'); actions.className = 'row'; actions.style.justifyContent = 'flex-end';
+    const cancelBtn = document.createElement('button'); cancelBtn.id = 'rebootCancelBtn'; cancelBtn.type = 'button'; cancelBtn.textContent = 'Отмена';
+    cancelBtn.onclick = closeModal;
+    const okBtn = document.createElement('button'); okBtn.id = 'rebootConfirmBtn'; okBtn.type = 'button'; okBtn.className = 'danger'; okBtn.textContent = 'Подтвердить перезагрузку';
+    okBtn.onclick = ()=> withBusy(okBtn, async ()=>{
+      const r = await api('POST','/api/action',{action:'reboot', confirm:'REBOOT'});
+      closeModal();
+      if(r.stale) return;
+      if(r.ok){
+        const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
+        showToast(OK_MAP[rawMsg] || OK_MAP.reboot_sent);
+      } else if(r.status !== 401){
+        showToast(errMsg(r, 'Ошибка перезагрузки'));
+      }
+    });
+    actions.appendChild(cancelBtn);
+    actions.appendChild(okBtn);
+    body.appendChild(title);
+    body.appendChild(desc);
+    body.appendChild(actions);
+    $('modalBg').classList.remove('hidden');
+  }
   function bindEnter(inputId, btnId){
     $(inputId).addEventListener('keydown', e => {
       if(e.key === 'Enter'){ e.preventDefault(); $(btnId).click(); }
     });
   }
   document.querySelectorAll('button[data-key]').forEach(b => {
-    b.onclick = async ()=>{
-      const r = await api('POST','/api/key',{code:Number(b.dataset.key)});
-      if(!r.stale && !r.ok && r.status !== 401) showToast(errMsg(r, 'Ошибка отправки клавиши'));
-    };
+    b.onclick = ()=> sendKey(b.dataset.key);
   });
   document.querySelectorAll('button[data-act]').forEach(b => {
     b.onclick = ()=> withBusy(b, async ()=>{
@@ -547,6 +916,186 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
       }
     });
   });
+  $('volSlider').addEventListener('input', ()=>{
+    const val = Math.max(0, Math.min(volMax, Math.round(Number($('volSlider').value) || 0)));
+    $('volVal').textContent = val + '/' + volMax;
+    clearTimeout(volTimer);
+    const ep = sessionEpoch;
+    volTimer = setTimeout(()=>{
+      volTimer = null;
+      if(ep === sessionEpoch && pin) sendVolume(val);
+    }, 180);
+  });
+  $('volSlider').addEventListener('change', ()=>{
+    const val = Math.max(0, Math.min(volMax, Math.round(Number($('volSlider').value) || 0)));
+    $('volVal').textContent = val + '/' + volMax;
+    const hadPending = volTimer !== null;
+    clearTimeout(volTimer); volTimer = null;
+    if(hadPending || val !== lastSentVol) sendVolume(val);
+  });
+  $('muteBtn').onclick = ()=> withBusy($('muteBtn'), async ()=>{
+    const curMuted = $('muteBtn').getAttribute('aria-pressed') === 'true';
+    const r = await api('POST','/api/action',{action:'volume_mute'});
+    if(r.stale) return;
+    if(r.ok){
+      updateMuteUi(!curMuted);
+      const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
+      showToast(OK_MAP[rawMsg] || (!curMuted ? 'Звук выключен' : 'Звук включён'));
+      scheduleStatusRefresh(250);
+    } else if(r.status !== 401){
+      showToast(errMsg(r, 'Ошибка управления звуком'));
+    }
+  });
+  $('modeDpad').onclick = ()=>{
+    $('modeDpad').classList.add('active'); $('modePad').classList.remove('active');
+    $('modeDpad').setAttribute('aria-selected', 'true'); $('modePad').setAttribute('aria-selected', 'false');
+    $('dpadBox').classList.remove('hidden'); $('padBox').classList.add('hidden');
+  };
+  $('modePad').onclick = ()=>{
+    $('modePad').classList.add('active'); $('modeDpad').classList.remove('active');
+    $('modePad').setAttribute('aria-selected', 'true'); $('modeDpad').setAttribute('aria-selected', 'false');
+    $('padBox').classList.remove('hidden'); $('dpadBox').classList.add('hidden');
+  };
+  $('kbdToggle').onclick = ()=>{
+    kbdOn = !kbdOn;
+    $('kbdToggle').textContent = kbdOn ? '⌨ ПК: ВКЛ' : '⌨ ПК: ВЫКЛ';
+    $('kbdToggle').setAttribute('aria-pressed', kbdOn ? 'true' : 'false');
+    $('kbdToggle').classList.toggle('primary', kbdOn);
+  };
+  $('touchpad').addEventListener('pointerdown', e => {
+    if(!bridgeAvail || (typeof e.button === 'number' && e.button > 0)) return;
+    padDown = true; padSx = Number(e.clientX) || 0; padSy = Number(e.clientY) || 0;
+  });
+  $('touchpad').addEventListener('pointercancel', ()=>{ padDown = false; });
+  $('touchpad').addEventListener('pointerup', e => {
+    if(!padDown || !bridgeAvail){ padDown = false; return; }
+    padDown = false;
+    const dx = (Number(e.clientX) || 0) - padSx;
+    const dy = (Number(e.clientY) || 0) - padSy;
+    if(Math.hypot(dx, dy) < 24){
+      if(tapTimer !== null){
+        clearTimeout(tapTimer); tapTimer = null;
+        sendKey(4);
+      } else {
+        const ep = sessionEpoch;
+        tapTimer = setTimeout(()=>{
+          tapTimer = null;
+          if(ep === sessionEpoch && pin && bridgeAvail) sendKey(23);
+        }, 220);
+      }
+    } else {
+      clearTimeout(tapTimer); tapTimer = null;
+      if(Math.abs(dx) > Math.abs(dy)) sendKey(dx > 0 ? 22 : 21);
+      else sendKey(dy > 0 ? 20 : 19);
+    }
+  });
+  document.addEventListener('keydown', e => {
+    if(!e) return;
+    const modalOpen = !$('modalBg').classList.contains('hidden');
+    if(modalOpen){
+      if(e.key === 'Escape'){ e.preventDefault(); closeModal(); }
+      return;
+    }
+    if(!kbdOn || !pin || $('appWrap').classList.contains('hidden')) return;
+    if(e.ctrlKey || e.metaKey || e.altKey) return;
+    const ae = document.activeElement;
+    const tag = ae && ae.tagName ? String(ae.tagName).toUpperCase() : '';
+    if(tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (ae && ae.isContentEditable)) return;
+    if(e.key === ' '){
+      e.preventDefault();
+      api('POST','/api/action',{action:'media_play_pause'}).then(r => {
+        if(!r.stale && !r.ok && r.status !== 401) showToast(errMsg(r, 'Ошибка управления медиа'));
+      });
+      return;
+    }
+    if(!bridgeAvail) return;
+    const keyMap = {ArrowUp:19, ArrowDown:20, ArrowLeft:21, ArrowRight:22, Enter:23, Backspace:4, Escape:4};
+    if(Object.prototype.hasOwnProperty.call(keyMap, e.key)){
+      e.preventDefault();
+      sendKey(keyMap[e.key]);
+    }
+  });
+  $('modalBg').onclick = e => { if(e && e.target === $('modalBg')) closeModal(); };
+  $('shotBtn').onclick = ()=> withBusy($('shotBtn'), async ()=>{
+    if(!bridgeAvail) return;
+    const r = await apiRaw('GET', '/api/screenshot', 'blob', 15000);
+    if(r.stale) return;
+    if(!r.ok){
+      if(r.status !== 401) showToast(errMsg(r, ERR_MAP.screenshot_failed));
+      return;
+    }
+    if(!r.blob || (typeof r.blob.size === 'number' && r.blob.size === 0)){
+      showToast(ERR_MAP.screenshot_failed);
+      return;
+    }
+    openScreenshotModal(r.blob);
+  });
+  $('rebootBtn').onclick = ()=>{ if(bridgeAvail) openRebootModal(); };
+  $('toggleDockEdit').onclick = ()=> setDockEditMode(!dockEdit);
+  $('exportBtn').onclick = ()=> withBusy($('exportBtn'), async ()=>{
+    const r = await apiRaw('GET', '/api/backup', 'text', 10000);
+    if(r.stale) return;
+    if(!r.ok){
+      if(r.status !== 401) showToast(errMsg(r, 'Не удалось скачать бэкап'));
+      return;
+    }
+    let parsed = null;
+    try{ parsed = JSON.parse(r.text); }catch(_){}
+    if(!parsed || typeof parsed !== 'object' || Array.isArray(parsed)){
+      showToast(ERR_MAP.bad_json);
+      return;
+    }
+    const blob = new Blob([r.text], {type:'application/json;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    triggerDownload(url, 'ambient_home_backup.json');
+    setTimeout(()=>{ try{ URL.revokeObjectURL(url); }catch(_){} }, 1000);
+    showToast('Бэкап скачан');
+  });
+  $('importBtn').onclick = ()=>{
+    const inp = $('backupFile');
+    inp.value = '';
+    if(typeof inp.click === 'function') inp.click();
+  };
+  $('backupFile').addEventListener('change', ()=> withBusy($('importBtn'), async ()=>{
+    const inp = $('backupFile');
+    const files = inp.files;
+    const f = (files && files.length > 0) ? files[0] : null;
+    if(!f) return;
+    try{
+      if(f.size === 0){ showToast(ERR_MAP.empty_upload); return; }
+      if(f.size > MAX_BACKUP_BYTES){ showToast('Файл бэкапа слишком большой (максимум 64 КБ)'); return; }
+      let txt = '';
+      try{
+        if(typeof f.text === 'function') txt = await f.text();
+        else txt = new TextDecoder().decode(await f.arrayBuffer());
+      }catch(_){
+        showToast('Не удалось прочитать файл');
+        return;
+      }
+      if(!txt || !txt.trim()){ showToast(ERR_MAP.empty_upload); return; }
+      if(new TextEncoder().encode(txt).length > MAX_BACKUP_BYTES){
+        showToast('Файл бэкапа слишком большой (максимум 64 КБ)');
+        return;
+      }
+      let parsed = null;
+      try{ parsed = JSON.parse(txt); }catch(_){}
+      if(!parsed || typeof parsed !== 'object' || Array.isArray(parsed)){
+        showToast(ERR_MAP.invalid_backup);
+        return;
+      }
+      const r = await api('POST', '/api/backup', undefined, txt, {'Content-Type':'application/json; charset=utf-8'});
+      if(r.stale) return;
+      if(r.ok){
+        const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
+        showToast(OK_MAP[rawMsg] || OK_MAP.backup_restored);
+        scheduleStatusRefresh(350);
+      } else if(r.status !== 401){
+        showToast(errMsg(r, ERR_MAP.invalid_backup));
+      }
+    }finally{
+      inp.value = '';
+    }
+  }));
   $('pinBtn').onclick = ()=> withBusy($('pinBtn'), async ()=>{
     const v = $('pinInput').value.trim();
     if(!/^\d{6}$/.test(v)){ $('loginErr').textContent='Нужно 6 цифр'; return; }
@@ -579,7 +1128,7 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
     if(btn.disabled) return;
     const files = $('wpFile').files;
     const f = (files && files.length > 0) ? files[0] : null;
-    if(!f){ showToast('Выберите JPEG или PNG'); return; }
+    if(!f){ showToast('Выберите JPEG, PNG или WebP'); return; }
     if(f.size === 0){ showToast(ERR_MAP.empty_upload); return; }
     if(f.size > 10*1024*1024){ showToast('Файл больше 10 МБ'); return; }
     btn.disabled = true; btn.textContent = 'Загрузка…';
@@ -595,7 +1144,16 @@ code{background:#0b1019;padding:2px 6px;border-radius:6px;font-size:12px;color:#
       const safe = 'web_'+Date.now()+'.'+ext;
       const r = await api('POST','/api/wallpaper', undefined, buf, {'X-Filename': safe, 'Content-Type':'application/octet-stream'});
       if(r.stale) return;
-      if(r.ok){ $('wpFile').value = ''; showToast('Обои загружены!'); }
+      if(r.ok){
+        $('wpFile').value = '';
+        const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
+        if(rawMsg === 'saved_switched_all' || rawMsg.startsWith('saved_switched_all:')){
+          showToast(OK_MAP.saved_switched_all);
+          scheduleStatusRefresh(350);
+        } else {
+          showToast('Обои загружены!');
+        }
+      }
       else if(r.status !== 401) showToast(errMsg(r, 'Ошибка загрузки обоев'));
     }finally{
       btn.disabled = false; btn.textContent = 'Загрузить';

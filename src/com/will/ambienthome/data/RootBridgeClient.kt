@@ -149,7 +149,7 @@ object RootBridgeClient {
         sendSimpleToDir(safeFilesDir(ctx), verb)
 
     internal fun sendSimpleToDir(filesDir: File?, verb: String): BridgeResult {
-        if (verb != "PASTE" && verb != "SLEEP" && verb != "WAKE") {
+        if (verb != "PASTE" && verb != "SLEEP" && verb != "WAKE" && verb != "SCREENSHOT" && verb != "REBOOT") {
             return BridgeResult(false, "invalid_verb")
         }
         return writeLineToDir(filesDir, verb)

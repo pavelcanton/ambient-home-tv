@@ -3,12 +3,17 @@ package com.will.ambienthome.data
 import android.media.AudioDeviceInfo
 import android.media.session.PlaybackState
 import com.will.ambienthome.model.AppEntry
+import com.will.ambienthome.model.AppOrdering
 import com.will.ambienthome.model.AppsLayoutState
 import com.will.ambienthome.model.CustomShortcuts
 import com.will.ambienthome.model.DailyWallpaperMeta
+import com.will.ambienthome.model.DiagnosticsSnapshot
+import com.will.ambienthome.model.FeatureState
+import com.will.ambienthome.model.LauncherState
 import com.will.ambienthome.model.MiniJson
 import com.will.ambienthome.model.SystemStatus
 import com.will.ambienthome.model.WeatherConfig
+import com.will.ambienthome.model.WebRemoteConfig
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileFilter
@@ -79,6 +84,7 @@ object DataServicesHardTest {
         testSystemStatusTurkishLocaleSysfsBoundsAndWifiFormat()
         testMediaSessionGrantParsingBufferingToggleAndSanitization()
         testAudioUsbVolumeSanitizationAndAppRepositoryInvariants()
+        testStorageTorrServeProbeBackupPinAndDockOps()
 
         println("DataServicesHardTest: passed=$passed failed=$failed")
         if (failed > 0) System.exit(1)
@@ -767,5 +773,91 @@ object DataServicesHardTest {
         checkEq("fullBleed 100x4 rejected", false, AppRepository.isValidFullBleedSize(100, 4))
         checkEq("fullBleed 0x0 rejected", false, AppRepository.isValidFullBleedSize(0, 0))
         checkEq("fullBleed -5x10 rejected", false, AppRepository.isValidFullBleedSize(-5, 10))
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. v3.2.0: Storage StatFs Math, TorrServe Local Probe, Backup PIN & Dock Ops
+    // -------------------------------------------------------------------------
+
+    private fun testStorageTorrServeProbeBackupPinAndDockOps() {
+        // Storage bytes -> MB clamping & overflow safety
+        val gb = 1024L * 1024L * 1024L
+        checkEq("storageBytesToMb 6GB/16GB", 6144L to 16384L, SystemStatusHelper.storageBytesToMb(6L * gb, 16L * gb))
+        checkEq("storageBytesToMb avail>total clamped", 4096L to 4096L, SystemStatusHelper.storageBytesToMb(9L * gb, 4L * gb))
+        checkEq("storageBytesToMb negative avail -> 0", 0L to 4096L, SystemStatusHelper.storageBytesToMb(-100L, 4L * gb))
+        checkEq("storageBytesToMb zero total -> 0,0", 0L to 0L, SystemStatusHelper.storageBytesToMb(1024L, 0L))
+        val jvmStorage = SystemStatusHelper.readStorageMb(".")
+        check("readStorageMb never throws on JVM", jvmStorage.first >= 0L && jvmStorage.second >= jvmStorage.first)
+        val diagWithFlash = DiagnosticsSnapshot(50.0f, 1024L, 4096L, 3600L, "interactive", 408, 0, SystemStatus(), 6144L, 12288L, true)
+        check("DiagnosticsSnapshot formats Flash GB", diagWithFlash.formatHardwareLine().contains("Flash: 6.0/12.0 ГБ"))
+
+        // TorrServe local loopback probe against real ephemeral ServerSocket (200 -> true, 500 -> false, closed -> false, non-loopback -> null)
+        checkEq("probeTorrServeUp blocks non-loopback host", null, SystemStatusHelper.probeTorrServeUp("8.8.8.8", 8090, 100))
+        checkEq("probeTorrServeUp rejects invalid port", null, SystemStatusHelper.probeTorrServeUp("127.0.0.1", 0, 100))
+
+        val okSrv = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        okSrv.soTimeout = 2000
+        val okPort = okSrv.localPort
+        val okThread = Thread {
+            try {
+                okSrv.accept().use { s ->
+                    s.soTimeout = 500
+                    s.getInputStream().read(ByteArray(256))
+                    s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nMatriX.152".toByteArray(Charsets.ISO_8859_1))
+                    s.getOutputStream().flush()
+                }
+            } catch (_: Throwable) {}
+        }.apply { isDaemon = true; start() }
+        try {
+            checkEq("probeTorrServeUp HTTP 200 -> true", true, SystemStatusHelper.probeTorrServeUp("127.0.0.1", okPort, 500))
+        } finally {
+            okSrv.close(); okThread.join(1000)
+        }
+
+        val errSrv = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        errSrv.soTimeout = 2000
+        val errPort = errSrv.localPort
+        val errThread = Thread {
+            try {
+                errSrv.accept().use { s ->
+                    s.soTimeout = 500
+                    s.getInputStream().read(ByteArray(256))
+                    s.getOutputStream().write("HTTP/1.1 503 Unavailable\r\nConnection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                    s.getOutputStream().flush()
+                }
+            } catch (_: Throwable) {}
+        }.apply { isDaemon = true; start() }
+        try {
+            checkEq("probeTorrServeUp HTTP 503 -> false", false, SystemStatusHelper.probeTorrServeUp("127.0.0.1", errPort, 500))
+        } finally {
+            errSrv.close(); errThread.join(1000)
+        }
+        checkEq("probeTorrServeUp closed port -> false", false, SystemStatusHelper.probeTorrServeUp("127.0.0.1", errPort, 150))
+
+        // SettingsBackupCodec round-trip PIN safety
+        val deviceState = LauncherState(features = FeatureState(webRemote = WebRemoteConfig(true, 8765, "654321")))
+        val exported = SettingsBackupCodec.encode(deviceState)
+        check("backup export omits PIN", !exported.contains("654321") && !exported.contains("\"pin\""))
+        val imported = SettingsBackupCodec.decode(exported, fallback = LauncherState(features = FeatureState(webRemote = WebRemoteConfig(true, 8765, "112233"))))
+        checkEq("backup import preserves active device PIN", "112233", imported?.features?.webRemote?.pin)
+
+        // AppOrdering.applyDockOp
+        val vis = listOf("org.a.one", "org.b.two", "org.c.three")
+        val initLayout = AppsLayoutState(dockOrder = vis, pinnedPackages = listOf("org.a.one"))
+        val pinned = AppOrdering.applyDockOp(initLayout, "pin", "org.c.three", "", vis)
+        checkEq("dock op pin adds pkg", listOf("org.a.one", "org.c.three"), pinned?.pinnedPackages)
+        val unpinned = AppOrdering.applyDockOp(initLayout, "unpin", "org.a.one", "", vis)
+        checkEq("dock op unpin removes pkg", emptyList<String>(), unpinned?.pinnedPackages)
+        val movedUp = AppOrdering.applyDockOp(initLayout, "move", "org.c.three", "up", vis)
+        checkEq("dock op move up shifts unpinned", listOf("org.a.one", "org.c.three", "org.b.two"), movedUp?.dockOrder)
+        val edgeMove = AppOrdering.applyDockOp(initLayout, "move", "org.a.one", "up", vis)
+        checkEq("dock op move at boundary idempotent", initLayout, edgeMove)
+        checkEq("dock op move unknown pkg -> null", null, AppOrdering.applyDockOp(initLayout, "move", "org.missing.app", "up", vis))
+        checkEq("dock op hide self refused -> null", null, AppOrdering.applyDockOp(initLayout, "hide", "com.will.ambienthome", "", vis))
+        val hidden = AppOrdering.applyDockOp(initLayout, "hide", "org.b.two", "", vis)
+        checkEq("dock op hide adds pkg", setOf("org.b.two"), hidden?.hiddenPackages)
+        val unhidden = AppOrdering.applyDockOp(hidden!!, "unhide", "org.b.two", "", vis)
+        checkEq("dock op unhide removes pkg", emptySet<String>(), unhidden?.hiddenPackages)
+        checkEq("dock op reset clears layout", AppsLayoutState(), AppOrdering.applyDockOp(initLayout, "reset", "", "", vis))
     }
 }

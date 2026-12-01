@@ -94,6 +94,35 @@ object AppOrdering {
         }
     }
 
+    /** Применяет операцию удалённого редактора Dock (pin/unpin/hide/unhide/move/reset). */
+    fun applyDockOp(
+        layout: AppsLayoutState,
+        op: String,
+        pkg: String,
+        direction: String,
+        visiblePkgs: List<String>
+    ): AppsLayoutState? {
+        return when (op) {
+            "reset" -> AppsLayoutState()
+            "pin" -> if (pkg in layout.pinnedPackages) layout
+                else layout.copy(pinnedPackages = layout.pinnedPackages + pkg)
+            "unpin" -> layout.copy(pinnedPackages = layout.pinnedPackages.filterNot { it == pkg })
+            "hide" -> if (pkg.equals("com.will.ambienthome", ignoreCase = true)) null
+                else layout.copy(hiddenPackages = layout.hiddenPackages + pkg)
+            "unhide" -> layout.copy(hiddenPackages = layout.hiddenPackages - pkg)
+            "move" -> {
+                val delta = when (direction) { "up" -> -1; "down" -> 1; else -> return null }
+                if (pkg !in visiblePkgs) return null
+                val shifted = shiftPackageOrder(visiblePkgs, layout.pinnedPackages, pkg, delta) ?: return layout
+                layout.copy(
+                    dockOrder = shifted.newDockOrder,
+                    pinnedPackages = shifted.newPinnedOrder ?: layout.pinnedPackages
+                )
+            }
+            else -> null
+        }
+    }
+
     private fun collectVisiblePackages(
         installed: List<Pair<String, String>>,
         hidden: Set<String>

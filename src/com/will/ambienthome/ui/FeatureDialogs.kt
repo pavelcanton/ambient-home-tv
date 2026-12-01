@@ -17,6 +17,7 @@ import android.widget.TextView
 import com.will.ambienthome.model.CityPreset
 import com.will.ambienthome.model.DailyForecast
 import com.will.ambienthome.model.HourlyForecast
+import com.will.ambienthome.model.MiniQr
 import com.will.ambienthome.model.SleepTimerState
 import com.will.ambienthome.model.WeatherSnapshot
 import java.util.Locale
@@ -217,28 +218,20 @@ object FeatureDialogs {
         card.addView(TvDialogs.createDivider(ctx, contentW, bottomDp = 12))
 
         val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val detail = if (enabled) {
-            "Адрес в браузере:  $url\nPIN-код доступа (X-Auth-Token):  $pin\nРаботает в вашей локальной сети (LAN) даже поверх плееров."
+        if (enabled) {
+            body.addView(buildWebRemoteConnectBox(ctx, url, pin, contentW))
         } else {
-            "Сервер Web-пульта выключен (0% ресурсов)."
+            body.addView(infoBox(ctx, "Подключение", "Сервер Web-пульта выключен (0% ресурсов).", contentW))
         }
-        body.addView(infoBox(ctx, "Подключение", detail, contentW))
 
         var acted = false
         val toggleRow = TvDialogs.createActionRowPx(
-            ctx,
-            if (enabled) "Выключить Web-пульт" else "Включить Web-пульт",
-            contentW,
-            17.5f,
-            18,
-            11,
+            ctx, if (enabled) "Выключить Web-пульт" else "Включить Web-пульт", contentW, 17.5f, 18, 11,
             if (enabled) UiVectorIcons.DialogGlyph.STOP else UiVectorIcons.DialogGlyph.PLAY,
             if (enabled) TvDialogs.TINT_CORAL else TvDialogs.TINT_MINT
         ) {
             if (acted) return@createActionRowPx
-            acted = true
-            TvDialogs.safeDismiss(dialog)
-            onToggleEnabled()
+            acted = true; TvDialogs.safeDismiss(dialog); onToggleEnabled()
         }
         body.addView(toggleRow)
         if (enabled) {
@@ -526,6 +519,27 @@ object FeatureDialogs {
                 bottomMargin = TvDialogs.dp(ctx, bottomDp)
             }
             setPadding(TvDialogs.dp(ctx, 4), 0, TvDialogs.dp(ctx, 4), 0)
+        }
+
+    private fun buildWebRemoteConnectBox(ctx: Context, url: String, pin: String, widthPx: Int): LinearLayout =
+        createInfoContainer(ctx, "Подключение", widthPx).apply {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            if ((url.startsWith("http://") || url.startsWith("https://")) && !url.contains('<') && MiniQr.encodeOrNull(url) != null) {
+                val qrPx = TvDialogs.dp(ctx, 148)
+                row.addView(QrCodeView(ctx).apply {
+                    setPayload(url) // Строго только URL (никогда PIN!)
+                    layoutParams = LinearLayout.LayoutParams(qrPx, qrPx).apply { rightMargin = TvDialogs.dp(ctx, 16) }
+                })
+            }
+            row.addView(TextView(ctx).apply {
+                text = "Адрес:  $url\nPIN:  $pin\nОтсканируйте QR или откройте адрес (PIN вводится вручную)."
+                setTextColor(0xEBFFFFFF.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(row)
         }
 
     private fun infoBox(ctx: Context, heading: String, body: String, widthPx: Int): LinearLayout =

@@ -58,6 +58,7 @@ class LanWebRemoteServer(
         private val RETRY_AFTER_15 = mapOf("Retry-After" to "15")
         private const val CSP_HEADER =
             "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+                "img-src 'self' blob:; manifest-src 'self'; " +
                 "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
         fun isAllowedLanAddress(addr: InetAddress?): Boolean =
@@ -303,7 +304,7 @@ class LanWebRemoteServer(
         if (methodRaw != "GET" && methodRaw != "POST") {
             return ParseOutcome.Error(405, "method_not_allowed", ALLOW_GET_POST)
         }
-        if (path == "/" || path == "/index.html" || path == "/api/ping") {
+        if (path == "/" || path == "/index.html" || path == "/manifest.json" || path == "/api/ping") {
             if (methodRaw != "GET") return ParseOutcome.Error(405, "method_not_allowed", ALLOW_GET)
         } else if (!path.startsWith("/api/")) {
             return ParseOutcome.Error(404, "not_found")
@@ -313,12 +314,13 @@ class LanWebRemoteServer(
         if (methodRaw == "GET" && contentLengthLong > 0L) {
             return ParseOutcome.Error(400, "bad_content_length")
         }
-        when (router.checkAuthForPath(path, headers)) {
+        val remoteIp = socket.inetAddress?.hostAddress.orEmpty()
+        when (router.checkAuthForPath(path, headers, remoteIp)) {
             429 -> return ParseOutcome.Error(429, "rate_limited", RETRY_AFTER_15)
             401 -> return ParseOutcome.Error(401, "unauthorized")
         }
         return readBodyAndBuild(
-            socket, input, output, version, methodRaw, path, query, headers, contentLengthLong, acquireUploadPermit
+            socket, input, output, version, methodRaw, path, query, headers, contentLengthLong, remoteIp, acquireUploadPermit
         )
     }
 
@@ -367,6 +369,7 @@ class LanWebRemoteServer(
         query: Map<String, String>,
         headers: Map<String, String>,
         contentLengthLong: Long,
+        remoteIp: String,
         acquireUploadPermit: () -> Boolean
     ): ParseOutcome {
         val isUpload = method == "POST" && path == "/api/wallpaper"
@@ -391,7 +394,7 @@ class LanWebRemoteServer(
                 is BodyRead.Bytes -> res.value
             }
         } else ByteArray(0)
-        return ParseOutcome.Ok(LanWebRemoteRouter.HttpRequest(method, path, query, headers, body))
+        return ParseOutcome.Ok(LanWebRemoteRouter.HttpRequest(method, path, query, headers, body, remoteIp))
     }
 
     private fun readHeaderBlock(socket: Socket, input: InputStream): HeaderBlock {
@@ -517,7 +520,9 @@ class LanWebRemoteServer(
             .append("Content-Security-Policy: ").append(CSP_HEADER).append("\r\n")
             .append("Cache-Control: no-store\r\n")
         for ((k, v) in res.extraHeaders) {
-            if (isHttpToken(k)) head.append(k).append(": ").append(sanitizeHeaderValue(v)).append("\r\n")
+            if (isHttpToken(k) && !k.equals("Cache-Control", ignoreCase = true)) {
+                head.append(k).append(": ").append(sanitizeHeaderValue(v)).append("\r\n")
+            }
         }
         head.append("\r\n")
         output.write(head.toString().toByteArray(Charsets.ISO_8859_1))

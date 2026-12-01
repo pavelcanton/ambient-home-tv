@@ -6,12 +6,15 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.StatFs
 import com.will.ambienthome.model.DiagnosticsSnapshot
 import com.will.ambienthome.model.SystemStatus
 import com.will.ambienthome.model.WifiActionResult
 import java.io.File
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.util.Locale
 
 /**
@@ -60,7 +63,11 @@ object SystemStatusHelper {
         )
     }
 
-    fun readDiagnostics(ctx: Context, preloadedStatus: SystemStatus? = null): DiagnosticsSnapshot {
+    fun readDiagnostics(
+        ctx: Context,
+        preloadedStatus: SystemStatus? = null,
+        probeTorrServe: Boolean = false
+    ): DiagnosticsSnapshot {
         val tempC = readSocTempCFrom(File("/sys/class/thermal"))
         val (memTotalKb, memAvailKb) = readMemInfoKb()
         val uptimeSec = parseUptimeSec(readFirstLineQuiet(File("/proc/uptime")))
@@ -72,6 +79,8 @@ object SystemStatusHelper {
         val cpuFreqMhz = ((cpuFreqKhz?.toLongOrNull() ?: 0L) / 1000L)
             .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
         val gpuFreqMhz = readGpuFreqMhzFrom(File("/sys/class/devfreq"))
+        val (storageAvailMb, storageTotalMb) = readStorageMb()
+        val torrUp = if (probeTorrServe) probeTorrServeUp() else null
 
         return DiagnosticsSnapshot(
             socTempC = tempC,
@@ -81,8 +90,67 @@ object SystemStatusHelper {
             cpuGov = cpuGov,
             cpuFreqMhz = cpuFreqMhz,
             gpuFreqMhz = gpuFreqMhz,
-            status = preloadedStatus ?: readSystemStatus(ctx)
+            status = preloadedStatus ?: readSystemStatus(ctx),
+            storageAvailMb = storageAvailMb,
+            storageTotalMb = storageTotalMb,
+            torrServeUp = torrUp
         )
+    }
+
+    /** Чтение свободного и общего объёма раздела /data в МБ через StatFs (с безопасным JVM-фолбэком). */
+    fun readStorageMb(path: String = "/data"): Pair<Long, Long> = try {
+        val stat = StatFs(path)
+        storageBytesToMb(stat.availableBytes, stat.totalBytes)
+    } catch (_: Throwable) {
+        try {
+            val f = File(path)
+            if (f.exists()) storageBytesToMb(f.usableSpace, f.totalSpace) else (0L to 0L)
+        } catch (_: Throwable) {
+            0L to 0L
+        }
+    }
+
+    internal fun storageBytesToMb(availBytes: Long, totalBytes: Long): Pair<Long, Long> {
+        if (totalBytes <= 0L) return 0L to 0L
+        val totalMb = totalBytes / (1024L * 1024L)
+        val availMb = (availBytes.coerceAtLeast(0L) / (1024L * 1024L)).coerceIn(0L, totalMb)
+        return availMb to totalMb
+    }
+
+    /**
+     * Быстрая loopback-проверка локального TorrServe (GET /echo, 150ms timeout).
+     * Использует raw loopback Socket (не блокируется usesCleartextTraffic=false). Никогда не бросает исключений.
+     */
+    fun probeTorrServeUp(
+        host: String = "127.0.0.1",
+        port: Int = 8090,
+        timeoutMs: Int = 150
+    ): Boolean? {
+        if (host != "127.0.0.1" && host != "::1" && host != "localhost") return null
+        if (port !in 1..65535) return null
+        val tMs = timeoutMs.coerceIn(20, 2000)
+        return try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(host, port), tMs)
+                s.soTimeout = tMs
+                val out = s.getOutputStream()
+                out.write("GET /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                out.flush()
+                val inp = s.getInputStream()
+                val line = StringBuilder(64)
+                var readCount = 0
+                while (readCount < 256) {
+                    val b = inp.read()
+                    if (b < 0 || b == '\n'.code) break
+                    if (b != '\r'.code) line.append(b.toChar())
+                    readCount++
+                }
+                val parts = line.toString().split(' ')
+                parts.size >= 2 && parts[0].startsWith("HTTP/1.") && parts[1].toIntOrNull() == 200
+            }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     internal fun parseUptimeSec(raw: String?): Long {

@@ -22,6 +22,7 @@ import com.will.ambienthome.data.MediaSessionBridge
 import com.will.ambienthome.data.RootBridgeClient
 import com.will.ambienthome.data.SystemStatusHelper
 import com.will.ambienthome.data.WallpaperRepository
+import com.will.ambienthome.model.APP_VERSION
 import com.will.ambienthome.model.DiagnosticsSnapshot
 import com.will.ambienthome.model.HomeMode
 import com.will.ambienthome.model.LauncherState
@@ -210,9 +211,9 @@ class SettingsActivity : Activity() {
             setPadding(dp(56), dp(28), dp(56), dp(24))
         }
         val verName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "3.1.0"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: APP_VERSION
         } catch (_: Throwable) {
-            "3.1.0"
+            APP_VERSION
         }
         outer.addView(TextView(this).apply {
             text = "Ambient Home $verName  ·  Настройки"

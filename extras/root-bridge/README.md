@@ -10,6 +10,8 @@ This folder provides an **optional** privileged companion daemon (`ambient_remot
 - **Force-Stop Misbehaving Apps** (`FORCESTOP <package>`) with a hard-coded protected system package denylist
 - **Auto Frame Rate / Display Mode Switching** (`AFR 0|24|25|30|50|60` or `AFR <w> <h> <fps>`)
 - **Safe USB Volume Unmount** (`EJECT <volume_id>`)
+- **Live Screen Capture** (`SCREENSHOT` -> atomic `0600` PNG owned by Ambient Home at `files/remote_shot.png`, zero path arguments)
+- **Confirmed Device Reboot** (`REBOOT` -> `svc power reboot`, requires explicit `"confirm":"REBOOT"` in the HTTP API)
 
 ## Security Design
 
@@ -64,4 +66,4 @@ Expected log line:
 READY fifo=/data/data/com.will.ambienthome/files/remote.fifo
 ```
 
-In Ambient Home's LAN Web Remote (`http://<TV_IP>:8765`), `GET /api/status` will now report `"bridgeAvailable": true` and automatically unlock D-pad, Paste, HDMI Sleep/Wake, Force-Stop, AFR, and Safe USB Eject controls.
+In Ambient Home's LAN Web Remote (`http://<TV_IP>:8765`), `GET /api/status` will now report `"bridgeAvailable": true` and automatically unlock D-pad, Touchpad, Paste, HDMI Sleep/Wake, Force-Stop, AFR, Safe USB Eject, Live Screenshot, and Confirmed Reboot controls.

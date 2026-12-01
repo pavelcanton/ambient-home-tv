@@ -2,6 +2,7 @@ package com.will.ambienthome.data
 
 import android.content.Context
 import android.os.SystemClock
+import com.will.ambienthome.model.APP_VERSION
 import com.will.ambienthome.model.DailyWallpaperMeta
 import com.will.ambienthome.model.MiniJson
 import java.io.ByteArrayOutputStream
@@ -412,7 +413,7 @@ object OnlineWallpaperProvider {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "AmbientHome/3.1.0 (AndroidTV)")
+                setRequestProperty("User-Agent", "AmbientHome/$APP_VERSION (AndroidTV)")
             }
             if (conn.responseCode != 200) return null
             readBoundedUtf8(conn.inputStream, MAX_HTTP_JSON_BYTES)
@@ -433,7 +434,7 @@ object OnlineWallpaperProvider {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "AmbientHome/3.1.0 (AndroidTV)")
+                setRequestProperty("User-Agent", "AmbientHome/$APP_VERSION (AndroidTV)")
             }
             if (conn.responseCode != 200) return false
             if (!isAllowedImageHost(conn.url.toString())) return false

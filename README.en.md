@@ -45,7 +45,7 @@ Ambient Home replaces the busy stock TV home screen with a calm Apple TV-style s
 - **Burn-In-Safe Ambient Clocks** — 4 clock styles (*Thin*, *Cinema*, *Minimal*, and *Analog*) that gently move between screen corners every 15 minutes to protect your display.
 - **Automatic Night Cinema Mode** — automatically dims and warms your screen during evening hours (default `22:00–07:00`, customizable) so your TV never glares in a dark living room.
 - **Living-Room Sleep Timer** — 15, 30, 60, or 90 minutes. Shows a cancelable 15-second warning, gently fades volume, pauses media, and switches to an ultra-dark night screen.
-- **Control from Your Phone Browser** — open the local address shown on your TV in any phone browser on your Wi-Fi, enter the 6-digit PIN, and launch apps, type search queries from your phone keyboard, upload wallpapers, or toggle Night Mode and Sleep Timer.
+- **Control from Your Phone Browser (PWA + QR Pairing)** — scan the built-in QR code on your TV, enter the 6-digit PIN, and install it as a standalone PWA: adjust volume and media transport keys **without root**, launch apps, edit your Dock, upload `.webp`/`.jpg`/`.png` wallpapers, export/import JSON backups, use the Couch Touchpad or PC keyboard shortcuts, or toggle Night Mode and Sleep Timer.
 - **Thoughtful Extras (all optional, zero bloat):**
   - **Weather** — compact top-bar temperature and 3-day forecast (no API key or account needed).
   - **Now Playing** — displays the current track or video on Home and Ambient screens.
@@ -63,7 +63,7 @@ Ambient Home replaces the busy stock TV home screen with a calm Apple TV-style s
 
 ### Option 1: Directly on Your TV Box (No PC Needed)
 
-1. Download **`AmbientHome-3.1.0.apk`** from the **[Latest Release](https://github.com/pavelcanton/ambient-home-tv/releases/latest)**.
+1. Download **`AmbientHome-3.2.0.apk`** from the **[Latest Release](https://github.com/pavelcanton/ambient-home-tv/releases/latest)**.
 2. Copy the APK to your TV box (USB drive, [LocalSend](https://localsend.org/), file manager, or browser) and install it.
 3. Press **HOME** on your TV remote and select **Ambient Home → Always**.
 
@@ -89,7 +89,7 @@ chmod +x ./scripts/install-tv.sh
 
 ```bash
 adb connect 192.168.1.x:5555
-adb install -r AmbientHome-3.1.0.apk
+adb install -r AmbientHome-3.2.0.apk
 adb shell cmd package compile -m speed -f com.will.ambienthome
 adb shell cmd package set-home-activity com.will.ambienthome/.MainActivity
 
@@ -121,10 +121,10 @@ Open **Android Settings → Apps → Default apps → Home app** and choose your
 ## Control Your TV from Your Phone
 
 1. On your TV, open **Quick Controls → Web Remote** (or **Settings → LAN Web Remote**).
-2. On your phone or PC connected to the same Wi-Fi, open the displayed URL (for example `http://192.168.1.x:8765`).
-3. Enter the **6-digit PIN** shown on the TV screen — done!
+2. Scan the on-screen **QR code** (encodes only `http://192.168.1.x:8765`, never the PIN) or open the URL in your phone/PC browser on the same Wi-Fi.
+3. Enter the **6-digit PIN** shown on the TV screen — done! Optionally install it to your home screen as a standalone **PWA**.
 
-The Web Remote listens **only on your local home network** and is protected by a random 6-digit PIN with brute-force lockout. You can turn it off anytime in Settings.
+The Web Remote listens **only on your local home network** and is protected by a random 6-digit PIN with per-IP brute-force lockout. You can turn it off anytime in Settings.
 
 ---
 
@@ -144,17 +144,17 @@ The Web Remote listens **only on your local home network** and is protected by a
 ## For Developers & Power Users
 
 <details>
-<summary><strong>Architecture, Performance & Verification (v3.1.0)</strong></summary>
+<summary><strong>Architecture, Performance & Verification (v3.2.0)</strong></summary>
 
 Built in pure **Kotlin `2.1.10`** + Android SDK (`android.jar` API 34) with **0 external dependencies** (0 AndroidX, 0 Jetpack, 0 Compose, 0 Gradle).
 
 | Metric | Value |
 | :--- | :--- |
 | **Memory Footprint (soak-tested 24/7 on HK1 RBOX K8, RK3528)** | **~25 MB Total PSS** (`1` Activity, `7` Views, `0` WebViews) |
-| **Idle GPU Load** | **0%** — wallpapers, night tints, and *Obsidian Glass* panels are pre-baked off the UI thread; `0` per-frame draw allocations |
-| **Codebase Structure (Deslop)** | **41 Kotlin files**, every file `< 600` lines (max `587`), strict acyclic DAG (`root -> {ui, data, model}`, `0` `data.*` imports in `ui/`), `0` `EnumMap`, `0` HWUI `.recycle()` |
-| **Automated Tests** | **22,890 checks** across 9 suites (`8` pure-JVM Kotlin suites + `web_remote_test.mjs` on Node.js), verified in both default and `tr_TR` locales — runs in seconds without an emulator |
-| **Release APK** | **~3.09 MB** R8-shrunk APK (`1920×1080` WebP wallpapers, 0 EXIF), `apksigner` v2+v3 (`CN=Ambient Home, O=pavelcanton`, cert SHA-256 `0011e394417345dcc87a9fdafee389db81cbf799b6aadbe9b9e372f4597ec74c`), `zipalign -p 4`, uncompressed `STORED` `classes.dex` (`mod4=0`) for zero-copy ART `mmap` |
+| **Idle GPU Load** | **0%** — wallpapers, night tints, *Obsidian Glass* panels, and Canvas QR code (`0` Bitmaps) run with zero idle GPU load; `0` per-frame draw allocations |
+| **Codebase Structure (Deslop)** | **44 Kotlin files**, every file `< 600` lines (max `591`), strict acyclic DAG (`root -> {ui, data, model}`, `0` `data.*` imports in `ui/`), `0` `EnumMap`, `0` HWUI `.recycle()` |
+| **Automated Tests** | **23,253 checks** across 10 suites (`9` pure-JVM Kotlin suites = `22,846` + `web_remote_test.mjs` `407/407` on Node.js) — runs in seconds without an emulator |
+| **Release APK** | **3.12 MB** R8-shrunk APK (`1920×1080` WebP wallpapers, 0 EXIF), `apksigner` v2+v3 (`CN=Ambient Home, O=pavelcanton`, cert SHA-256 `0011e394417345dcc87a9fdafee389db81cbf799b6aadbe9b9e372f4597ec74c`), `zipalign -p 4`, uncompressed `STORED` `classes.dex` (`487.2 KB`, `mod4=0`) for zero-copy ART `mmap` |
 
 Field notes for optional Rockchip RK3528 / Android 13 tuning: [docs/HK1_RBOX_K8_NOTES.md](docs/HK1_RBOX_K8_NOTES.md).
 
@@ -172,29 +172,33 @@ Ambient Home never calls `su` and bundles no root daemon. Power users on rooted 
 | 4 Ambient Clock Styles, Weather, BT Badge, Auto-Launch, WoL | Yes | Yes |
 | Now Playing Bar (`NotificationListener`) | Yes | Yes |
 | Sleep Timer (volume fade + media pause + dark Night Ambient) | Yes | Yes + hardware HDMI sleep (`KEYCODE_SLEEP`) |
-| Web Remote: Telemetry, App Launch, Night Mode, Sleep Timer, Wallpaper Upload, Config, WoL | Yes | Yes |
-| Web Remote: System D-pad keys, UTF-8 Clipboard Paste, Force-Stop, AFR, Safe USB Eject | Graceful notice (disabled) | Yes (strict FIFO allowlist) |
+| Web Remote: Telemetry, Volume/Mute, Play/Next/Prev, App Launch, Dock Editor, JSON Backup, `.webp`/`.jpg`/`.png` Wallpapers, Night Mode, Sleep Timer, Config, WoL | Yes | Yes |
+| Web Remote: System D-pad/Touchpad, UTF-8 Clipboard Paste, Force-Stop, AFR, Safe USB Eject, Live PNG Screenshot, Confirmed Reboot | Graceful notice (disabled) | Yes (strict FIFO allowlist) |
 
 </details>
 
 <details>
 <summary><strong>LAN Web Remote REST API (MacroDroid / Home Assistant / curl)</strong></summary>
 
-All `/api/*` endpoints (except `/api/ping`) require `X-Auth-Token: <6-digit PIN>` (constant-time check, 15s `429` lockout after 5 failures). **Never port-forward port `8765` to the Internet** — see [SECURITY.md](SECURITY.md).
+All `/api/*` endpoints (except `/api/ping`) require `X-Auth-Token: <6-digit PIN>` (constant-time check, per-IP 15s `429` lockout after 5 failures, 64-IP bounded LRU). **Never port-forward port `8765` to the Internet** — see [SECURITY.md](SECURITY.md).
 
 | Method | Endpoint | Auth | Description |
 | :--- | :--- | :---: | :--- |
 | `GET` | `/` | No | Single-file Web Remote PWA (never embeds the PIN) |
-| `GET` | `/api/ping` | No | Health check (`{"ok":true,"app":"AmbientHome","version":"3.1.0"}`) |
-| `GET` | `/api/status` | PIN | Telemetry, Night Mode, Sleep Timer, Weather, apps, USB volumes, `bridgeAvailable` |
+| `GET` | `/manifest.json` | No | Standalone PWA web manifest (`#090d14`) |
+| `GET` | `/api/ping` | No | Health check (`{"ok":true,"app":"AmbientHome","version":"3.2.0"}`) |
+| `GET` | `/api/status` | PIN | Telemetry (SoC/RAM/Storage/Wi-Fi/TorrServe), volume, Night Mode, Sleep Timer, Weather, apps, USB volumes, `bridgeAvailable` |
 | `POST` | `/api/launch` | PIN | Launch an app: `{"package":"org.example.app"}` |
-| `POST` | `/api/action` | PIN | `night_toggle`, `night_on`, `night_off`, `night_auto`, `sleep_timer` (`{"action":"sleep_timer","minutes":30}`), `next_wallpaper`, `ambient_now`, `media_play_pause`, `media_next`, `wol`, `wifi_reconnect` |
+| `POST` | `/api/action` | PIN | `volume_set` (`level`), `volume_mute`, `media_play_pause`, `media_next`, `media_prev`, `night_toggle`/`on`/`off`/`auto`, `sleep_timer`, `next_wallpaper`, `ambient_now`, `wol`, `wifi_reconnect` |
+| `POST` | `/api/dock` | PIN | Dock & visibility editor: `pin`, `unpin`, `hide`, `unhide`, `move` (`up`/`down`), `reset` (protects launcher from self-hide) |
+| `GET`/`POST` | `/api/backup` | PIN | Export/import `ambient_home_backup.json` (`<= 64 KiB`, PIN-free; preserves existing PIN) |
 | `POST` | `/api/config` | PIN | Update `weatherCity`, `wolName`/`wolMac`, `nightStart`/`nightEnd`, `clockStyle` |
-| `POST` | `/api/wallpaper` | PIN | Upload JPEG/PNG wallpaper (`<= 10 MiB`, raw body, `X-Filename: photo.jpg`) |
+| `POST` | `/api/wallpaper` | PIN | Upload WebP/JPEG/PNG wallpaper (`<= 10 MiB`, raw body, `X-Filename: photo.webp`, auto-switches `BUILTIN -> ALL`) |
+| `GET` | `/api/screenshot` | PIN | *(Root bridge)* Live PNG screen capture (`<= 8 MiB`, `Cache-Control: no-store`, `ReentrantLock`, 2s cooldown) |
 | `POST` | `/api/key` | PIN | *(Root bridge)* Send Android keycode `1..300`: `{"code":23}` |
-| `POST` | `/api/text` | PIN | *(Root bridge)* Clipboard write + UTF-8 paste: `{"text":"hello"}` |
+| `POST` | `/api/text` | PIN | *(Root bridge)* Serialized clipboard write + UTF-8 paste: `{"text":"hello"}` |
 | `POST` | `/api/forcestop` | PIN | *(Root bridge)* Force-stop a user app: `{"package":"org.example.app"}` |
-| `POST` | `/api/action` (bridge) | PIN | *(Root bridge)* `hdmi_sleep`, `hdmi_wake`, `afr` (`{"action":"afr","fps":24}`), `usb_eject` (`{"action":"usb_eject","volume":"public:8,1"}`) |
+| `POST` | `/api/action` (bridge) | PIN | *(Root bridge)* `hdmi_sleep`, `hdmi_wake`, `afr` (`{"action":"afr","fps":24}`), `usb_eject` (`{"action":"usb_eject","volume":"public:8,1"}`), `reboot` (`{"action":"reboot","confirm":"REBOOT"}`) |
 
 ```bash
 # Example: toggle Night Cinema Mode from MacroDroid / Home Assistant / curl
@@ -215,7 +219,7 @@ curl -X POST "http://192.168.1.x:8765/api/action" \
 #    Verifies pinned SHA-256 and extracts locally into .\tools\android-build\
 .\fetch-toolchain.ps1
 
-# 2. Run all 9 test suites (22,890 checks) + R8 build + zipalign + apksigner verify
+# 2. Run all 10 test suites (23,253 checks) + R8 build + zipalign + apksigner verify
 .\build.ps1
 ```
 
@@ -243,7 +247,7 @@ For release signing with your own keystore, set environment variables (without t
   - `w1.webp`, `w2.webp`, `w3.webp`: Wikimedia Commons nature photography (CC0 / Public Domain).
 - **Project Docs:**
   - [Русская версия README](README.md)
-  - [Release Notes v3.1.0](docs/RELEASE_NOTES_v3.1.0.md) · [v3.0.2](docs/RELEASE_NOTES_v3.0.2.md) · [v3.0.1](docs/RELEASE_NOTES_v3.0.1.md) · [v3.0.0](docs/RELEASE_NOTES_v3.0.0.md)
+  - [Release Notes v3.2.0](docs/RELEASE_NOTES_v3.2.0.md) · [v3.1.0](docs/RELEASE_NOTES_v3.1.0.md) · [v3.0.2](docs/RELEASE_NOTES_v3.0.2.md) · [v3.0.1](docs/RELEASE_NOTES_v3.0.1.md) · [v3.0.0](docs/RELEASE_NOTES_v3.0.0.md)
   - [CHANGELOG.md](CHANGELOG.md)
   - [HK1 RBOX K8 Field Notes (RK3528)](docs/HK1_RBOX_K8_NOTES.md)
   - [Optional Root Bridge](extras/root-bridge/README.md)

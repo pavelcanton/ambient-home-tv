@@ -75,10 +75,18 @@ class FakeElement {
     this.disabled = false;
     this.title = attrs.title || '';
     this.value = attrs.value || '';
+    this.min = attrs.min || '';
+    this.max = attrs.max || '';
     this.files = [];
+    this.download = '';
+    this.parentNode = null;
+    this.isContentEditable = false;
+    this._href = attrs.href || '';
+    this._src = attrs.src || '';
     this._textContent = text;
     this._listeners = new Map();
     this._securityLog = securityLog;
+    this._onAnchorClick = null;
     this.onclick = null;
 
     for (const [k, v] of Object.entries(attrs)) {
@@ -117,9 +125,43 @@ class FakeElement {
     throw new Error(`SecurityViolation: forbidden insertAdjacentHTML on <${this.tagName}>`);
   }
 
+  get href() { return this._href; }
+  set href(v) {
+    const s = String(v || '');
+    if (/^\s*javascript:/i.test(s)) {
+      if (this._securityLog) this._securityLog.push(`FORBIDDEN javascript: href on <${this.tagName}>`);
+      throw new Error('SecurityViolation: javascript: href');
+    }
+    this._href = s;
+  }
+
+  get src() { return this._src; }
+  set src(v) {
+    const s = String(v || '');
+    if (/^\s*javascript:/i.test(s)) {
+      if (this._securityLog) this._securityLog.push(`FORBIDDEN javascript: src on <${this.tagName}>`);
+      throw new Error('SecurityViolation: javascript: src');
+    }
+    this._src = s;
+  }
+
   appendChild(child) {
+    child.parentNode = this;
     this.children.push(child);
     return child;
+  }
+
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+
+  remove() {
+    if (this.parentNode) this.parentNode.removeChild(this);
   }
 
   setAttribute(k, v) {
@@ -152,6 +194,9 @@ class FakeElement {
 
   async click() {
     if (this.disabled) return;
+    if (this.tagName === 'A' && typeof this._onAnchorClick === 'function') {
+      this._onAnchorClick({ href: this._href, download: this.download });
+    }
     if (typeof this.onclick === 'function') {
       return await this.onclick({ target: this, preventDefault() {} });
     }
@@ -175,7 +220,7 @@ function extractElementsFromHtml(htmlSource, securityLog) {
   const byId = new Map();
   const allElements = [];
 
-  const tagRe = /<(div|span|button|input|select|option|h1|h2|h3|p|strong|code)\b([^>]*)>/gi;
+  const tagRe = /<(div|span|button|input|select|option|h1|h2|h3|p|strong|code|a|img|label)\b([^>]*)>/gi;
   let m;
   while ((m = tagRe.exec(withoutScriptStyle)) !== null) {
     const tag = m[1].toLowerCase();
@@ -201,8 +246,13 @@ function createHarness(htmlSource, scriptSource, opts = {}) {
   const fetchCalls = [];
   const confirmCalls = [];
   const createdElements = [];
+  const createdUrls = new Map();
+  const revokedUrls = [];
+  const downloadClicks = [];
+  const docListeners = new Map();
   const scheduledTimers = new Map();
   let nextTimerId = 1;
+  let nextBlobId = 1;
 
   const lsBacking = new Map(Object.entries(opts.initialStorage || {}));
   const localStorage = {
@@ -227,18 +277,31 @@ function createHarness(htmlSource, scriptSource, opts = {}) {
     return el.tagName === m[1].toUpperCase() && el.attributes.has(m[2]);
   }
 
+  const bodyEl = new FakeElement('body', {}, '', securityLog);
+
   const document = {
+    body: bodyEl,
+    activeElement: null,
     getElementById(id) {
       return byId.get(id) || null;
     },
     createElement(tag) {
       const el = new FakeElement(tag, {}, '', securityLog);
+      el._onAnchorClick = info => downloadClicks.push(info);
       createdElements.push(el);
       return el;
     },
     querySelectorAll(selector) {
       const parts = selector.split(',').map(p => p.trim()).filter(Boolean);
       return allElements.filter(el => parts.some(p => matchSimpleSelector(el, p)));
+    },
+    addEventListener(evt, fn) {
+      if (!docListeners.has(evt)) docListeners.set(evt, []);
+      docListeners.get(evt).push(fn);
+    },
+    dispatchEvent(evt) {
+      const fns = docListeners.get(evt.type) || [];
+      for (const fn of fns) fn(evt);
     },
     write() {
       securityLog.push('FORBIDDEN document.write called');
@@ -277,7 +340,19 @@ function createHarness(htmlSource, scriptSource, opts = {}) {
         t.fn();
       }
     },
-    count() { return scheduledTimers.size; }
+    count() { return scheduledTimers.size; },
+    list() { return [...scheduledTimers.values()]; }
+  };
+
+  const FakeURL = {
+    createObjectURL(blob) {
+      const u = `blob:mock-${nextBlobId++}`;
+      createdUrls.set(u, blob);
+      return u;
+    },
+    revokeObjectURL(u) {
+      revokedUrls.push(String(u));
+    }
   };
 
   const sandbox = {
@@ -285,6 +360,10 @@ function createHarness(htmlSource, scriptSource, opts = {}) {
     localStorage,
     fetch: fetchImpl,
     AbortController: globalThis.AbortController,
+    URL: FakeURL,
+    Blob: globalThis.Blob,
+    TextEncoder: globalThis.TextEncoder,
+    TextDecoder: globalThis.TextDecoder,
     confirm(msg) {
       confirmCalls.push(String(msg));
       return opts.confirmResult !== undefined ? opts.confirmResult : true;
@@ -318,6 +397,10 @@ function createHarness(htmlSource, scriptSource, opts = {}) {
     byId,
     allElements,
     createdElements,
+    createdUrls,
+    revokedUrls,
+    downloadClicks,
+    document,
     fetchCalls,
     confirmCalls,
     lsBacking,
@@ -348,10 +431,21 @@ function makeRawTextResponse(status, rawText) {
   };
 }
 
+function makeBlobResponse(status, bytes, type = 'image/png') {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async blob() { return new Blob([buf], { type }); },
+    async json() { throw new SyntaxError('Not JSON'); },
+    async text() { return ''; }
+  };
+}
+
 function sampleValidStatus(overrides = {}) {
   return Object.assign({
     ok: true,
-    version: '3.1.0',
+    version: '3.2.0',
     bridgeAvailable: true,
     nightActive: false,
     nightLabel: 'Авто (22:00–07:00)',
@@ -360,21 +454,39 @@ function sampleValidStatus(overrides = {}) {
     weatherCity: 'Казань',
     weatherSummary: '+4° · Ясно',
     wolMac: 'AA:BB:CC:DD:EE:FF',
+    wallpaperSource: 'ALL',
+    volume: { level: 9, max: 15, muted: false },
     telemetry: {
       ssid: 'Home5G',
       ip: '192.168.1.50',
       rssi: -52,
+      linkSpeedMbps: 433,
       socTempC: 54.3,
+      cpuGov: 'interactive',
       cpuFreqMhz: 1416,
       gpuFreqMhz: 400,
       memAvailMb: 2800,
       memTotalMb: 3918,
-      uptimeSec: 7380
+      storageAvailMb: 19456,
+      storageTotalMb: 23552,
+      uptimeSec: 7380,
+      torrServeUp: true
     },
     apps: [
       { package: 'org.smarttube.stable', label: 'SmartTube', virtual: false },
       { package: 'com.will.ambienthome.shortcut.wol', label: 'Включить ПК', virtual: true }
     ],
+    allApps: [
+      { package: 'org.smarttube.stable', label: 'SmartTube', virtual: false, pinned: true, hidden: false },
+      { package: 'ru.kinopoisk.tv', label: 'Кинопоиск', virtual: false, pinned: false, hidden: false },
+      { package: 'com.will.ambienthome', label: 'Ambient Home', virtual: false, pinned: false, hidden: false },
+      { package: 'com.hidden.app', label: 'HiddenApp', virtual: false, pinned: false, hidden: true }
+    ],
+    layout: {
+      dockOrder: ['org.smarttube.stable', 'ru.kinopoisk.tv'],
+      pinned: ['org.smarttube.stable'],
+      hidden: ['com.hidden.app']
+    },
     displayModes: [
       { w: 1920, h: 1080, fps: 60 },
       { w: 1920, h: 1080, fps: 24 },
@@ -405,6 +517,9 @@ async function runAllTests() {
   check('web_remote.html uses LF only (no CRLF)', !html.includes('\r\n'));
   check('starts with <!doctype html>', /^<!doctype html>/i.test(html.trimStart()));
   check('has UTF-8 charset meta', /<meta\s+charset="utf-8">/i.test(html));
+  check('has PWA manifest link', /<link\s+rel="manifest"\s+href="\/manifest\.json">/i.test(html));
+  check('has apple-mobile-web-app-capable meta', /<meta\s+name="apple-mobile-web-app-capable"\s+content="yes">/i.test(html));
+  check('has Ambient Home 3.2.0 title & header', /<title>[^<]*Ambient Home 3\.2\.0[^<]*<\/title>/.test(html) && /<h1><span>Ambient Home 3\.2\.0<\/span>/.test(html));
   check('zero external http/https/protocol-relative script/link/img resources', !/<(script|link|img|iframe)\b[^>]+(src|href)\s*=\s*["']?(https?:)?\/\//i.test(html));
 
   const scripts = extractScriptFromHtml(html);
@@ -450,17 +565,29 @@ async function runAllTests() {
         ssid: xssPayloads[0],
         ip: xssPayloads[1],
         rssi: -50,
+        linkSpeedMbps: 433,
         socTempC: 50.1,
+        cpuGov: xssPayloads[1],
         cpuFreqMhz: 1200,
         gpuFreqMhz: 300,
         memAvailMb: 1000,
         memTotalMb: 2000,
-        uptimeSec: 3660
+        storageAvailMb: 10240,
+        storageTotalMb: 20480,
+        uptimeSec: 3660,
+        torrServeUp: '<script>evil()</script>'
       },
       apps: xssPayloads.map((p, i) => ({
         package: `com.evil.pkg${i}`,
         label: p,
         virtual: false
+      })),
+      allApps: xssPayloads.map((p, i) => ({
+        package: `com.evil.pkg${i}`,
+        label: p,
+        virtual: false,
+        pinned: i === 0,
+        hidden: i === 2
       })),
       usb: [
         { id: 'public:8,1', label: xssPayloads[0] },
@@ -486,7 +613,8 @@ async function runAllTests() {
     // Walk ALL dynamically created elements: zero <script>/<img>/<svg>, zero on* attributes
     const badTags = [];
     const badAttrs = [];
-    for (const root of [h.$('appsBox'), h.$('usbRow'), h.$('afrRow')]) {
+    const roots = [h.$('appsBox'), h.$('usbRow'), h.$('afrRow'), h.$('telHw'), h.$('dockEditor')].filter(Boolean);
+    for (const root of roots) {
       walkTree(root, el => {
         if (['SCRIPT', 'IMG', 'SVG', 'IFRAME', 'OBJECT'].includes(el.tagName)) badTags.push(el.tagName);
         for (const k of el.attributes.keys()) {
@@ -496,6 +624,8 @@ async function runAllTests() {
     }
     checkEq('XSS test: zero injected HTML elements created', 0, badTags.length);
     checkEq('XSS test: zero inline event attributes created', 0, badAttrs.length);
+    check('XSS test: non-boolean torrServeUp string is NOT rendered as pill', !h.$('telHw').textContent.includes('TorrServe'));
+    check('XSS test: cpuGov preserves literal payload safely as textContent', h.$('telHw').textContent.includes(xssPayloads[1]));
     checkEq('XSS test: all 6 XSS apps rendered as safe buttons', 6, h.$('appsBox').children.length);
     checkEq('XSS test: 500-char RTL/Unicode app label preserved literally', xssPayloads[5], h.$('appsBox').children[5].children[0].textContent);
     checkEq('XSS test: aria-label preserves text safely', 'Остановить ' + xssPayloads[0], h.$('appsBox').children[0].children[1].getAttribute('aria-label'));
@@ -665,11 +795,16 @@ async function runAllTests() {
     check('bridge=false shows dpadLock & pasteLock',
       !hOff.$('dpadLock').classList.contains('hidden') && !hOff.$('pasteLock').classList.contains('hidden'));
     const keyBtnsOff = hOff.allElements.filter(e => e.attributes.has('data-key'));
-    checkEq('web_remote.html has all 13 D-pad/nav/volume/media buttons', 13, keyBtnsOff.length);
-    check('bridge=false disables ALL 13 key buttons', keyBtnsOff.every(b => b.disabled === true));
+    checkEq('web_remote.html has all 8 D-pad/nav buttons', 8, keyBtnsOff.length);
+    check('bridge=false disables ALL 8 key buttons', keyBtnsOff.every(b => b.disabled === true));
     const bridgeActBtnsOff = hOff.allElements.filter(e => e.attributes.has('data-bridge'));
-    checkEq('web_remote.html has 2 bridge-only action buttons (hdmi_sleep/wake)', 2, bridgeActBtnsOff.length);
-    check('bridge=false disables HDMI sleep/wake buttons', bridgeActBtnsOff.every(b => b.disabled === true));
+    checkEq('web_remote.html has 4 bridge-only buttons (hdmi_sleep/wake/shot/reboot)', 4, bridgeActBtnsOff.length);
+    check('bridge=false disables all 4 bridge-only buttons', bridgeActBtnsOff.every(b => b.disabled === true));
+    checkEq('bridge=false keeps volSlider enabled', false, !!(hOff.$('volSlider') && hOff.$('volSlider').disabled));
+    checkEq('bridge=false keeps muteBtn enabled', false, !!(hOff.$('muteBtn') && hOff.$('muteBtn').disabled));
+    const mediaBtnsOff = hOff.allElements.filter(e => ['media_prev', 'media_play_pause', 'media_next'].includes(e.dataset.act));
+    checkEq('web_remote.html has 3 unrooted media buttons', 3, mediaBtnsOff.length);
+    check('bridge=false keeps all 3 media buttons enabled', mediaBtnsOff.every(b => b.disabled === false));
     checkEq('bridge=false disables textInput & sendTextBtn', true, hOff.$('textInput').disabled && hOff.$('sendTextBtn').disabled);
     check('bridge=false hides AFR & USB rows',
       hOff.$('afrRow').classList.contains('hidden') && hOff.$('usbRow').classList.contains('hidden'));
@@ -688,8 +823,8 @@ async function runAllTests() {
     checkEq('bridge=true badge text', 'Bridge OK', h.$('badge').textContent);
     check('bridge=true hides unrootedBanner', h.$('unrootedBanner').classList.contains('hidden'));
 
-    // Every single one of the 13 data-key buttons
-    const expectedKeys = [19, 21, 23, 22, 20, 4, 3, 82, 85, 25, 164, 24, 87];
+    // Every single one of the 8 data-key buttons
+    const expectedKeys = [19, 21, 23, 22, 20, 4, 3, 82];
     const keyBtns = h.allElements.filter(e => e.attributes.has('data-key'));
     for (const btn of keyBtns) {
       h.fetchCalls.length = 0;
@@ -703,7 +838,7 @@ async function runAllTests() {
       checkEq(`key btn ${btn.dataset.key} body.code`, Number(btn.dataset.key), JSON.parse(c.body).code);
     }
     const actualKeys = keyBtns.map(b => Number(b.dataset.key));
-    check('all 13 expected Android keycodes present in markup', expectedKeys.every(k => actualKeys.includes(k)));
+    check('all 8 expected Android keycodes present in markup', expectedKeys.every(k => actualKeys.includes(k)));
 
     // Text input (empty skipped; non-empty sent & cleared; Enter key works)
     h.fetchCalls.length = 0;
@@ -717,9 +852,9 @@ async function runAllTests() {
     checkEq('text payload exact Cyrillic', 'Привет, 4K кино!', JSON.parse(h.fetchCalls[0].body).text);
     checkEq('textInput cleared after success', '', h.$('textInput').value);
 
-    // Quick action buttons (night_toggle, next_wallpaper, ambient_now, wol, hdmi_sleep, hdmi_wake)
+    // Quick + Media action buttons (media_prev/play_pause/next + night_toggle, next_wallpaper, ambient_now, wol, hdmi_sleep, hdmi_wake)
     const actBtns = h.allElements.filter(e => e.attributes.has('data-act'));
-    checkEq('6 quick action buttons present', 6, actBtns.length);
+    checkEq('9 action buttons present', 9, actBtns.length);
     for (const btn of actBtns) {
       h.fetchCalls.length = 0;
       await btn.click();
@@ -1143,10 +1278,28 @@ async function runAllTests() {
     await h.flushMicrotasks();
     check('extensionless "png" without dot defaults to .jpg', /^web_\d+\.jpg$/.test(h.fetchCalls[0].headers['X-Filename']), h.fetchCalls[0].headers['X-Filename']);
 
-    // Local reject fake WebP, HTML, GIF, PDF disguised as .jpg -> 0 fetch calls
+    // WebP upload acceptance (RIFF+WEBP magic) + saved_switched_all toast
+    const webpMagic = new Uint8Array([0x52,0x49,0x46,0x46,0x24,0,0,0,0x57,0x45,0x42,0x50,0x56,0x50,0x38]).buffer;
+    nextResp = makeJsonResponse(200, { ok: true, message: 'saved_switched_all:web_123.webp' });
+    h.fetchCalls.length = 0;
+    h.$('wpFile').files = [{ name: 'bg.webp', type: 'image/webp', size: 15, async arrayBuffer() { return webpMagic; } }];
+    await h.$('wpUploadBtn').click();
+    await h.flushMicrotasks();
+    check('valid WebP uploads with .webp X-Filename', h.fetchCalls.length === 1 && /^web_\d+\.webp$/.test(h.fetchCalls[0].headers['X-Filename']), h.fetchCalls[0]?.headers['X-Filename']);
+    check('saved_switched_all shows helpful Russian switch toast', h.$('toast').textContent.includes('источник'), h.$('toast').textContent);
+
+    nextResp = makeJsonResponse(200, { ok: true, message: 'saved' });
+    h.fetchCalls.length = 0;
+    h.$('wpFile').files = [{ name: 'extensionless_webp', size: 15, async arrayBuffer() { return webpMagic; } }];
+    await h.$('wpUploadBtn').click();
+    await h.flushMicrotasks();
+    check('extensionless WebP magic -> .webp X-Filename', h.fetchCalls.length === 1 && /^web_\d+\.webp$/.test(h.fetchCalls[0].headers['X-Filename']), h.fetchCalls[0]?.headers['X-Filename']);
+
+    // Local reject fake non-WebP RIFF (WAV), truncated RIFF, zero-byte fake image/webp, HTML, GIF, PDF -> 0 fetch calls
     const badFiles = [
-      { name: 'fake.jpg', type: 'image/webp', size: 12, async arrayBuffer() { return new Uint8Array(12).buffer; } },
-      { name: 'riff.jpg', size: 12, async arrayBuffer() { return new Uint8Array([0x52,0x49,0x46,0x46,0,0,0,0,0x57,0x45,0x42,0x50]).buffer; } },
+      { name: 'fake.webp', type: 'image/webp', size: 12, async arrayBuffer() { return new Uint8Array(12).buffer; } },
+      { name: 'sound.jpg', size: 12, async arrayBuffer() { return new Uint8Array([0x52,0x49,0x46,0x46,0,0,0,0,0x57,0x41,0x56,0x45]).buffer; } },
+      { name: 'trunc.webp', size: 8, async arrayBuffer() { return new Uint8Array([0x52,0x49,0x46,0x46,0,0,0,0]).buffer; } },
       { name: 'xss.jpg', size: 12, async arrayBuffer() { return new TextEncoder().encode(' <html>bad').buffer; } },
       { name: 'anim.jpg', size: 6, async arrayBuffer() { return new TextEncoder().encode('GIF89a').buffer; } },
       { name: 'doc.jpg', size: 8, async arrayBuffer() { return new TextEncoder().encode('%PDF-1.4').buffer; } }
@@ -1156,9 +1309,9 @@ async function runAllTests() {
       h.$('wpFile').files = [bf];
       await h.$('wpUploadBtn').click();
       await h.flushMicrotasks();
-      checkEq(`bad file '${bf.name}' shows invalid_image_magic`, 'Файл не является корректным JPEG или PNG', h.$('toast').textContent);
+      checkEq(`bad file '${bf.name}' shows invalid_image_magic`, 'Файл не является корректным JPEG, PNG или WebP', h.$('toast').textContent);
     }
-    checkEq('all 5 fake image uploads blocked locally (0 fetches)', 0, h.fetchCalls.length);
+    checkEq('all 6 fake image uploads blocked locally (0 fetches)', 0, h.fetchCalls.length);
 
     // arrayBuffer() rejection recovers button
     h.$('wpFile').files = [{ name: 'broken.jpg', size: 100, async arrayBuffer() { throw new Error('IO fail'); } }];
@@ -1208,6 +1361,496 @@ async function runAllTests() {
     check('#afrRow and #usbRow have role="group" and aria-label',
       /id="afrRow"[^>]*role="group"[^>]*aria-label=/.test(html) &&
       /id="usbRow"[^>]*role="group"[^>]*aria-label=/.test(html));
+    check('#wpFile accepts jpeg/png/webp', /id="wpFile"[^>]*accept="image\/jpeg,image\/png,image\/webp"/.test(html));
+  }
+
+  // === 8. v3.2.0 Features: Health Card, Unrooted Volume/Media, Touchpad, PC Keyboard, Launch Busy, Dock Editor, Backup, Screenshot, Reboot ===
+  {
+    function deferred() {
+      let resolve, reject;
+      const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    }
+
+    // 8a. Extended HK1 Health Card (linkSpeedMbps, cpuGov, storage GB, thermal ok/warm/hot, TorrServe ON/OFF/omitted)
+    {
+      let curStatus = sampleValidStatus();
+      const h = createHarness(html, scriptSrc, {
+        initialStorage: { ambient_home_pin_v3: '739104' },
+        fetchHandler: async () => makeJsonResponse(200, curStatus)
+      });
+      await h.flushMicrotasks();
+      check('health: telNet includes 433 Mbps', h.$('telNet').textContent.includes('433 Mbps'), h.$('telNet').textContent);
+      check('health: telHw includes interactive · 1416 МГц', h.$('telHw').textContent.includes('interactive · 1416 МГц'), h.$('telHw').textContent);
+      check('health: telHw includes storage GB (19.0/23.0 ГБ)', h.$('telHw').textContent.includes('19.0/23.0 ГБ'), h.$('telHw').textContent);
+      check('health: telHw shows TorrServe: ON pill', h.$('telHw').textContent.includes('TorrServe: ON'), h.$('telHw').textContent);
+      const findPill = substr => h.$('telHw').children.find(c => c.textContent.includes(substr));
+      check('health: SoC 54.3°C gets pill ok class', !!(findPill('SoC 54.3') && findPill('SoC 54.3').classList.contains('ok')));
+      check('health: TorrServe: ON gets pill ok class', !!(findPill('TorrServe: ON') && findPill('TorrServe: ON').classList.contains('ok')));
+
+      curStatus = sampleValidStatus({ telemetry: Object.assign({}, curStatus.telemetry, { socTempC: 66.5, torrServeUp: false }) });
+      await h.$('refreshBtn').click();
+      await h.flushMicrotasks();
+      check('health: SoC 66.5°C gets pill warm class', !!(findPill('SoC 66.5') && findPill('SoC 66.5').classList.contains('warm')));
+      check('health: TorrServe: OFF rendered', h.$('telHw').textContent.includes('TorrServe: OFF'));
+      check('health: TorrServe: OFF gets styled pill warn class', !!(findPill('TorrServe: OFF') && findPill('TorrServe: OFF').classList.contains('warn')));
+      check('CSS defines .pill.warn rule', /\.pill\.warn\b[^{]*\{[^}]*color:var\(--warn\)/.test(html));
+
+      curStatus = sampleValidStatus({ telemetry: Object.assign({}, curStatus.telemetry, { socTempC: 73.0, torrServeUp: null }) });
+      await h.$('refreshBtn').click();
+      await h.flushMicrotasks();
+      check('health: SoC 73.0°C gets pill hot class', !!(findPill('SoC 73.0') && findPill('SoC 73.0').classList.contains('hot')));
+      check('health: torrServeUp=null hides TorrServe pill', !h.$('telHw').textContent.includes('TorrServe'));
+    }
+
+    // 8b. Unrooted Volume & Global Media (MUST work with bridgeAvailable === false!)
+    {
+      const h = createHarness(html, scriptSrc, {
+        initialStorage: { ambient_home_pin_v3: '739104' },
+        fetchHandler: async (call) => {
+          if (call.url === '/api/status') {
+            return makeJsonResponse(200, sampleValidStatus({ bridgeAvailable: false, volume: { level: 7, max: 15, muted: false } }));
+          }
+          return makeJsonResponse(200, { ok: true, message: 'volume_updated' });
+        }
+      });
+      await h.flushMicrotasks();
+      checkEq('unrooted volume: slider max=15', '15', String(h.$('volSlider').max));
+      checkEq('unrooted volume: slider value=7', '7', String(h.$('volSlider').value));
+      checkEq('unrooted volume: volVal text=7/15', '7/15', h.$('volVal').textContent);
+      checkEq('unrooted volume: muteBtn aria-pressed=false', 'false', h.$('muteBtn').getAttribute('aria-pressed'));
+
+      // Debounced slider input: rapid 8 -> 10 -> 12 fires ONLY 1 volume_set(12)
+      h.fetchCalls.length = 0;
+      for (const v of ['8', '10', '12']) {
+        h.$('volSlider').value = v;
+        h.$('volSlider').dispatchEvent({ type: 'input', target: h.$('volSlider') });
+      }
+      checkEq('volume input updates label immediately to 12/15', '12/15', h.$('volVal').textContent);
+      checkEq('volume input debounced (0 immediate fetches)', 0, h.fetchCalls.length);
+      h.timers.fireAll();
+      await h.flushMicrotasks();
+      checkEq('volume debounce sent exactly 1 request', 1, h.fetchCalls.length);
+      checkEq('volume_set payload level=12', JSON.stringify({ action: 'volume_set', level: 12 }), h.fetchCalls[0].body);
+      // Subsequent change with same level 12 does not duplicate
+      h.$('volSlider').dispatchEvent({ type: 'change', target: h.$('volSlider') });
+      await h.flushMicrotasks();
+      checkEq('volume change with same level sends no duplicate', 1, h.fetchCalls.length);
+
+      // Mute toggle while unrooted
+      h.fetchCalls.length = 0;
+      await h.$('muteBtn').click();
+      await h.flushMicrotasks();
+      checkEq('unrooted muteBtn sends volume_mute', JSON.stringify({ action: 'volume_mute' }), h.fetchCalls[0].body);
+      checkEq('muteBtn toggles aria-pressed to true', 'true', h.$('muteBtn').getAttribute('aria-pressed'));
+
+      // Media prev / play_pause / next while unrooted
+      for (const act of ['media_prev', 'media_play_pause', 'media_next']) {
+        h.fetchCalls.length = 0;
+        const btn = h.allElements.find(e => e.dataset.act === act);
+        await btn.click();
+        await h.flushMicrotasks();
+        checkEq(`unrooted ${act} sends POST /api/action`, JSON.stringify({ action: act }), h.fetchCalls[0].body);
+      }
+    }
+
+    // 8c. D-pad / Couch Touchpad Switcher & Gestures + 8d. PC Keyboard Shortcuts
+    {
+      let bridgeFlag = true;
+      const h = createHarness(html, scriptSrc, {
+        initialStorage: { ambient_home_pin_v3: '739104' },
+        fetchHandler: async (call) => {
+          if (call.url === '/api/status') return makeJsonResponse(200, sampleValidStatus({ bridgeAvailable: bridgeFlag }));
+          return makeJsonResponse(200, { ok: true, message: 'ok' });
+        }
+      });
+      await h.flushMicrotasks();
+
+      // Switch to Touchpad & back
+      await h.$('modePad').click();
+      check('modePad shows padBox & hides dpadBox', !h.$('padBox').classList.contains('hidden') && h.$('dpadBox').classList.contains('hidden'));
+      checkEq('modePad sets aria-selected=true', 'true', h.$('modePad').getAttribute('aria-selected'));
+
+      // Swipes: right=22, left=21, down=20, up=19
+      const pad = h.$('touchpad');
+      for (const [dx, dy, expectedCode] of [[60, 0, 22], [-60, 0, 21], [0, 60, 20], [0, -60, 19]]) {
+        h.fetchCalls.length = 0;
+        pad.dispatchEvent({ type: 'pointerdown', clientX: 100, clientY: 100, button: 0 });
+        pad.dispatchEvent({ type: 'pointerup', clientX: 100 + dx, clientY: 100 + dy, button: 0 });
+        await h.flushMicrotasks();
+        checkEq(`touchpad swipe (${dx},${dy}) -> key ${expectedCode}`, expectedCode, JSON.parse(h.fetchCalls[0].body).code);
+      }
+
+      // Single tap -> OK (23) after timer
+      h.fetchCalls.length = 0;
+      pad.dispatchEvent({ type: 'pointerdown', clientX: 50, clientY: 50, button: 0 });
+      pad.dispatchEvent({ type: 'pointerup', clientX: 52, clientY: 51, button: 0 });
+      h.timers.fireAll();
+      await h.flushMicrotasks();
+      checkEq('touchpad single tap -> key 23 (OK)', 23, JSON.parse(h.fetchCalls[0].body).code);
+
+      // Double tap -> ONLY Back (4), cancels OK (23)!
+      h.fetchCalls.length = 0;
+      pad.dispatchEvent({ type: 'pointerdown', clientX: 50, clientY: 50, button: 0 });
+      pad.dispatchEvent({ type: 'pointerup', clientX: 50, clientY: 50, button: 0 });
+      pad.dispatchEvent({ type: 'pointerdown', clientX: 51, clientY: 51, button: 0 });
+      pad.dispatchEvent({ type: 'pointerup', clientX: 51, clientY: 51, button: 0 });
+      h.timers.fireAll();
+      await h.flushMicrotasks();
+      checkEq('touchpad double tap sends exactly 1 request', 1, h.fetchCalls.length);
+      checkEq('touchpad double tap -> key 4 (Back)', 4, JSON.parse(h.fetchCalls[0].body).code);
+
+      await h.$('modeDpad').click();
+      check('modeDpad restores dpadBox', !h.$('dpadBox').classList.contains('hidden') && h.$('padBox').classList.contains('hidden'));
+
+      // PC Keyboard shortcuts (all mapped keys)
+      h.document.activeElement = h.document.body;
+      for (const [k, url, expected] of [
+        ['ArrowUp', '/api/key', { code: 19 }],
+        ['ArrowDown', '/api/key', { code: 20 }],
+        ['ArrowLeft', '/api/key', { code: 21 }],
+        ['ArrowRight', '/api/key', { code: 22 }],
+        ['Enter', '/api/key', { code: 23 }],
+        ['Backspace', '/api/key', { code: 4 }],
+        ['Escape', '/api/key', { code: 4 }],
+        [' ', '/api/action', { action: 'media_play_pause' }]
+      ]) {
+        h.fetchCalls.length = 0;
+        let prevented = false;
+        h.document.dispatchEvent({ type: 'keydown', key: k, preventDefault() { prevented = true; } });
+        await h.flushMicrotasks();
+        check(`kbd '${k}' calls preventDefault`, prevented);
+        checkEq(`kbd '${k}' url`, url, h.fetchCalls[0] && h.fetchCalls[0].url);
+        checkEq(`kbd '${k}' body`, JSON.stringify(expected), h.fetchCalls[0] && h.fetchCalls[0].body);
+      }
+
+      // Strictly ignored when focus is in <input>, <select>, or <textarea>
+      for (const focusEl of [h.$('textInput'), h.$('sleepSel'), h.document.createElement('textarea')]) {
+        h.document.activeElement = focusEl;
+        h.fetchCalls.length = 0;
+        let prevented = false;
+        h.document.dispatchEvent({ type: 'keydown', key: 'ArrowUp', preventDefault() { prevented = true; } });
+        h.document.dispatchEvent({ type: 'keydown', key: ' ', preventDefault() { prevented = true; } });
+        await h.flushMicrotasks();
+        checkEq(`kbd ignored inside <${focusEl.tagName}>`, 0, h.fetchCalls.length);
+        checkEq(`kbd does not preventDefault inside <${focusEl.tagName}>`, false, prevented);
+      }
+      h.document.activeElement = h.document.body;
+
+      // Toggle PC shortcuts OFF -> 0 requests
+      await h.$('kbdToggle').click();
+      checkEq('kbdToggle OFF sets aria-pressed=false', 'false', h.$('kbdToggle').getAttribute('aria-pressed'));
+      h.fetchCalls.length = 0;
+      h.document.dispatchEvent({ type: 'keydown', key: 'ArrowUp', preventDefault() {} });
+      await h.flushMicrotasks();
+      checkEq('kbd OFF sends 0 requests', 0, h.fetchCalls.length);
+
+      // Re-enable kbd & switch to bridgeAvailable=false: ArrowUp ignored, Space still fires media_play_pause, Touchpad ignored
+      await h.$('kbdToggle').click();
+      bridgeFlag = false;
+      await h.$('refreshBtn').click();
+      await h.flushMicrotasks();
+      h.fetchCalls.length = 0;
+      h.document.dispatchEvent({ type: 'keydown', key: 'ArrowUp', preventDefault() {} });
+      pad.dispatchEvent({ type: 'pointerdown', clientX: 10, clientY: 10, button: 0 });
+      pad.dispatchEvent({ type: 'pointerup', clientX: 90, clientY: 10, button: 0 });
+      await h.flushMicrotasks();
+      checkEq('bridge=false ignores ArrowUp & Touchpad', 0, h.fetchCalls.length);
+      h.document.dispatchEvent({ type: 'keydown', key: ' ', preventDefault() {} });
+      await h.flushMicrotasks();
+      checkEq('bridge=false still allows Space -> media_play_pause', JSON.stringify({ action: 'media_play_pause' }), h.fetchCalls[0] && h.fetchCalls[0].body);
+    }
+
+    // 8e. Launch withBusy Double-Tap Guard & Dock Editor (allApps + fallback + self-hide protection)
+    {
+      const launchDef = deferred();
+      let statusPayload = sampleValidStatus({ bridgeAvailable: false });
+      const h = createHarness(html, scriptSrc, {
+        initialStorage: { ambient_home_pin_v3: '739104' },
+        fetchHandler: async (call) => {
+          if (call.url === '/api/status') return makeJsonResponse(200, statusPayload);
+          if (call.url === '/api/launch') return await launchDef.promise;
+          if (call.url === '/api/dock') return makeJsonResponse(200, { ok: true, message: 'dock_updated' });
+          return makeJsonResponse(200, { ok: true });
+        }
+      });
+      await h.flushMicrotasks();
+
+      // Double-tap Launch button -> strictly 1 request (fixes v3.1 bug!)
+      const launchBtn = h.$('appsBox').children[0].children[0];
+      h.fetchCalls.length = 0;
+      const lp = launchBtn.click();
+      await h.flushMicrotasks();
+      checkEq('launchBtn disabled while in-flight (withBusy)', true, launchBtn.disabled);
+      await launchBtn.click();
+      checkEq('double-tap launchBtn sent ONLY 1 /api/launch', 1, h.fetchCalls.length);
+      launchDef.resolve(makeJsonResponse(200, { ok: true, message: 'launched' }));
+      await lp;
+      await h.flushMicrotasks();
+      checkEq('launchBtn re-enabled after settle', false, launchBtn.disabled);
+
+      // Open Dock Editor (works unrooted!)
+      await h.$('toggleDockEdit').click();
+      check('dockEditor visible & appsBox hidden', !h.$('dockEditor').classList.contains('hidden') && h.$('appsBox').classList.contains('hidden'));
+      const rows = h.$('dockEditor').children.filter(c => c.classList.contains('dock-row'));
+      checkEq('dockEditor rendered 4 allApps rows', 4, rows.length);
+      // Row 0 (SmartTube, pinned): [span, pinBtn, upBtn, dnBtn, hideBtn]
+      checkEq('dock row 0 upBtn disabled', true, rows[0].children[2].disabled);
+      checkEq('dock last row dnBtn disabled', true, rows[3].children[3].disabled);
+      // Row 2 (com.will.ambienthome): hide button MUST be disabled!
+      checkEq('com.will.ambienthome hide button disabled', true, rows[2].children[4].disabled);
+      h.fetchCalls.length = 0;
+      await rows[2].children[4].click();
+      checkEq('clicking disabled ambienthome hide sends 0 requests', 0, h.fetchCalls.length);
+
+      // Unpin row 0 -> POST /api/dock {op:'unpin', package:'org.smarttube.stable'}
+      h.fetchCalls.length = 0;
+      await rows[0].children[1].click();
+      await h.flushMicrotasks();
+      checkEq('dock unpin payload', JSON.stringify({ op: 'unpin', package: 'org.smarttube.stable' }), h.fetchCalls[0].body);
+      checkEq('dock success toast', 'Dock обновлён', h.$('toast').textContent);
+
+      // Move row 1 up -> POST /api/dock {op:'move', package:'ru.kinopoisk.tv', direction:'up'}
+      const rows2 = h.$('dockEditor').children.filter(c => c.classList.contains('dock-row'));
+      h.fetchCalls.length = 0;
+      await rows2[1].children[2].click();
+      await h.flushMicrotasks();
+      checkEq('dock move up payload', JSON.stringify({ op: 'move', package: 'ru.kinopoisk.tv', direction: 'up' }), h.fetchCalls[0].body);
+
+      // Move row 1 down -> POST /api/dock {op:'move', package:'ru.kinopoisk.tv', direction:'down'}
+      const rows3 = h.$('dockEditor').children.filter(c => c.classList.contains('dock-row'));
+      h.fetchCalls.length = 0;
+      await rows3[1].children[3].click();
+      await h.flushMicrotasks();
+      checkEq('dock move down payload', JSON.stringify({ op: 'move', package: 'ru.kinopoisk.tv', direction: 'down' }), h.fetchCalls[0].body);
+
+      // Unhide row 3 -> POST /api/dock {op:'unhide', package:'com.hidden.app'}
+      const rows4 = h.$('dockEditor').children.filter(c => c.classList.contains('dock-row'));
+      h.fetchCalls.length = 0;
+      await rows4[3].children[4].click();
+      await h.flushMicrotasks();
+      checkEq('dock unhide payload', JSON.stringify({ op: 'unhide', package: 'com.hidden.app' }), h.fetchCalls[0].body);
+
+      // Fallback to data.apps when data.allApps is absent
+      statusPayload = sampleValidStatus({ allApps: undefined });
+      await h.$('refreshBtn').click();
+      await h.flushMicrotasks();
+      const fallbackRows = h.$('dockEditor').children.filter(c => c.classList.contains('dock-row'));
+      checkEq('dockEditor falls back to data.apps (2 rows)', 2, fallbackRows.length);
+    }
+
+    // 8f. JSON Backup Export & Import (<= 64 KB)
+    {
+      const sampleBackupJson = JSON.stringify({ schemaVersion: 3, appearance: { homeMode: 'AMBIENT' } }, null, 2);
+      const h = createHarness(html, scriptSrc, {
+        initialStorage: { ambient_home_pin_v3: '739104' },
+        fetchHandler: async (call) => {
+          if (call.url === '/api/status') return makeJsonResponse(200, sampleValidStatus());
+          if (call.url === '/api/backup' && call.method === 'GET') return makeRawTextResponse(200, sampleBackupJson);
+          if (call.url === '/api/backup' && call.method === 'POST') return makeJsonResponse(200, { ok: true, message: 'backup_restored' });
+          return makeJsonResponse(200, { ok: true });
+        }
+      });
+      await h.flushMicrotasks();
+
+      // Export
+      h.fetchCalls.length = 0;
+      await h.$('exportBtn').click();
+      await h.flushMicrotasks();
+      checkEq('export GET /api/backup', 'GET /api/backup', `${h.fetchCalls[0].method} ${h.fetchCalls[0].url}`);
+      checkEq('export sent X-Auth-Token', '739104', h.fetchCalls[0].headers['X-Auth-Token']);
+      checkEq('export triggered download ambient_home_backup.json', 'ambient_home_backup.json', h.downloadClicks[0] && h.downloadClicks[0].download);
+      h.timers.fireAll();
+      check('export revoked Blob ObjectURL', h.revokedUrls.length >= 1);
+
+      // Import rejections: empty, >64KB, invalid JSON -> 0 fetches
+      h.fetchCalls.length = 0;
+      for (const badBackup of [
+        { name: 'empty.json', size: 0, async text() { return ''; } },
+        { name: 'huge.json', size: 65537, async text() { return '{}'; } },
+        { name: 'broken.json', size: 10, async text() { return '{bad json'; } },
+        { name: 'arr.json', size: 5, async text() { return '[1,2]'; } }
+      ]) {
+        h.$('backupFile').files = [badBackup];
+        h.$('backupFile').dispatchEvent({ type: 'change', target: h.$('backupFile') });
+        await h.flushMicrotasks();
+      }
+      checkEq('invalid backup files sent 0 fetches', 0, h.fetchCalls.length);
+
+      // Valid import <= 64KB
+      h.fetchCalls.length = 0;
+      h.$('backupFile').files = [{ name: 'ambient_home_backup.json', size: sampleBackupJson.length, async text() { return sampleBackupJson; } }];
+      h.$('backupFile').dispatchEvent({ type: 'change', target: h.$('backupFile') });
+      await h.flushMicrotasks();
+      checkEq('import POST /api/backup', 'POST /api/backup', `${h.fetchCalls[0].method} ${h.fetchCalls[0].url}`);
+      checkEq('import sent exact JSON body', sampleBackupJson, h.fetchCalls[0].body);
+      checkEq('import toast localized', 'Настройки восстановлены из бэкапа', h.$('toast').textContent);
+    }
+
+    // 8g. Screenshot Modal (ObjectURL revoke on close!) & Reboot Double-Confirm Modal + 8h. All New Error/OK Codes
+    {
+      let nextShotResp = makeBlobResponse(200, new Uint8Array([0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A]), 'image/png');
+      let nextActResp = makeJsonResponse(200, { ok: true, message: 'reboot_sent' });
+      const h = createHarness(html, scriptSrc, {
+        initialStorage: { ambient_home_pin_v3: '739104' },
+        fetchHandler: async (call) => {
+          if (call.url === '/api/status') return makeJsonResponse(200, sampleValidStatus());
+          if (call.url === '/api/screenshot') return nextShotResp;
+          return nextActResp;
+        }
+      });
+      await h.flushMicrotasks();
+
+      // Screenshot modal opens, creates ObjectURL, downloads PNG, revokes ObjectURL on close!
+      h.fetchCalls.length = 0;
+      await h.$('shotBtn').click();
+      await h.flushMicrotasks();
+      checkEq('shotBtn GET /api/screenshot', 'GET /api/screenshot', `${h.fetchCalls[0].method} ${h.fetchCalls[0].url}`);
+      checkEq('shotBtn sent X-Auth-Token', '739104', h.fetchCalls[0].headers['X-Auth-Token']);
+      check('screenshot modal opened', !h.$('modalBg').classList.contains('hidden'));
+      checkEq('screenshot modal created 0 innerHTML violations', 0, h.securityLog.length);
+      const shotUrl = Array.from(h.createdUrls.keys())[0];
+      check('screenshot created Blob ObjectURL', !!shotUrl);
+      const shotDl = h.createdElements.find(e => e.id === 'shotDlBtn');
+      await shotDl.click();
+      check('screenshot download clicked .png', !!(h.downloadClicks[0] && h.downloadClicks[0].download.endsWith('.png')));
+      const modalClose = h.createdElements.find(e => e.id === 'modalCloseBtn');
+      await modalClose.click();
+      check('closing screenshot modal hides modalBg', h.$('modalBg').classList.contains('hidden'));
+      check('closing screenshot modal revoked ObjectURL', h.revokedUrls.includes(shotUrl));
+
+      // Reboot two-step modal: open -> cancel (0 fetches); open -> confirm (exact payload!)
+      h.fetchCalls.length = 0;
+      await h.$('rebootBtn').click();
+      await h.flushMicrotasks();
+      check('rebootBtn opens confirmation modal', !h.$('modalBg').classList.contains('hidden'));
+      checkEq('rebootBtn first click sends 0 requests', 0, h.fetchCalls.length);
+      const rCancel = h.createdElements.find(e => e.id === 'rebootCancelBtn');
+      await rCancel.click();
+      check('reboot cancel closes modal with 0 fetches', h.$('modalBg').classList.contains('hidden') && h.fetchCalls.length === 0);
+
+      await h.$('rebootBtn').click();
+      const rConfirm = h.createdElements.filter(e => e.id === 'rebootConfirmBtn').pop();
+      await rConfirm.click();
+      await h.flushMicrotasks();
+      checkEq('reboot confirm POST /api/action', 'POST /api/action', `${h.fetchCalls[0].method} ${h.fetchCalls[0].url}`);
+      checkEq('reboot confirm exact payload', JSON.stringify({ action: 'reboot', confirm: 'REBOOT' }), h.fetchCalls[0].body);
+      checkEq('reboot_sent Russian toast', 'Команда перезагрузки отправлена', h.$('toast').textContent);
+
+      // All new ERR_MAP & OK_MAP Russian localizations
+      for (const [errCode, expectedSub] of [
+        ['confirm_required', 'подтверждение'],
+        ['invalid_backup', 'резервной копии'],
+        ['invalid_dock_op', 'Dock'],
+        ['screenshot_timeout', 'Таймаут'],
+        ['screenshot_failed', 'скриншот']
+      ]) {
+        nextActResp = makeJsonResponse(400, { ok: false, error: errCode });
+        await h.$('nightBtn').click();
+        await h.flushMicrotasks();
+        check(`ERR_MAP['${errCode}'] localized`, h.$('toast').textContent !== errCode && h.$('toast').textContent.includes(expectedSub), h.$('toast').textContent);
+      }
+      for (const [okCode, expectedSub] of [
+        ['volume_updated', 'Громкость'],
+        ['saved_switched_all', 'источник'],
+        ['reboot_sent', 'перезагрузки'],
+        ['backup_restored', 'бэкапа'],
+        ['dock_updated', 'Dock']
+      ]) {
+        nextActResp = makeJsonResponse(200, { ok: true, message: okCode });
+        await h.$('nightBtn').click();
+        await h.flushMicrotasks();
+        check(`OK_MAP['${okCode}'] localized`, h.$('toast').textContent !== okCode && h.$('toast').textContent.includes(expectedSub), h.$('toast').textContent);
+      }
+
+      // Prototype-key safety: 'toString' / 'constructor' must NEVER leak '[native code]'
+      nextActResp = makeJsonResponse(400, { ok: false, error: 'toString' });
+      await h.$('nightBtn').click();
+      await h.flushMicrotasks();
+      check('ERR_MAP immune to Object.prototype keys', !h.$('toast').textContent.includes('native code'), h.$('toast').textContent);
+      nextActResp = makeJsonResponse(200, { ok: true, message: 'constructor' });
+      await h.$('nightBtn').click();
+      await h.flushMicrotasks();
+      check('OK_MAP immune to Object.prototype keys', !h.$('toast').textContent.includes('native code'), h.$('toast').textContent);
+
+      // Screenshot server error shows Russian toast & keeps modal hidden
+      nextShotResp = makeJsonResponse(504, { ok: false, error: 'screenshot_timeout' });
+      await h.$('shotBtn').click();
+      await h.flushMicrotasks();
+      check('screenshot_timeout keeps modal hidden', h.$('modalBg').classList.contains('hidden'));
+      check('screenshot_timeout shows localized toast', h.$('toast').textContent.includes('Таймаут'), h.$('toast').textContent);
+
+      // Screenshot client fetch timeout MUST be 15000ms (covers 8s RK3528 screencap + Wi-Fi PNG transfer)
+      {
+        const hShotTo = createHarness(html, scriptSrc, {
+          initialStorage: { ambient_home_pin_v3: '739104' },
+          fetchHandler: async (call) => {
+            if (call.url === '/api/status') return makeJsonResponse(200, sampleValidStatus());
+            if (call.url === '/api/screenshot') {
+              return await new Promise((_, reject) => {
+                if (call.signal) {
+                  call.signal.addEventListener('abort', () => {
+                    const err = new Error('The operation was aborted');
+                    err.name = 'AbortError';
+                    reject(err);
+                  });
+                }
+              });
+            }
+            return makeJsonResponse(200, { ok: true });
+          }
+        });
+        await hShotTo.flushMicrotasks();
+        const shotP = hShotTo.$('shotBtn').click();
+        await hShotTo.flushMicrotasks();
+        const shotTimers = hShotTo.timers.list().map(t => t.ms);
+        check('shotBtn schedules exact 15000ms abort timeout', shotTimers.includes(15000), `timers=${JSON.stringify(shotTimers)}`);
+        checkEq('shotBtn disabled while screenshot in-flight', true, hShotTo.$('shotBtn').disabled);
+        hShotTo.timers.fireAll(t => t.ms === 15000);
+        await shotP;
+        await hShotTo.flushMicrotasks();
+        checkEq('shotBtn re-enabled after 15000ms timeout', false, hShotTo.$('shotBtn').disabled);
+        check('shotBtn 15000ms timeout shows request_timeout toast', hShotTo.$('toast').textContent.includes('время ожидания'), hShotTo.$('toast').textContent);
+        check('shotBtn 15000ms timeout keeps modal hidden', hShotTo.$('modalBg').classList.contains('hidden'));
+      }
+
+      // Escape while screenshot modal open revokes ObjectURL & sends 0 /api/key Back requests
+      nextShotResp = makeBlobResponse(200, new Uint8Array([0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A]), 'image/png');
+      await h.$('shotBtn').click();
+      await h.flushMicrotasks();
+      const shotUrl2 = Array.from(h.createdUrls.keys()).pop();
+      h.fetchCalls.length = 0;
+      h.document.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {} });
+      await h.flushMicrotasks();
+      check('Escape closes screenshot modal & revokes ObjectURL', h.$('modalBg').classList.contains('hidden') && h.revokedUrls.includes(shotUrl2));
+      checkEq('Escape while modal open sends 0 TV key requests', 0, h.fetchCalls.length);
+
+      // Logout while screenshot modal open & pending volume/touchpad timers -> revokes ObjectURL & cancels timers (0 orphaned requests)
+      await h.$('shotBtn').click();
+      await h.flushMicrotasks();
+      const shotUrl3 = Array.from(h.createdUrls.keys()).pop();
+      h.$('volSlider').value = '5';
+      h.$('volSlider').dispatchEvent({ type: 'input', target: h.$('volSlider') });
+      h.$('touchpad').dispatchEvent({ type: 'pointerdown', clientX: 10, clientY: 10, button: 0 });
+      h.$('touchpad').dispatchEvent({ type: 'pointerup', clientX: 10, clientY: 10, button: 0 });
+      h.fetchCalls.length = 0;
+      await h.$('logoutBtn').click();
+      h.timers.fireAll();
+      await h.flushMicrotasks();
+      check('logout closes modal & revokes ObjectURL', h.$('modalBg').classList.contains('hidden') && h.revokedUrls.includes(shotUrl3));
+      checkEq('logout cancels pending volume & touchpad timers -> 0 orphaned fetches', 0, h.fetchCalls.length);
+    }
+
+    // 8i. Hostile volume fields never corrupt slider or throw
+    {
+      const h = createHarness(html, scriptSrc, {
+        initialStorage: { ambient_home_pin_v3: '739104' },
+        fetchHandler: async () => makeJsonResponse(200, sampleValidStatus({ volume: { level: null, max: -5, muted: 'bad' } }))
+      });
+      await h.flushMicrotasks();
+      checkEq('hostile volume keeps sane max=15', '15', String(h.$('volSlider').max));
+      check('hostile volume never renders NaN/null', !h.$('volVal').textContent.includes('NaN') && !h.$('volVal').textContent.includes('null'));
+    }
   }
 
   console.log(`web_remote_test.mjs: passed=${passed} failed=${failed}`);

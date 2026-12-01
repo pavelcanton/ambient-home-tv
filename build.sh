@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # build.sh — standalone POSIX/Linux/macOS/CI builder for Ambient Home (0 Gradle).
-# Runs all 8 JVM unit test suites (+ web_remote_test.mjs), aapt2, javac, Kotlin 2.1.10, R8 shrinking,
+# Runs all 9 JVM unit test suites (+ web_remote_test.mjs), aapt2, javac, Kotlin 2.1.10, R8 shrinking,
 # true ZIP STORED classes.dex packing, zipalign (-p 4), apksigner (v2+v3),
 # VerifyDexZip (STORED mod4=0), and emits build/AmbientHome-<version>.apk.sha256.
 set -eu
@@ -145,7 +145,7 @@ else
         echo "Unit test directory missing: $ROOT/test" >&2
         exit 1
     fi
-    echo "== 0. Kotlin unit tests (8 suites, Ambient Home $VER_NAME) =="
+    echo "== 0. Kotlin unit tests (9 suites, Ambient Home $VER_NAME) =="
     TEST_LIST="$OUT/test-sources.lst"
     {
         find src/com/will/ambienthome/model -type f -name '*.kt' | sort
@@ -178,6 +178,7 @@ else
         com.will.ambienthome.data.LauncherStoreTest \
         com.will.ambienthome.data.DataServicesHardTest \
         com.will.ambienthome.data.DataAndRemoteTest \
+        com.will.ambienthome.data.LanWebRemoteTest \
         com.will.ambienthome.AppLifecycleHardTest \
         com.will.ambienthome.ui.UiGeometryHardTest
     do

@@ -112,6 +112,22 @@ run_sm() {
   fi
 }
 
+run_screencap() {
+  if [ "${REMOTE_BRIDGE_TEST_MODE:-0}" = "1" ] && [ -n "${REMOTE_BRIDGE_SCREENCAP_CMD:-}" ]; then
+    "$REMOTE_BRIDGE_SCREENCAP_CMD" "$@" 3<&- 3>&- </dev/null
+  else
+    screencap "$@" 3<&- 3>&- </dev/null
+  fi
+}
+
+run_reboot() {
+  if [ "${REMOTE_BRIDGE_TEST_MODE:-0}" = "1" ] && [ -n "${REMOTE_BRIDGE_REBOOT_CMD:-}" ]; then
+    "$REMOTE_BRIDGE_REBOOT_CMD" 3<&- 3>&- </dev/null
+  else
+    svc power reboot 3<&- 3>&- </dev/null
+  fi
+}
+
 run_chown() {
   if [ "${REMOTE_BRIDGE_TEST_MODE:-0}" = "1" ]; then
     if [ -n "${REMOTE_BRIDGE_CHOWN_CMD:-}" ]; then
@@ -163,21 +179,7 @@ get_selinux_context() {
   return 1
 }
 
-ensure_fifo() {
-  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ]; then
-    return 1
-  fi
-
-  _ef_files=$(dirname "$FIFO")
-  if [ -L "$_ef_files" ]; then
-    log_bridge "ERR refusing symlink files dir"
-    return 1
-  fi
-  if [ -e "$_ef_files" ] && [ ! -d "$_ef_files" ]; then
-    log_bridge "ERR refusing non-dir files path"
-    return 1
-  fi
-
+resolve_app_owner() {
   _ef_owner=$(stat -c '%u:%g' "$APP_DIR" 3<&- 3>&- </dev/null 2>/dev/null)
   case "$_ef_owner" in
     *:*)
@@ -207,6 +209,25 @@ ensure_fifo() {
       return 1
     fi
   fi
+  return 0
+}
+
+ensure_fifo() {
+  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ]; then
+    return 1
+  fi
+
+  _ef_files=$(dirname "$FIFO")
+  if [ -L "$_ef_files" ]; then
+    log_bridge "ERR refusing symlink files dir"
+    return 1
+  fi
+  if [ -e "$_ef_files" ] && [ ! -d "$_ef_files" ]; then
+    log_bridge "ERR refusing non-dir files path"
+    return 1
+  fi
+
+  resolve_app_owner || return 1
 
   _ef_ctx=""
   if [ -d "$_ef_files" ]; then
@@ -260,6 +281,74 @@ ensure_fifo() {
     fi
   fi
   [ -p "$FIFO" ] && [ ! -L "$FIFO" ]
+}
+
+ensure_shot_files_dir() {
+  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ]; then
+    log_bridge "ERR screenshot unsafe app dir"
+    return 1
+  fi
+  _hs_files="$APP_DIR/files"
+  if [ -L "$_hs_files" ] || { [ -e "$_hs_files" ] && [ ! -d "$_hs_files" ]; }; then
+    log_bridge "ERR screenshot unsafe files dir"
+    return 1
+  fi
+  resolve_app_owner || return 1
+  _hs_ctx=""
+  [ -d "$_hs_files" ] && _hs_ctx=$(get_selinux_context "$_hs_files")
+  [ -n "$_hs_ctx" ] || _hs_ctx=$(get_selinux_context "$APP_DIR")
+  if [ ! -d "$_hs_files" ]; then
+    (umask 077; mkdir -p "$_hs_files") 3<&- 3>&- </dev/null 2>/dev/null || return 1
+    [ -d "$_hs_files" ] && [ ! -L "$_hs_files" ] || return 1
+    chmod 700 "$_hs_files" 3<&- 3>&- 2>/dev/null || return 1
+    run_chown -h "$_ef_owner" "$_hs_files" || return 1
+    if [ -n "$_hs_ctx" ] && ! run_chcon -h "$_hs_ctx" "$_hs_files"; then
+      log_bridge "WARN chcon failed on files dir"
+    fi
+  fi
+  return 0
+}
+
+handle_screenshot() {
+  ensure_shot_files_dir || return 1
+  _hs_dst="$_hs_files/remote_shot.png"
+  if [ -L "$_hs_dst" ] || [ -d "$_hs_dst" ]; then
+    log_bridge "ERR screenshot refusing symlink or dir"
+    return 1
+  fi
+  _hs_tmp="$_hs_files/.remote_shot.$$.tmp"
+  if [ -L "$_hs_tmp" ] || [ -d "$_hs_tmp" ]; then
+    log_bridge "ERR screenshot refusing temp symlink or dir"
+    return 1
+  fi
+  rm -f "$_hs_tmp" 3<&- 3>&- 2>/dev/null
+  if [ -e "$_hs_tmp" ] || [ -L "$_hs_tmp" ]; then
+    return 1
+  fi
+  if ! (set -C; umask 077; run_screencap -p > "$_hs_tmp") 3<&- 3>&- </dev/null 2>/dev/null || \
+     [ ! -f "$_hs_tmp" ] || [ -L "$_hs_tmp" ] || [ ! -s "$_hs_tmp" ]; then
+    rm -f "$_hs_tmp" 3<&- 3>&- 2>/dev/null
+    return 1
+  fi
+  _hs_mode=$(stat -c '%a' "$_hs_tmp" 3<&- 3>&- </dev/null 2>/dev/null)
+  if [ "$_hs_mode" != "600" ]; then
+    if [ ! -f "$_hs_tmp" ] || [ -L "$_hs_tmp" ] || ! chmod 600 "$_hs_tmp" 3<&- 3>&- 2>/dev/null; then
+      rm -f "$_hs_tmp" 3<&- 3>&- 2>/dev/null
+      return 1
+    fi
+  fi
+  if ! run_chown -h "$_ef_owner" "$_hs_tmp"; then
+    rm -f "$_hs_tmp" 3<&- 3>&- 2>/dev/null
+    return 1
+  fi
+  if [ -n "$_hs_ctx" ] && ! run_chcon -h "$_hs_ctx" "$_hs_tmp"; then
+    log_bridge "WARN chcon failed on screenshot"
+  fi
+  if [ -L "$_hs_dst" ] || [ -d "$_hs_dst" ] || ! mv "$_hs_tmp" "$_hs_dst" 3<&- 3>&- 2>/dev/null; then
+    rm -f "$_hs_tmp" 3<&- 3>&- 2>/dev/null
+    return 1
+  fi
+  return 0
 }
 
 handle_afr_arg() {
@@ -454,6 +543,25 @@ dispatch_command() {
       return $?
       ;;
 
+    SCREENSHOT)
+      if [ "$_dc_has_space" -ne 0 ] || [ -n "$_dc_arg" ]; then
+        log_bridge "REJECT SCREENSHOT unexpected arg"
+        return 1
+      fi
+      handle_screenshot
+      return $?
+      ;;
+
+    REBOOT)
+      if [ "$_dc_has_space" -ne 0 ] || [ -n "$_dc_arg" ]; then
+        log_bridge "REJECT REBOOT unexpected arg"
+        return 1
+      fi
+      log_bridge "EXEC REBOOT"
+      run_reboot >/dev/null 2>&1
+      return $?
+      ;;
+
     *)
       log_bridge "REJECT unknown command"
       return 1
@@ -468,7 +576,7 @@ read_line_timeout() {
 }
 
 main_loop() {
-  trap 'rm -f "$LOG.$$.tmp" 2>/dev/null; exec 3<&- 3>&- 2>/dev/null; exit 0' INT TERM HUP
+  trap 'rm -f "$LOG.$$.tmp" "$APP_DIR/files/.remote_shot.$$.tmp" 2>/dev/null; exec 3<&- 3>&- 2>/dev/null; exit 0' INT TERM HUP
   log_bridge "=== start ambient_remote_bridge pid=$$ ==="
 
   _has_read_t=0

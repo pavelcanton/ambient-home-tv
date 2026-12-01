@@ -1,4 +1,4 @@
-﻿# build.ps1 — сборка Ambient Home 3.1.0 (Kotlin unit tests + Pure Kotlin 2.1.10 + R8 shrinking + aapt2 + true STORED DEX + zipalign + apksigner).
+﻿# build.ps1 — сборка Ambient Home 3.2.0 (Kotlin unit tests + Pure Kotlin 2.1.10 + R8 shrinking + aapt2 + true STORED DEX + zipalign + apksigner).
 param(
     [switch]$SkipTests
 )
@@ -67,7 +67,7 @@ if ($SkipTests) {
 } else {
     $testDir = Join-Path $root 'test'
     if (-not (Test-Path -LiteralPath $testDir)) { throw "Каталог unit-тестов не найден: $testDir" }
-    Write-Host "== 0. Kotlin unit tests (8 suites, Ambient Home $verName) =="
+    Write-Host "== 0. Kotlin unit tests (9 suites, Ambient Home $verName) =="
     $modelSources = Get-ChildItem (Join-Path $root 'src\com\will\ambienthome\model') -Recurse -Filter *.kt | ForEach-Object { $_.FullName }
     $dataTestSources = @(
         'AppRepository.kt',
@@ -103,6 +103,7 @@ if ($SkipTests) {
         'com.will.ambienthome.data.LauncherStoreTest',
         'com.will.ambienthome.data.DataServicesHardTest',
         'com.will.ambienthome.data.DataAndRemoteTest',
+        'com.will.ambienthome.data.LanWebRemoteTest',
         'com.will.ambienthome.AppLifecycleHardTest',
         'com.will.ambienthome.ui.UiGeometryHardTest'
     )) {

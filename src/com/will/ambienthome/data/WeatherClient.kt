@@ -1,5 +1,6 @@
 package com.will.ambienthome.data
 
+import com.will.ambienthome.model.APP_VERSION
 import com.will.ambienthome.model.CityPreset
 import com.will.ambienthome.model.DailyForecast
 import com.will.ambienthome.model.HourlyForecast
@@ -260,7 +261,7 @@ object WeatherClient {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "AmbientHome/3.1.0 (AndroidTV)")
+                setRequestProperty("User-Agent", "AmbientHome/$APP_VERSION (AndroidTV)")
             }
             if (conn.responseCode != 200) return null
             if (!isAllowedWeatherUrl(conn.url, allowedHosts, requireHttps)) return null

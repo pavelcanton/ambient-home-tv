@@ -45,7 +45,7 @@ Ambient Home заменяет перегруженный стандартный 
 - **Заставка с часами и защитой экрана** — 4 стиля часов (*Тонкие*, *Кино*, *Минимал* и *Аналоговые*). Часы мягко переезжают по углам экрана каждые 15 минут, чтобы матрица телевизора не выгорала.
 - **Автоматический ночной режим** — вечером (по умолчанию с `22:00` до `07:00`, время настраивается) экран сам становится темнее и теплее, чтобы телевизор не слепил в тёмной гостиной.
 - **Таймер сна для гостиной** — на 15, 30, 60 или 90 минут. За 15 секунд до срабатывания появится отменяемое предупреждение, затем плавно снизится громкость, видео встанет на паузу, а экран уйдёт в почти чёрный ночной режим.
-- **Пульт прямо с телефона** — откройте адрес из подсказки ТВ в браузере смартфона, введите 6-значный PIN с экрана и управляйте телевизором: запускайте приложения, отправляйте текст на русском с клавиатуры телефона, загружайте свои обои и переключайте ночной режим или таймер сна.
+- **Пульт прямо с телефона (PWA + QR-код)** — отсканируйте встроенный QR-код с экрана ТВ, введите 6-значный PIN и управляйте телевизором прямо из браузера (можно закрепить как PWA-приложение): регулировка громкости и медиаклавиши работают **без root**, а также запуск приложений, редактор дока, загрузка `.webp`/`.jpg`/`.png` обоев, бэкап настроек, тачпад, клавиатура ПК, ввод текста, ночной режим и таймер сна.
 - **Полезные мелочи без лишней нагрузки:**
   - **Погода** — компактная температура сверху и подробный прогноз (без регистраций и API-ключей, включается по желанию).
   - **«Сейчас играет»** — показывает текущий трек или видео на главном экране и в заставке.
@@ -63,7 +63,7 @@ Ambient Home заменяет перегруженный стандартный 
 
 ### Способ 1: Прямо на приставке (без компьютера — проще всего)
 
-1. Скачайте файл **`AmbientHome-3.1.0.apk`** из раздела **[Последний релиз (Releases)](https://github.com/pavelcanton/ambient-home-tv/releases/latest)**.
+1. Скачайте файл **`AmbientHome-3.2.0.apk`** из раздела **[Последний релиз (Releases)](https://github.com/pavelcanton/ambient-home-tv/releases/latest)**.
 2. Передайте APK на приставку удобным способом (через флешку, [LocalSend](https://localsend.org/), файловый менеджер X-plore или браузер) и установите.
 3. Нажмите кнопку **Домой (HOME)** на пульте и выберите **Ambient Home → Всегда**.
 
@@ -89,7 +89,7 @@ chmod +x ./scripts/install-tv.sh
 
 ```bash
 adb connect 192.168.1.x:5555
-adb install -r AmbientHome-3.1.0.apk
+adb install -r AmbientHome-3.2.0.apk
 adb shell cmd package compile -m speed -f com.will.ambienthome
 adb shell cmd package set-home-activity com.will.ambienthome/.MainActivity
 
@@ -121,10 +121,10 @@ adb shell cmd notification allow_listener com.will.ambienthome/com.will.ambienth
 ## Пульт с телефона (без установки приложений)
 
 1. На телевизоре откройте **Быстрые действия → Web-пульт** (или **Настройки → LAN Web-пульт**).
-2. В браузере телефона или ПК (в той же домашней Wi-Fi сети) откройте показанный адрес — например, `http://192.168.1.x:8765`.
-3. Введите **6-значный PIN** с экрана телевизора — готово!
+2. Отсканируйте **QR-код** на экране ТВ (он кодирует только адрес `http://192.168.1.x:8765`, без PIN) или откройте этот адрес в браузере телефона/ПК в той же домашней Wi-Fi сети.
+3. Введите **6-значный PIN** с экрана телевизора — готово! При желании добавьте пульт на рабочий стол как **PWA-приложение**.
 
-Web-пульт работает **только в вашей домашней сети** и защищён случайным PIN-кодом с защитой от подбора. Если он вам не нужен, его можно в один клик выключить в Настройках.
+Web-пульт работает **только в вашей домашней сети** и защищён случайным PIN-кодом с индивидуальной per-IP защитой от подбора. Если он вам не нужен, его можно в один клик выключить в Настройках.
 
 ---
 
@@ -148,17 +148,17 @@ Web-пульт работает **только в вашей домашней с
 Вся техническая информация, сборка без Gradle, REST API и детали архитектуры собраны ниже — чтобы не перегружать основное описание.
 
 <details>
-<summary><strong>Архитектура, производительность и тестирование (v3.1.0)</strong></summary>
+<summary><strong>Архитектура, производительность и тестирование (v3.2.0)</strong></summary>
 
 Ambient Home написан с нуля без внешних библиотек — чистый **Kotlin `2.1.10`** + Android SDK (`android.jar` API 34), **0 AndroidX, 0 Jetpack, 0 Compose, 0 Gradle**.
 
 | Показатель | Значение |
 | :--- | :--- |
 | **Память (проверено 24/7 на HK1 RBOX K8, RK3528)** | **~25 МБ Total PSS** (`1` Activity, `7` Views, `0` WebViews) |
-| **Нагрузка на GPU в простое** | **0%** — обои, затемнение, ночной янтарный тинт и панели *Obsidian Glass* предзапекаются вне UI-потока; `0` аллокаций в `onDraw()` |
-| **Модульность (Deslop)** | **41 Kotlin-файл**, каждый `< 600` строк (макс. `587`), строгий ациклический DAG (`root -> {ui, data, model}`, `0` импортов `data.*` в `ui/`), `0` `EnumMap`, `0` HWUI `.recycle()` |
-| **Автотесты** | **22 890 проверок** в 9 наборах (`8` Kotlin pure-JVM + `web_remote_test.mjs` на Node.js), включая прогон под локалью `tr_TR` — выполняются за секунды без эмулятора |
-| **Релизный APK** | **~3.09 МБ** R8-сжатый APK (`1920×1080` WebP-обои без EXIF), подпись `apksigner` v2+v3 (`CN=Ambient Home, O=pavelcanton`, SHA-256 `0011e394417345dcc87a9fdafee389db81cbf799b6aadbe9b9e372f4597ec74c`), `zipalign -p 4`, несжатый `STORED` `classes.dex` (`mod4=0`) для zero-copy ART `mmap` |
+| **Нагрузка на GPU в простое** | **0%** — обои, затемнение, ночной янтарный тинт, панели *Obsidian Glass* и QR-код (`Canvas`, `0` Bitmap) работают без холостой нагрузки; `0` аллокаций в `onDraw()` |
+| **Модульность (Deslop)** | **44 Kotlin-файла**, каждый `< 600` строк (макс. `591`), строгий ациклический DAG (`root -> {ui, data, model}`, `0` импортов `data.*` в `ui/`), `0` `EnumMap`, `0` HWUI `.recycle()` |
+| **Автотесты** | **23 253 проверки** в 10 наборах (`9` Kotlin pure-JVM = `22 846` + `web_remote_test.mjs` `407/407` на Node.js) — выполняются за секунды без эмулятора |
+| **Релизный APK** | **3.12 МБ** R8-сжатый APK (`1920×1080` WebP-обои без EXIF), подпись `apksigner` v2+v3 (`CN=Ambient Home, O=pavelcanton`, SHA-256 `0011e394417345dcc87a9fdafee389db81cbf799b6aadbe9b9e372f4597ec74c`), `zipalign -p 4`, несжатый `STORED` `classes.dex` (`487.2 KB`, `mod4=0`) для zero-copy ART `mmap` |
 
 Полевые заметки по тонкой настройке Rockchip RK3528 / Android 13: [docs/HK1_RBOX_K8_NOTES.md](docs/HK1_RBOX_K8_NOTES.md).
 
@@ -176,29 +176,33 @@ Ambient Home написан с нуля без внешних библиотек
 | 4 стиля Ambient-часов, погода, BT-индикатор, автозапуск, WoL | Да | Да |
 | Полоска «Сейчас играет» (`NotificationListener`) | Да | Да |
 | Таймер сна (затухание звука + пауза + чёрный Ambient) | Да | Да + аппаратный сон HDMI (`KEYCODE_SLEEP`) |
-| Web-пульт: телеметрия, запуск приложений, ночной режим, таймер сна, загрузка обоев, настройки, WoL | Да | Да |
-| Web-пульт: системные клавиши D-pad, вставка UTF-8 текста, Force-Stop, AFR, безопасное извлечение USB | Отключено (понятное уведомление) | Да (строгий белый список FIFO) |
+| Web-пульт: телеметрия, громкость/mute, Play/Next/Prev, запуск, редактор дока, JSON-бэкап, обои `.webp`/`.jpg`/`.png`, ночной режим, таймер сна, настройки, WoL | Да | Да |
+| Web-пульт: D-pad/тачпад, вставка UTF-8 текста, Force-Stop, AFR, USB Eject, живой PNG-скриншот, подтверждённый Reboot | Отключено (понятное уведомление) | Да (строгий белый список FIFO) |
 
 </details>
 
 <details>
 <summary><strong>REST API Web-пульта (MacroDroid / Home Assistant / curl)</strong></summary>
 
-Все эндпоинты `/api/*` (кроме `/api/ping`) требуют заголовок `X-Auth-Token: <6-значный PIN>` (сравнение за постоянное время, блокировка `429` на 15 с после 5 неверных попыток). **Никогда не пробрасывайте порт `8765` в Интернет** — подробнее в [SECURITY.md](SECURITY.md).
+Все эндпоинты `/api/*` (кроме `/api/ping`) требуют заголовок `X-Auth-Token: <6-значный PIN>` (сравнение за постоянное время, per-IP блокировка `429` на 15 с после 5 неверных попыток, LRU на 64 IP). **Никогда не пробрасывайте порт `8765` в Интернет** — подробнее в [SECURITY.md](SECURITY.md).
 
 | Метод | Эндпоинт | Авторизация | Описание |
 | :--- | :--- | :---: | :--- |
 | `GET` | `/` | Нет | Однофайловый Web-пульт PWA (никогда не содержит PIN) |
-| `GET` | `/api/ping` | Нет | Проверка доступности (`{"ok":true,"app":"AmbientHome","version":"3.1.0"}`) |
-| `GET` | `/api/status` | PIN | Телеметрия, ночной режим, таймер сна, погода, приложения, USB-тома, `bridgeAvailable` |
+| `GET` | `/manifest.json` | Нет | Веб-манифест PWA (`standalone`, `#090d14`) |
+| `GET` | `/api/ping` | Нет | Проверка доступности (`{"ok":true,"app":"AmbientHome","version":"3.2.0"}`) |
+| `GET` | `/api/status` | PIN | Телеметрия (SoC/RAM/диск/Wi-Fi/TorrServe), громкость, ночной режим, таймер сна, погода, приложения, USB-тома, `bridgeAvailable` |
 | `POST` | `/api/launch` | PIN | Запуск приложения: `{"package":"org.example.app"}` |
-| `POST` | `/api/action` | PIN | `night_toggle`, `night_on`, `night_off`, `night_auto`, `sleep_timer` (`{"action":"sleep_timer","minutes":30}`), `next_wallpaper`, `ambient_now`, `media_play_pause`, `media_next`, `wol`, `wifi_reconnect` |
+| `POST` | `/api/action` | PIN | `volume_set` (`level`), `volume_mute`, `media_play_pause`, `media_next`, `media_prev`, `night_toggle`/`on`/`off`/`auto`, `sleep_timer`, `next_wallpaper`, `ambient_now`, `wol`, `wifi_reconnect` |
+| `POST` | `/api/dock` | PIN | Редактор дока и видимости: `pin`, `unpin`, `hide`, `unhide`, `move` (`up`/`down`), `reset` (защита от скрытия лаунчера) |
+| `GET`/`POST` | `/api/backup` | PIN | Экспорт/импорт `ambient_home_backup.json` (`<= 64 КиБ`, без PIN; сохраняет текущий PIN) |
 | `POST` | `/api/config` | PIN | Обновить `weatherCity`, `wolName`/`wolMac`, `nightStart`/`nightEnd`, `clockStyle` |
-| `POST` | `/api/wallpaper` | PIN | Загрузка обоев JPEG/PNG (`<= 10 МиБ`, сырые байты в теле, заголовок `X-Filename: photo.jpg`) |
+| `POST` | `/api/wallpaper` | PIN | Загрузка обоев WebP/JPEG/PNG (`<= 10 МиБ`, сырые байты, `X-Filename: photo.webp`, авто-переключение `BUILTIN -> ALL`) |
+| `GET` | `/api/screenshot` | PIN | *(Root-мост)* Живой PNG-скриншот экрана (`<= 8 МиБ`, `Cache-Control: no-store`, `ReentrantLock`, cooldown 2с) |
 | `POST` | `/api/key` | PIN | *(Root-мост)* Отправка Android keycode `1..300`: `{"code":23}` |
-| `POST` | `/api/text` | PIN | *(Root-мост)* Запись в буфер обмена + вставка UTF-8 текста: `{"text":"привет"}` |
+| `POST` | `/api/text` | PIN | *(Root-мост)* Сериализованная запись в буфер обмена + вставка UTF-8 текста: `{"text":"привет"}` |
 | `POST` | `/api/forcestop` | PIN | *(Root-мост)* Остановка пользовательского приложения: `{"package":"org.example.app"}` |
-| `POST` | `/api/action` (мост) | PIN | *(Root-мост)* `hdmi_sleep`, `hdmi_wake`, `afr` (`{"action":"afr","fps":24}`), `usb_eject` (`{"action":"usb_eject","volume":"public:8,1"}`) |
+| `POST` | `/api/action` (мост) | PIN | *(Root-мост)* `hdmi_sleep`, `hdmi_wake`, `afr` (`{"action":"afr","fps":24}`), `usb_eject` (`{"action":"usb_eject","volume":"public:8,1"}`), `reboot` (`{"action":"reboot","confirm":"REBOOT"}`) |
 
 ```bash
 # Пример: переключить ночной кино-режим из MacroDroid / Home Assistant / curl
@@ -219,7 +223,7 @@ curl -X POST "http://192.168.1.x:8765/api/action" \
 #    Проверяет SHA-256 и распаковывает локально в .\tools\android-build\
 .\fetch-toolchain.ps1
 
-# 2. Запуск всех 9 тестовых наборов (22 890 проверок) + R8 + zipalign + проверка apksigner
+# 2. Запуск всех 10 тестовых наборов (23 253 проверки) + R8 + zipalign + проверка apksigner
 .\build.ps1
 ```
 
@@ -247,7 +251,7 @@ chmod +x ./build.sh
   - `w1.webp`, `w2.webp`, `w3.webp`: фотографии природы из Wikimedia Commons (CC0 / Public Domain).
 - **Документы проекта:**
   - [English README](README.en.md)
-  - [Примечания к релизу v3.1.0](docs/RELEASE_NOTES_v3.1.0.md) · [v3.0.2](docs/RELEASE_NOTES_v3.0.2.md) · [v3.0.1](docs/RELEASE_NOTES_v3.0.1.md) · [v3.0.0](docs/RELEASE_NOTES_v3.0.0.md)
+  - [Примечания к релизу v3.2.0](docs/RELEASE_NOTES_v3.2.0.md) · [v3.1.0](docs/RELEASE_NOTES_v3.1.0.md) · [v3.0.2](docs/RELEASE_NOTES_v3.0.2.md) · [v3.0.1](docs/RELEASE_NOTES_v3.0.1.md) · [v3.0.0](docs/RELEASE_NOTES_v3.0.0.md)
   - [История изменений (CHANGELOG.md)](CHANGELOG.md)
   - [Полевые заметки HK1 RBOX K8 (RK3528)](docs/HK1_RBOX_K8_NOTES.md)
   - [Опциональный Root-мост](extras/root-bridge/README.md)

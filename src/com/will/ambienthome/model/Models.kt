@@ -3,6 +3,8 @@ package com.will.ambienthome.model
 import android.content.ComponentName
 import android.graphics.Bitmap
 
+const val APP_VERSION: String = "3.2.0"
+
 enum class HomeMode(val code: Int) {
     DOCK(0),
     GRID(1);
@@ -218,11 +220,14 @@ data class DiagnosticsSnapshot(
     val cpuGov: String,
     val cpuFreqMhz: Int,
     val gpuFreqMhz: Int,
-    val status: SystemStatus
+    val status: SystemStatus,
+    val storageAvailMb: Long = 0L,
+    val storageTotalMb: Long = 0L,
+    val torrServeUp: Boolean? = null
 ) {
     /** Форматирует компактную строку телеметрии, скрывая недоступные/ограниченные Android датчики. */
     fun formatHardwareLine(): String {
-        val parts = ArrayList<String>(5)
+        val parts = ArrayList<String>(6)
         socTempC?.takeIf { it.isFinite() }?.let { raw ->
             val normalized = if (kotlin.math.abs(raw) < 0.05f) 0f else raw
             parts.add(String.format(java.util.Locale.US, "SoC: %.1f °C", normalized))
@@ -238,6 +243,11 @@ data class DiagnosticsSnapshot(
         }
         if (gpuFreqMhz > 0) parts.add("GPU: $gpuFreqMhz МГц")
         if (memTotalMb > 0L) parts.add("RAM: ${memAvailMb.coerceIn(0L, memTotalMb)}/$memTotalMb МБ")
+        if (storageTotalMb > 0L) {
+            val avGb = storageAvailMb.coerceIn(0L, storageTotalMb) / 1024.0
+            val totGb = storageTotalMb / 1024.0
+            parts.add(String.format(java.util.Locale.US, "Flash: %.1f/%.1f ГБ", avGb, totGb))
+        }
         if (uptimeSec > 0L) parts.add("Uptime: ${uptimeSec / 3600L}ч ${(uptimeSec % 3600L) / 60L}м")
         return if (parts.isEmpty()) "Системные датчики ограничены Android" else parts.joinToString("  ·  ")
     }
