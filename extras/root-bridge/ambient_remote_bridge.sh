@@ -337,7 +337,7 @@ _collect_proc_tree() {
     [ -r "$_cpt_sf" ] || continue
     _cpt_p=${_cpt_sf#/proc/}
     _cpt_p=${_cpt_p%/stat}
-    [ "$_cpt_p" != "$$" ] && [ "$_cpt_p" != "$_cpt_root" ] || continue
+    if [ "$_cpt_p" = "$$" ] || [ "$_cpt_p" = "$_cpt_root" ]; then continue; fi
     _proc_pid_ppid_start "$_cpt_p" || continue
     if [ "$_pps_ppid" = "$_cpt_root" ]; then
       _cpt_kids="${_cpt_kids} ${_cpt_p}:${_pps_start}"
@@ -349,7 +349,7 @@ _collect_proc_tree() {
       [ -r "$_cpt_sf" ] || continue
       _cpt_p=${_cpt_sf#/proc/}
       _cpt_p=${_cpt_p%/stat}
-      [ "$_cpt_p" != "$$" ] && [ "$_cpt_p" != "$_cpt_root" ] || continue
+      if [ "$_cpt_p" = "$$" ] || [ "$_cpt_p" = "$_cpt_root" ]; then continue; fi
       _proc_pid_ppid_start "$_cpt_p" || continue
       case " $_cpt_kids " in
         *" ${_pps_ppid}:"*) _cpt_gkids="${_cpt_gkids} ${_cpt_p}:${_pps_start}" ;;
@@ -1771,26 +1771,26 @@ _write_lock_owner_atomic() {
   fi
   if ! (set -C; umask 077; printf '%s\n' "$_wlo_val" > "$_wlo_tmp") 3<&- 3>&- </dev/null 2>/dev/null; then
     _wlo_cur=$(_lock_stat_ino "$_wlo_dir") || _wlo_cur=""
-    [ "$_wlo_cur" = "$_wlo_ino" ] && rm -f "$_wlo_tmp" 3<&- 3>&- 2>/dev/null || true
+    if [ "$_wlo_cur" = "$_wlo_ino" ]; then rm -f "$_wlo_tmp" 3<&- 3>&- 2>/dev/null || true; fi
     return 1
   fi
   _wlo_cur=$(_lock_stat_ino "$_wlo_dir") || { return 1; }
   if [ "$_wlo_cur" != "$_wlo_ino" ] || [ -e "$_wlo_dir/owner" ] || [ -L "$_wlo_dir/owner" ]; then
-    [ "$_wlo_cur" = "$_wlo_ino" ] && rm -f "$_wlo_tmp" 3<&- 3>&- 2>/dev/null || true
+    if [ "$_wlo_cur" = "$_wlo_ino" ]; then rm -f "$_wlo_tmp" 3<&- 3>&- 2>/dev/null || true; fi
     return 1
   fi
   if ln "$_wlo_tmp" "$_wlo_dir/owner" 3<&- 3>&- 2>/dev/null; then
     _wlo_cur=$(_lock_stat_ino "$_wlo_dir") || _wlo_cur=""
-    [ "$_wlo_cur" = "$_wlo_ino" ] && rm -f "$_wlo_tmp" 3<&- 3>&- 2>/dev/null || true
+    if [ "$_wlo_cur" = "$_wlo_ino" ]; then rm -f "$_wlo_tmp" 3<&- 3>&- 2>/dev/null || true; fi
   else
     _wlo_cur=$(_lock_stat_ino "$_wlo_dir") || return 1
     if [ "$_wlo_cur" != "$_wlo_ino" ] || [ -e "$_wlo_dir/owner" ] || [ -L "$_wlo_dir/owner" ]; then
-      [ "$_wlo_cur" = "$_wlo_ino" ] && rm -f "$_wlo_tmp" 3<&- 3>&- 2>/dev/null || true
+      if [ "$_wlo_cur" = "$_wlo_ino" ]; then rm -f "$_wlo_tmp" 3<&- 3>&- 2>/dev/null || true; fi
       return 1
     fi
     if ! { mv -n -T -- "$_wlo_tmp" "$_wlo_dir/owner"; } 3<&- 3>&- </dev/null 2>/dev/null; then
       _wlo_cur=$(_lock_stat_ino "$_wlo_dir") || _wlo_cur=""
-      [ "$_wlo_cur" = "$_wlo_ino" ] && rm -f "$_wlo_tmp" 3<&- 3>&- 2>/dev/null || true
+      if [ "$_wlo_cur" = "$_wlo_ino" ]; then rm -f "$_wlo_tmp" 3<&- 3>&- 2>/dev/null || true; fi
       return 1
     fi
     _wlo_cur=$(_lock_stat_ino "$_wlo_dir") || _wlo_cur=""

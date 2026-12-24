@@ -49,10 +49,10 @@ _CLEANED=0
 cleanup_build() {
     [ "$_CLEANED" -eq 1 ] && return 0
     _CLEANED=1
-    [ -n "$KS_TMP" ] && rm -f "$KS_TMP" 2>/dev/null || true
-    [ -n "$FINAL_TMP" ] && rm -f "$FINAL_TMP" 2>/dev/null || true
-    [ -n "$VER_TMP" ] && rm -f "$VER_TMP" 2>/dev/null || true
-    [ -n "$SHA_TMP" ] && rm -f "$SHA_TMP" 2>/dev/null || true
+    if [ -n "$KS_TMP" ]; then rm -f "$KS_TMP" 2>/dev/null || true; fi
+    if [ -n "$FINAL_TMP" ]; then rm -f "$FINAL_TMP" 2>/dev/null || true; fi
+    if [ -n "$VER_TMP" ]; then rm -f "$VER_TMP" 2>/dev/null || true; fi
+    if [ -n "$SHA_TMP" ]; then rm -f "$SHA_TMP" 2>/dev/null || true; fi
     if [ "$LOCK_HELD" -eq 1 ] && [ -n "$LOCK_DIR" ]; then
         rm -rf "$LOCK_DIR" 2>/dev/null || true
     fi
