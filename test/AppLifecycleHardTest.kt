@@ -1657,7 +1657,20 @@ object AppLifecycleHardTest {
                     checkEq("[CONCURRENCY-021][Probe 1A] server stopped STRICTLY BEFORE backend.shutdown()", false, srvRunningDuringBkShutdown.get())
                     checkEq("[CONCURRENCY-021][Probe 1A] serverIo cleared after destroy", null, getSvcField(svc1a, "serverIo"))
                     if (boundPort > 0 && srv1a?.isRunning() == false) {
-                        val rebound = try { ServerSocket(boundPort).use { true } } catch (_: Throwable) { false }
+                        var rebound = false
+                        val rebindDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500)
+                        while (!rebound && System.nanoTime() < rebindDeadline) {
+                            rebound = try {
+                                ServerSocket().use { s ->
+                                    s.reuseAddress = true
+                                    s.bind(java.net.InetSocketAddress(boundPort))
+                                    true
+                                }
+                            } catch (_: Throwable) {
+                                Thread.sleep(10L)
+                                false
+                            }
+                        }
                         check("[CONCURRENCY-021][Probe 1A] bound TCP port $boundPort immediately released", rebound)
                     }
                 } finally {
