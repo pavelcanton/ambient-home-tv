@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import com.will.ambienthome.model.AmbientClockStyle
 import com.will.ambienthome.model.AppearanceState
 import com.will.ambienthome.model.AppsLayoutState
+import com.will.ambienthome.model.BackupSchemaCodec
+import com.will.ambienthome.model.BootAutoLaunch
 import com.will.ambienthome.model.BootAutoLaunchConfig
 import com.will.ambienthome.model.CustomShortcuts
 import com.will.ambienthome.model.FeatureState
@@ -16,10 +18,12 @@ import com.will.ambienthome.model.WallpaperSource
 import com.will.ambienthome.model.WeatherConfig
 import com.will.ambienthome.model.WebRemoteConfig
 import com.will.ambienthome.model.WolTarget
+import com.will.ambienthome.model.sanitizeAndTruncateText
 import java.security.SecureRandom
+import java.util.WeakHashMap
 
 /**
- * Единое атомарное хранилище состояния Ambient Home 3.0.0 поверх SharedPreferences.
+ * Единое атомарное хранилище состояния Ambient Home 3.2.1 поверх SharedPreferences.
  * Владеет RAM-буфером индексов обоев на каждый WallpaperSource (без EnumMap и лишних записей на флеш)
  * и сохраняет 100% обратную совместимость ключей с v2.0.x–v2.1.1 при обновлении.
  */
@@ -38,109 +42,159 @@ class LauncherStore private constructor(
         legacySp: SharedPreferences?
     ) : this(sp = sp, legacySpProvider = { legacySp })
 
-    private val ramWpIndices = IntArray(WallpaperSource.entries.size)
-    private val persistedWpIndices = IntArray(WallpaperSource.entries.size)
-    private val dirtyWpIndices = BooleanArray(WallpaperSource.entries.size)
+    private val wpCache: WpIndexCache = synchronized(STORE_LOCK) {
+        WP_INDEX_CACHES.getOrPut(sp) { WpIndexCache() }
+    }
 
     init {
-        synchronized(STORE_LOCK) {
-            migrateLegacyIfNeeded(legacySpProvider)
-            cleanupOrphanKeys()
-            readWallpaperIndices(readActiveWallpaperSource())
+        synchronized(MUTATION_LOCK) {
+            synchronized(STORE_LOCK) {
+                migrateLegacyIfNeeded(legacySpProvider)
+                cleanupOrphanKeys()
+                readWallpaperIndices(readActiveWallpaperSource())
+            }
         }
     }
 
     fun readState(): LauncherState = synchronized(STORE_LOCK) {
-        LauncherState(
-            appearance = readAppearance(),
-            layout = readLayout(),
-            features = readFeatures()
-        )
-    }
-
-    fun updateAppearance(transform: (AppearanceState) -> AppearanceState): LauncherState = synchronized(STORE_LOCK) {
-        val current = readAppearance()
-        val updated = normalizeAppearance(transform(current))
-        writeAppearance(updated)
         LauncherState(appearance = readAppearance(), layout = readLayout(), features = readFeatures())
     }
 
-    fun updateAppsLayout(transform: (AppsLayoutState) -> AppsLayoutState): LauncherState = synchronized(STORE_LOCK) {
-        val current = readLayout()
-        val updated = normalizeLayout(transform(current))
-        writeLayout(updated)
-        LauncherState(appearance = readAppearance(), layout = updated, features = readFeatures())
+    fun readWebRemotePin(): String = synchronized(STORE_LOCK) {
+        sanitizePin(safeGetString(sp, KEY_WEB_PIN, "").orEmpty())
     }
 
-    fun updateFeatures(transform: (FeatureState) -> FeatureState): LauncherState = synchronized(STORE_LOCK) {
-        val current = readFeatures()
-        val updated = normalizeFeatures(transform(current))
-        writeFeatures(updated)
-        LauncherState(appearance = readAppearance(), layout = readLayout(), features = updated)
+    fun updateAppearance(transform: (AppearanceState) -> AppearanceState): LauncherState = synchronized(MUTATION_LOCK) {
+        synchronized(STORE_LOCK) {
+            val updated = normalizeAppearance(transform(readAppearance()))
+            writeAppearance(updated)
+            LauncherState(appearance = readAppearance(), layout = readLayout(), features = readFeatures())
+        }
     }
 
-    fun replaceState(transform: (LauncherState) -> LauncherState): LauncherState = synchronized(STORE_LOCK) {
-        val current = LauncherState(
-            appearance = readAppearance(),
-            layout = readLayout(),
-            features = readFeatures()
-        )
-        val next = transform(current)
-        val ap = normalizeAppearance(next.appearance)
-        val ly = normalizeLayout(next.layout)
-        val ft = normalizeFeatures(next.features)
-        val edit = sp.edit()
-        putAppearance(edit, ap)
-        putLayout(edit, ly)
-        putFeatures(edit, ft)
-        edit.apply()
-        syncRamWallpaperIndices(ap)
-        LauncherState(appearance = readAppearance(), layout = ly, features = ft)
+    fun updateAppsLayout(transform: (AppsLayoutState) -> AppsLayoutState): LauncherState = synchronized(MUTATION_LOCK) {
+        synchronized(STORE_LOCK) {
+            val updated = normalizeLayout(transform(readLayout()))
+            writeLayout(updated)
+            LauncherState(appearance = readAppearance(), layout = updated, features = readFeatures())
+        }
+    }
+
+    fun updateFeatures(transform: (FeatureState) -> FeatureState): LauncherState = synchronized(MUTATION_LOCK) {
+        synchronized(STORE_LOCK) {
+            val updated = normalizeFeatures(transform(readFeatures()))
+            writeFeatures(updated)
+            LauncherState(appearance = readAppearance(), layout = readLayout(), features = updated)
+        }
+    }
+
+    private fun editAll(ap: AppearanceState, ly: AppsLayoutState, ft: FeatureState): SharedPreferences.Editor =
+        sp.edit().also { putAppearance(it, ap); putLayout(it, ly); putFeatures(it, ft) }
+
+    fun replaceState(transform: (LauncherState) -> LauncherState): LauncherState = synchronized(MUTATION_LOCK) {
+        synchronized(STORE_LOCK) {
+            val current = LauncherState(readAppearance(), readLayout(), readFeatures())
+            val next = transform(current)
+            val ap = normalizeAppearance(next.appearance); val ly = normalizeLayout(next.layout); val ft = normalizeFeatures(next.features)
+            editAll(ap, ly, ft).apply()
+            syncRamWallpaperIndices(ap)
+            LauncherState(appearance = readAppearance(), layout = ly, features = ft)
+        }
+    }
+
+    internal fun replaceStateCommit(transform: (LauncherState) -> LauncherState?): Triple<Boolean, LauncherState, LauncherState> =
+        synchronized(MUTATION_LOCK) {
+            lateinit var current: LauncherState
+            var ap: AppearanceState? = null; var ly: AppsLayoutState? = null; var ft: FeatureState? = null
+            var edit: SharedPreferences.Editor? = null
+            synchronized(STORE_LOCK) {
+                current = LauncherState(readAppearance(), readLayout(), readFeatures())
+                val next = transform(current) ?: return@synchronized
+                ap = normalizeAppearance(next.appearance); ly = normalizeLayout(next.layout); ft = normalizeFeatures(next.features)
+                edit = editAll(ap!!, ly!!, ft!!)
+            }
+            val e = edit ?: return@synchronized Triple(false, current, current)
+            if (!e.commit()) return@synchronized Triple(false, current, current)
+            val after = synchronized(STORE_LOCK) { syncRamWallpaperIndices(ap!!); LauncherState(readAppearance(), ly!!, ft!!) }
+            Triple(true, current, after)
+        }
+
+    internal fun canonicalizeState(state: LauncherState): LauncherState {
+        val ap = normalizeAppearance(state.appearance)
+        val fullWp = LinkedHashMap<WallpaperSource, Int>(WallpaperSource.entries.size)
+        for (src in WallpaperSource.entries) fullWp[src] = (ap.wallpaperIndices[src] ?: 0).coerceAtLeast(0)
+        return LauncherState(ap.copy(wallpaperIndices = fullWp), normalizeLayout(state.layout), normalizeFeatures(state.features))
+    }
+
+    internal fun replaceStateIfChanged(
+        resolveCandidate: (LauncherState) -> LauncherState?,
+        beforeCommit: ((LauncherState) -> Boolean)? = null,
+        syncCommit: Boolean = false
+    ): Triple<Int, LauncherState, LauncherState> = synchronized(MUTATION_LOCK) {
+        lateinit var current: LauncherState
+        var status = 1
+        var ap: AppearanceState? = null; var ly: AppsLayoutState? = null; var ft: FeatureState? = null
+        synchronized(STORE_LOCK) {
+            current = LauncherState(readAppearance(), readLayout(), readFeatures())
+            val decoded = resolveCandidate(current)
+            if (decoded == null) { status = -1; return@synchronized }
+            val normAp = normalizeAppearance(decoded.appearance); val normLy = normalizeLayout(decoded.layout); val normFt = normalizeFeatures(decoded.features)
+            val fullWp = LinkedHashMap<WallpaperSource, Int>(WallpaperSource.entries.size)
+            for (src in WallpaperSource.entries) fullWp[src] = (normAp.wallpaperIndices[src] ?: current.appearance.wallpaperIndices[src] ?: 0).coerceAtLeast(0)
+            if (LauncherState(normAp.copy(wallpaperIndices = fullWp), normLy, normFt) == current) { status = 0; return@synchronized }
+            ap = normAp; ly = normLy; ft = normFt
+        }
+        if (status != 1) return@synchronized Triple(status, current, current)
+        if (beforeCommit != null && !beforeCommit(current)) return@synchronized Triple(-2, current, current)
+        if (syncCommit) {
+            val edit = synchronized(STORE_LOCK) { editAll(ap!!, ly!!, ft!!) }
+            if (!edit.commit()) return@synchronized Triple(-2, current, current)
+            val after = synchronized(STORE_LOCK) { syncRamWallpaperIndices(ap!!); LauncherState(readAppearance(), ly!!, ft!!) }
+            Triple(1, current, after)
+        } else {
+            val after = synchronized(STORE_LOCK) { editAll(ap!!, ly!!, ft!!).apply(); syncRamWallpaperIndices(ap!!); LauncherState(readAppearance(), ly!!, ft!!) }
+            Triple(1, current, after)
+        }
     }
 
     fun wallpaperIndexFor(source: WallpaperSource): Int = synchronized(STORE_LOCK) {
         val ord = source.ordinal
-        if (dirtyWpIndices[ord]) return@synchronized ramWpIndices[ord]
+        if (wpCache.dirty[ord]) return@synchronized wpCache.ram[ord]
         val diskVal = readDiskWallpaperIndex(source, readActiveWallpaperSource(), safeGetInt(sp, KEY_WP_INDEX, 0).coerceAtLeast(0))
-        ramWpIndices[ord] = diskVal
-        persistedWpIndices[ord] = diskVal
+        wpCache.ram[ord] = diskVal; wpCache.persisted[ord] = diskVal
         diskVal
     }
 
     fun recordWallpaperIndex(source: WallpaperSource, index: Int, persistImmediately: Boolean) {
-        synchronized(STORE_LOCK) {
-            val safe = index.coerceAtLeast(0)
-            val ord = source.ordinal
-            val rawDisk = rawDiskWallpaperIndex(source)
-            ramWpIndices[ord] = safe
-            if (persistImmediately) {
-                if (rawDisk != safe) {
-                    sp.edit().putInt(wpIndexKey(source), safe).apply()
+        synchronized(MUTATION_LOCK) {
+            synchronized(STORE_LOCK) {
+                val safe = index.coerceAtLeast(0); val ord = source.ordinal; val rawDisk = rawDiskWallpaperIndex(source)
+                if (persistImmediately) {
+                    if (rawDisk != safe) sp.edit().putInt(wpIndexKey(source), safe).apply()
+                    wpCache.ram[ord] = safe; wpCache.persisted[ord] = safe; wpCache.dirty[ord] = false
+                } else {
+                    wpCache.ram[ord] = safe; wpCache.persisted[ord] = rawDisk.coerceAtLeast(0); wpCache.dirty[ord] = (rawDisk != safe)
                 }
-                persistedWpIndices[ord] = safe
-                dirtyWpIndices[ord] = false
-            } else {
-                persistedWpIndices[ord] = rawDisk.coerceAtLeast(0)
-                dirtyWpIndices[ord] = (rawDisk != safe)
             }
         }
     }
 
     fun flushWallpaperIndices() {
-        synchronized(STORE_LOCK) {
-            var edit: SharedPreferences.Editor? = null
-            for (src in WallpaperSource.entries) {
-                val ord = src.ordinal
-                if (dirtyWpIndices[ord]) {
-                    val cur = ramWpIndices[ord]
-                    if (rawDiskWallpaperIndex(src) != cur) {
-                        edit = (edit ?: sp.edit()).putInt(wpIndexKey(src), cur)
+        synchronized(MUTATION_LOCK) {
+            synchronized(STORE_LOCK) {
+                var edit: SharedPreferences.Editor? = null
+                val toClear = BooleanArray(WallpaperSource.entries.size); val values = IntArray(WallpaperSource.entries.size)
+                for (src in WallpaperSource.entries) {
+                    val ord = src.ordinal
+                    if (wpCache.dirty[ord]) {
+                        val cur = wpCache.ram[ord]
+                        if (rawDiskWallpaperIndex(src) != cur) edit = (edit ?: sp.edit()).putInt(wpIndexKey(src), cur)
+                        toClear[ord] = true; values[ord] = cur
                     }
-                    persistedWpIndices[ord] = cur
-                    dirtyWpIndices[ord] = false
                 }
+                edit?.apply()
+                for (ord in toClear.indices) if (toClear[ord]) { wpCache.persisted[ord] = values[ord]; wpCache.dirty[ord] = false }
             }
-            edit?.apply()
         }
     }
 
@@ -153,11 +207,15 @@ class LauncherStore private constructor(
             homeMode = HomeMode.fromCode(safeGetInt(sp, KEY_MODE, HomeMode.DOCK.code)),
             wallpaperSource = source,
             wallpaperIndices = readWallpaperIndices(source),
-            wallpaperIntervalMin = safeGetInt(sp, KEY_WP_INTERVAL, AppearanceState.DEFAULT_WP_INTERVAL_MIN).coerceAtLeast(0),
+            wallpaperIntervalMin = safeGetInt(sp, KEY_WP_INTERVAL, AppearanceState.DEFAULT_WP_INTERVAL_MIN)
+                .coerceIn(0, AppearanceState.MAX_WP_INTERVAL_MIN),
             dimPercent = safeGetInt(sp, KEY_DIM, AppearanceState.DEFAULT_DIM_PERCENT).coerceIn(0, 70),
             showClock = safeGetBoolean(sp, KEY_CLOCK, true),
-            ambientTimeoutMin = safeGetInt(sp, KEY_AMBIENT_TIMEOUT, AppearanceState.DEFAULT_AMBIENT_MIN).coerceAtLeast(0),
-            clockStyle = AmbientClockStyle.fromCode(safeGetInt(sp, KEY_CLOCK_STYLE, AmbientClockStyle.THIN.code))
+            ambientTimeoutMin = safeGetInt(sp, KEY_AMBIENT_TIMEOUT, AppearanceState.DEFAULT_AMBIENT_MIN)
+                .coerceIn(0, AppearanceState.MAX_AMBIENT_MIN),
+            clockStyle = AmbientClockStyle.fromCode(safeGetInt(sp, KEY_CLOCK_STYLE, AmbientClockStyle.THIN.code)),
+            wallpaperLocked = safeGetBoolean(sp, KEY_WP_LOCKED, false),
+            dockPinnedOnly = safeGetBoolean(sp, KEY_DOCK_PINNED_ONLY, false)
         )
     }
 
@@ -202,9 +260,9 @@ class LauncherStore private constructor(
         for (src in WallpaperSource.entries) {
             val ord = src.ordinal
             val diskVal = readDiskWallpaperIndex(src, activeSource, legacyIdx)
-            persistedWpIndices[ord] = diskVal
-            val effective = if (dirtyWpIndices[ord]) ramWpIndices[ord] else {
-                ramWpIndices[ord] = diskVal
+            wpCache.persisted[ord] = diskVal
+            val effective = if (wpCache.dirty[ord]) wpCache.ram[ord] else {
+                wpCache.ram[ord] = diskVal
                 diskVal
             }
             out[src] = effective
@@ -228,15 +286,18 @@ class LauncherStore private constructor(
     private fun rawDiskWallpaperIndex(src: WallpaperSource): Int {
         val key = wpIndexKey(src)
         if (sp.contains(key)) return safeGetInt(sp, key, -1)
-        val activeSource = readActiveWallpaperSource()
-        return if (src == activeSource) safeGetInt(sp, KEY_WP_INDEX, 0).coerceAtLeast(0) else 0
+        val legacy = if (sp.contains(KEY_WP_INDEX)) safeGetInt(sp, KEY_WP_INDEX, 0).coerceAtLeast(0) else 0
+        return if (legacy > 0 && src == readActiveWallpaperSource()) -1 else 0
     }
 
-    private fun readLayout(): AppsLayoutState = AppsLayoutState(
-        dockOrder = readOrderedList(KEY_DOCK_ORDER),
-        pinnedPackages = readOrderedList(KEY_PINNED),
-        hiddenPackages = readOrderedList(KEY_HIDDEN).toSet()
-    )
+    private fun readLayout(): AppsLayoutState {
+        val hidden = readOrderedList(KEY_HIDDEN).filterNot { it.equals(SELF_PACKAGE, ignoreCase = true) }.toSet()
+        return AppsLayoutState(
+            dockOrder = readOrderedList(KEY_DOCK_ORDER).filterNot { it in hidden },
+            pinnedPackages = readOrderedList(KEY_PINNED).filterNot { it in hidden },
+            hiddenPackages = hidden
+        )
+    }
 
     private fun readOrderedList(key: String): List<String> {
         val raw = safeGetString(sp, key, null) ?: return emptyList()
@@ -244,17 +305,22 @@ class LauncherStore private constructor(
     }
 
     private fun normalizeAppearance(state: AppearanceState): AppearanceState = state.copy(
-        wallpaperIntervalMin = state.wallpaperIntervalMin.coerceAtLeast(0),
+        wallpaperIntervalMin = state.wallpaperIntervalMin.coerceIn(0, AppearanceState.MAX_WP_INTERVAL_MIN),
         dimPercent = state.dimPercent.coerceIn(0, 70),
-        ambientTimeoutMin = state.ambientTimeoutMin.coerceAtLeast(0),
+        ambientTimeoutMin = state.ambientTimeoutMin.coerceIn(0, AppearanceState.MAX_AMBIENT_MIN),
         wallpaperIndices = state.wallpaperIndices.mapValues { (_, idx) -> idx.coerceAtLeast(0) }
     )
 
-    private fun normalizeLayout(state: AppsLayoutState): AppsLayoutState = AppsLayoutState(
-        dockOrder = sanitizePackageList(state.dockOrder),
-        pinnedPackages = sanitizePackageList(state.pinnedPackages),
-        hiddenPackages = sanitizePackageList(state.hiddenPackages).toSet()
-    )
+    private fun normalizeLayout(state: AppsLayoutState): AppsLayoutState {
+        val hidden = sanitizePackageList(state.hiddenPackages)
+            .filterNot { it.equals(SELF_PACKAGE, ignoreCase = true) }
+            .toSet()
+        return AppsLayoutState(
+            dockOrder = sanitizePackageList(state.dockOrder).filterNot { it in hidden },
+            pinnedPackages = sanitizePackageList(state.pinnedPackages).filterNot { it in hidden },
+            hiddenPackages = hidden
+        )
+    }
 
     private fun normalizeFeatures(f: FeatureState): FeatureState {
         val cleanMac = CustomShortcuts.normalizeMac(f.wol.mac).orEmpty()
@@ -262,6 +328,9 @@ class LauncherStore private constructor(
         val validCoords = cleanCity.isNotEmpty() && f.weather.latitude.isFinite() && f.weather.longitude.isFinite() &&
             f.weather.latitude in -90.0..90.0 && f.weather.longitude in -180.0..180.0
         val cleanPin = sanitizePin(f.webRemote.pin)
+        val rawBootPkg = sanitizePackageName(f.bootAutoLaunch.packageName).orEmpty()
+        val isSelfBoot = BootAutoLaunch.isSelfPackage(rawBootPkg)
+        val finalBootPkg = if (isSelfBoot) "" else rawBootPkg
         return f.copy(
             night = f.night.copy(
                 startHour = f.night.startHour.coerceIn(0, 23),
@@ -274,13 +343,14 @@ class LauncherStore private constructor(
                 WeatherConfig()
             },
             bootAutoLaunch = f.bootAutoLaunch.copy(
-                packageName = sanitizePackageName(f.bootAutoLaunch.packageName).orEmpty(),
+                enabled = if (finalBootPkg.isEmpty()) false else f.bootAutoLaunch.enabled,
+                packageName = finalBootPkg,
                 lastHandledBootId = sanitizeTextField(f.bootAutoLaunch.lastHandledBootId, 64)
             ),
             wol = WolTarget(
                 name = sanitizeTextField(f.wol.name, 32).ifEmpty { WolTarget.DEFAULT_NAME },
                 mac = cleanMac,
-                broadcastIp = CustomShortcuts.normalizeBroadcastIp(f.wol.broadcastIp)
+                broadcastIp = CustomShortcuts.normalizeLanBroadcastIp(f.wol.broadcastIp)
             ),
             webRemote = WebRemoteConfig(
                 enabled = f.webRemote.enabled,
@@ -305,6 +375,19 @@ class LauncherStore private constructor(
             .putBoolean(KEY_CLOCK, state.showClock)
             .putInt(KEY_AMBIENT_TIMEOUT, state.ambientTimeoutMin)
             .putInt(KEY_CLOCK_STYLE, state.clockStyle.code)
+            .putBoolean(KEY_WP_LOCKED, state.wallpaperLocked)
+            .putBoolean(KEY_DOCK_PINNED_ONLY, state.dockPinnedOnly)
+        if (sp.contains(KEY_WP_INDEX)) {
+            val prevActive = readActiveWallpaperSource()
+            val legacyIdx = safeGetInt(sp, KEY_WP_INDEX, 0).coerceAtLeast(0)
+            if (!sp.contains(wpIndexKey(prevActive)) && !state.wallpaperIndices.containsKey(prevActive)) {
+                edit.putInt(wpIndexKey(prevActive), legacyIdx)
+            }
+            if (state.wallpaperSource != prevActive && !sp.contains(wpIndexKey(state.wallpaperSource)) && !state.wallpaperIndices.containsKey(state.wallpaperSource)) {
+                edit.putInt(wpIndexKey(state.wallpaperSource), 0)
+            }
+            edit.remove(KEY_WP_INDEX)
+        }
         for ((src, idx) in state.wallpaperIndices) {
             edit.putInt(wpIndexKey(src), idx)
         }
@@ -313,9 +396,9 @@ class LauncherStore private constructor(
     private fun syncRamWallpaperIndices(state: AppearanceState) {
         for ((src, idx) in state.wallpaperIndices) {
             val ord = src.ordinal
-            ramWpIndices[ord] = idx
-            persistedWpIndices[ord] = idx
-            dirtyWpIndices[ord] = false
+            wpCache.ram[ord] = idx
+            wpCache.persisted[ord] = idx
+            wpCache.dirty[ord] = false
         }
     }
 
@@ -427,6 +510,9 @@ class LauncherStore private constructor(
         private const val KEY_CLOCK = "clock"
         private const val KEY_AMBIENT_TIMEOUT = "ambient_timeout"
         private const val KEY_CLOCK_STYLE = "clock_style"
+        private const val KEY_WP_LOCKED = "wp_locked"
+        private const val KEY_DOCK_PINNED_ONLY = "dock_pinned_only"
+        private const val SELF_PACKAGE = "com.will.ambienthome"
         private const val KEY_DOCK_ORDER = "dock_order"
         private const val KEY_PINNED = "pinned_order"
         private const val KEY_HIDDEN = "hidden_pkgs"
@@ -448,7 +534,15 @@ class LauncherStore private constructor(
         private const val KEY_WEB_PORT = "web_remote_port"
         private const val KEY_WEB_PIN = "web_remote_pin"
 
+        private class WpIndexCache {
+            val ram = IntArray(WallpaperSource.entries.size)
+            val persisted = IntArray(WallpaperSource.entries.size)
+            val dirty = BooleanArray(WallpaperSource.entries.size)
+        }
+
         private val STORE_LOCK = Any()
+        private val MUTATION_LOCK = Any()
+        private val WP_INDEX_CACHES = WeakHashMap<SharedPreferences, WpIndexCache>()
         private val RNG = SecureRandom()
 
         internal const val MAX_LAYOUT_ITEMS = 512
@@ -467,64 +561,13 @@ class LauncherStore private constructor(
             return if (digits.length == 6) digits else ""
         }
 
-        internal fun sanitizePackageName(raw: String): String? {
-            if (raw.any { it.code < 0x20 || it.code == 0x7F || it.code in 0x80..0x9F }) return null
-            val trimmed = raw.trim { it == ' ' }
-            return if (LanWebRemoteRouter.isValidPackageName(trimmed)) trimmed else null
-        }
+        internal fun sanitizePackageName(raw: String): String? =
+            BackupSchemaCodec.sanitizePackageName(raw)
 
-        internal fun sanitizePackageList(items: Iterable<*>, maxItems: Int = MAX_LAYOUT_ITEMS): List<String> {
-            val seen = LinkedHashSet<String>()
-            for (item in items) {
-                val s = item as? String ?: continue
-                val clean = sanitizePackageName(s) ?: continue
-                seen.add(clean)
-                if (seen.size >= maxItems) break
-            }
-            return seen.toList()
-        }
+        internal fun sanitizePackageList(items: Iterable<*>, maxItems: Int = MAX_LAYOUT_ITEMS): List<String> =
+            BackupSchemaCodec.sanitizePackageList(items, maxItems)
 
-        internal fun sanitizeTextField(raw: String, maxLen: Int): String {
-            if (maxLen <= 0 || raw.isEmpty()) return ""
-            val sb = StringBuilder(minOf(raw.length, maxLen + 16))
-            var i = 0
-            val len = raw.length
-            while (i < len) {
-                val ch = raw[i]
-                if (isForbiddenTextCode(ch.code)) {
-                    i++
-                    continue
-                }
-                if (ch.isHighSurrogate()) {
-                    if (i + 1 < len && raw[i + 1].isLowSurrogate()) {
-                        sb.append(ch).append(raw[i + 1])
-                        i += 2
-                    } else {
-                        i++
-                    }
-                } else if (ch.isLowSurrogate()) {
-                    i++
-                } else {
-                    sb.append(ch)
-                    i++
-                }
-            }
-            val trimmed = sb.toString().trim()
-            if (trimmed.length <= maxLen) return trimmed
-            var cut = maxLen
-            if (cut > 0 && trimmed[cut - 1].isHighSurrogate()) {
-                cut--
-            }
-            return trimmed.substring(0, cut).trim()
-        }
-
-        private fun isForbiddenTextCode(code: Int): Boolean =
-            code < 0x20 ||
-                code == 0x7F ||
-                code in 0x80..0x9F ||
-                code == 0x2028 ||
-                code == 0x2029 ||
-                code in 0x202A..0x202E ||
-                code in 0x2066..0x2069
+        internal fun sanitizeTextField(raw: String, maxLen: Int): String =
+            sanitizeAndTruncateText(raw, maxLen)
     }
 }

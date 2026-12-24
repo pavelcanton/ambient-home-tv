@@ -1,5 +1,7 @@
 package com.will.ambienthome.model
 
+import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.Random
 
@@ -26,8 +28,37 @@ object HomeLogicTest {
         check(name, expected == actual, "expected=$expected actual=$actual")
     }
 
+    private fun printTestFileSha256(fileName: String) {
+        val f = listOf(File("test/$fileName"), File("launcher/test/$fileName")).firstOrNull { it.isFile } ?: return
+        val dig = MessageDigest.getInstance("SHA-256").digest(f.readBytes())
+        val hex = dig.joinToString("") { "%02x".format(it) }
+        println("TEST_FILE=$fileName TEST_FILE_SHA256=$hex")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
+        val onlyId = args.firstOrNull { it.startsWith("--only=") }?.substringAfter("--only=")
+        if (onlyId != null) {
+            printTestFileSha256("HomeLogicTest.kt")
+            when (onlyId) {
+                "BUG-013" -> testCc7Bug013ApplyDockOpInvariants()
+                "BUG-014" -> testCc7Bug014MulticastMacSot()
+                "PROTO-008" -> testCc7Proto008WolMulticastProtocolParity()
+                "BUG-075" -> testCc7Bug075BackupCodecWolMacBroadcastAndWarnings()
+                "BUG-076" -> testCc7Bug076BackupCodecSelfPackageStrip()
+                "SEC-038" -> testCc7Sec038SanitizeTextLinearCombiningMarks()
+                "BUG-074" -> testCc7Bug074TogglePinnedPackageSsot()
+                "SEC-037" -> testCc7Sec037UnicodeBidiSanitizationAndBootTrigger()
+                "SEC-039" -> testCc7Sec039CustomShortcutsLanOnlyBroadcast()
+                else -> {
+                    System.err.println("Unknown --only ID for HomeLogicTest: $onlyId")
+                    System.exit(2)
+                }
+            }
+            println("HomeLogicTest[$onlyId]: passed=$passed failed=$failed")
+            if (failed > 0) System.exit(1)
+            return
+        }
         testAppOrderingRandomizedReferenceOracle()
         testAppOrderingUnicodeDuplicatesAndTieBreaking()
         testAppOrderingMoveBoundsAndShiftPropertyOracle()
@@ -45,6 +76,17 @@ object HomeLogicTest {
         testAppOrderingDuplicateVisibleAndExtremeIntSuite()
         testCustomShortcutsSpecialIpv4AndExhaustiveCtlSuite()
         testAdversarialStatusDiagnosticsAndBootBanner()
+        testWave4CoreModelContracts()
+        testWave42B1ModelSpecs()
+        testCc7Bug013ApplyDockOpInvariants()
+        testCc7Bug014MulticastMacSot()
+        testCc7Proto008WolMulticastProtocolParity()
+        testCc7Bug075BackupCodecWolMacBroadcastAndWarnings()
+        testCc7Bug076BackupCodecSelfPackageStrip()
+        testCc7Sec038SanitizeTextLinearCombiningMarks()
+        testCc7Bug074TogglePinnedPackageSsot()
+        testCc7Sec037UnicodeBidiSanitizationAndBootTrigger()
+        testCc7Sec039CustomShortcutsLanOnlyBroadcast()
 
         println("HomeLogicTest: passed=$passed failed=$failed")
         if (failed > 0) {
@@ -403,7 +445,7 @@ object HomeLogicTest {
     private fun testCustomShortcutsMacAndMagicPacketOracle() {
         // Valid forms
         checkEq("colon lower normalized", "AA:BB:CC:DD:EE:FF", CustomShortcuts.normalizeMac("aa:bb:cc:dd:ee:ff"))
-        checkEq("dash mixed normalized", "01:23:45:67:89:AB", CustomShortcuts.normalizeMac("01-23-45-67-89-aB"))
+        checkEq("dash mixed normalized", "02:23:45:67:89:AB", CustomShortcuts.normalizeMac("02-23-45-67-89-aB"))
         checkEq("bare 12-hex normalized", "DE:AD:BE:EF:12:34", CustomShortcuts.normalizeMac("deadbeef1234"))
         checkEq("ASCII space-padded MAC normalized", "10:20:30:40:50:60", CustomShortcuts.normalizeMac("  10:20:30:40:50:60  "))
 
@@ -447,6 +489,7 @@ object HomeLogicTest {
         for (i in 0 until 100) {
             val bytes = ByteArray(6)
             rng.nextBytes(bytes)
+            bytes[0] = (bytes[0].toInt() and 0xFE).toByte()
             if (bytes.all { it == 0.toByte() } || bytes.all { it == 0xFF.toByte() }) {
                 bytes[0] = 0x12
             }
@@ -490,7 +533,7 @@ object HomeLogicTest {
         checkEq("valid LAN broadcast kept", "192.168.1.255", CustomShortcuts.normalizeBroadcastIp("192.168.1.255"))
         checkEq("trimmed valid broadcast kept", "10.0.0.255", CustomShortcuts.normalizeBroadcastIp("  10.0.0.255  "))
         checkEq("global broadcast kept", "255.255.255.255", CustomShortcuts.normalizeBroadcastIp("255.255.255.255"))
-        checkEq("boundary 1.0.0.255 kept", "1.0.0.255", CustomShortcuts.normalizeBroadcastIp("1.0.0.255"))
+        checkEq("WAN 1.0.0.255 rejected -> default", WolTarget.DEFAULT_BROADCAST, CustomShortcuts.normalizeBroadcastIp("1.0.0.255"))
 
         // Strict RFC 3986 IPv4 rejection on normalizeBroadcastIp (must fall back to 255.255.255.255)
         val badBroadcasts = listOf(
@@ -525,8 +568,8 @@ object HomeLogicTest {
             )
         }
 
-        // Valid subnet derivations
-        checkEq("derive /24 from host .1", "192.0.2.255", CustomShortcuts.deriveSubnetBroadcast("192.0.2.1"))
+        // Valid LAN subnet derivations
+        checkEq("derive /24 from LAN host .1", "192.168.2.255", CustomShortcuts.deriveSubnetBroadcast("192.168.2.1"))
         checkEq("derive /24 from host .254", "10.20.30.255", CustomShortcuts.deriveSubnetBroadcast(" 10.20.30.254 "))
         checkEq("derive /24 from 0-middle octet", "172.16.0.42".let { "172.16.0.255" }, CustomShortcuts.deriveSubnetBroadcast("172.16.0.42"))
 
@@ -565,6 +608,8 @@ object HomeLogicTest {
         checkEq("whitespace-padded same bootId skipped", false, BootAutoLaunch.shouldTrigger("  boot-1\n", base.copy(lastHandledBootId = "\tboot-1 ")))
         checkEq("different bootId triggers", true, BootAutoLaunch.shouldTrigger("boot-2", base))
         checkEq("case-sensitive UUID change triggers", true, BootAutoLaunch.shouldTrigger("BOOT-1", base))
+        checkEq("self-package com.will.ambienthome never triggers", false, BootAutoLaunch.shouldTrigger("boot-2", base.copy(packageName = "com.will.ambienthome")))
+        checkEq("self-package uppercase/padded never triggers", false, BootAutoLaunch.shouldTrigger("boot-2", base.copy(packageName = "  COM.WILL.AMBIENTHOME  ")))
 
         // Exhaustive countdownRemainingSec boundary table
         checkEq("elapsed negative clamped to total", 3, BootAutoLaunch.countdownRemainingSec(-1L))
@@ -718,10 +763,15 @@ object HomeLogicTest {
                 val th = maxOf(1, rh)
                 val next = s.toLong() * 2L
                 val canDouble = next <= Int.MAX_VALUE.toLong() && (sw / next) >= 1L && (sh / next) >= 1L
-                val decodedPixels = (sw.toLong() / s.toLong()) * (sh.toLong() / s.toLong())
-                if (canDouble && decodedPixels > WallpaperSource.MAX_DECODE_PIXELS) {
+                val sL = s.toLong()
+                val decW = (sw.toLong() + sL - 1L) / sL
+                val decH = (sh.toLong() + sL - 1L) / sL
+                val withinBudget = decW <= WallpaperWeatherHelpers.MAX_DECODED_AXIS &&
+                    decH <= WallpaperWeatherHelpers.MAX_DECODED_AXIS &&
+                    decW <= WallpaperSource.MAX_DECODE_PIXELS / decH
+                if (canDouble && !withinBudget) {
                     allInvariantsOk = false
-                    detail = "exceeded 8MP cap: s=$s pixels=$decodedPixels for ($sw,$sh)"
+                    detail = "exceeded ceiling 8MP/16384 cap: s=$s dec=${decW}x$decH for ($sw,$sh)"
                     break
                 }
                 if (canDouble && (sw / next) >= tw && (sh / next) >= th) {
@@ -731,11 +781,16 @@ object HomeLogicTest {
                 }
                 if (s > 1) {
                     val prev = s / 2
-                    val prevPixels = (sw.toLong() / prev.toLong()) * (sh.toLong() / prev.toLong())
+                    val pL = prev.toLong()
+                    val prevW = (sw.toLong() + pL - 1L) / pL
+                    val prevH = (sh.toLong() + pL - 1L) / pL
+                    val prevWithinBudget = prevW <= WallpaperWeatherHelpers.MAX_DECODED_AXIS &&
+                        prevH <= WallpaperWeatherHelpers.MAX_DECODED_AXIS &&
+                        prevW <= WallpaperSource.MAX_DECODE_PIXELS / prevH
                     val sStillFits = (sw / s) >= tw && (sh / s) >= th
-                    if (!sStillFits && prevPixels <= WallpaperSource.MAX_DECODE_PIXELS) {
+                    if (!sStillFits && prevWithinBudget) {
                         allInvariantsOk = false
-                        detail = "over-sampled: s=$s prev=$prev pixels=$prevPixels for ($sw,$sh,$tw,$th)"
+                        detail = "over-sampled: s=$s prev=$prev dec=${prevW}x$prevH for ($sw,$sh,$tw,$th)"
                         break
                     }
                 }
@@ -892,7 +947,7 @@ object HomeLogicTest {
             )
 
             checkEq("tr_TR: normalizeMac colon lowercase", "AA:BB:CC:DD:EE:FF", CustomShortcuts.normalizeMac("aa:bb:cc:dd:ee:ff"))
-            checkEq("tr_TR: normalizeMac dash mixed", "01:23:45:67:89:AB", CustomShortcuts.normalizeMac("01-23-45-67-89-aB"))
+            checkEq("tr_TR: normalizeMac dash mixed", "02:23:45:67:89:AB", CustomShortcuts.normalizeMac("02-23-45-67-89-aB"))
             checkEq("tr_TR: normalizeMac bare", "DE:AD:BE:EF:12:34", CustomShortcuts.normalizeMac("deadbeef1234"))
 
             val hw = DiagnosticsSnapshot(54.3f, 2048L, 4096L, 3660L, "schedutil", 1200, 400, SystemStatus()).formatHardwareLine()
@@ -990,14 +1045,18 @@ object HomeLogicTest {
             checkEq("deriveSubnetBroadcast rejects non-LAN IP $ip", null, CustomShortcuts.deriveSubnetBroadcast(ip))
         }
 
-        // Unicast Class A/B/C boundaries MUST be accepted
-        checkEq("deriveSubnetBroadcast 1.0.0.1", "1.0.0.255", CustomShortcuts.deriveSubnetBroadcast("1.0.0.1"))
-        checkEq("deriveSubnetBroadcast 126.255.255.254", "126.255.255.255", CustomShortcuts.deriveSubnetBroadcast("126.255.255.254"))
-        checkEq("deriveSubnetBroadcast 128.0.0.1", "128.0.0.255", CustomShortcuts.deriveSubnetBroadcast("128.0.0.1"))
-        checkEq("deriveSubnetBroadcast 223.255.255.254", "223.255.255.255", CustomShortcuts.deriveSubnetBroadcast("223.255.255.254"))
+        // RFC 1918 / RFC 3927 LAN boundaries MUST be accepted; WAN / loopback MUST be rejected (SEC-039)
+        checkEq("deriveSubnetBroadcast 10.0.0.1", "10.0.0.255", CustomShortcuts.deriveSubnetBroadcast("10.0.0.1"))
+        checkEq("deriveSubnetBroadcast 172.16.0.1", "172.16.0.255", CustomShortcuts.deriveSubnetBroadcast("172.16.0.1"))
+        checkEq("deriveSubnetBroadcast 172.31.255.254", "172.31.255.255", CustomShortcuts.deriveSubnetBroadcast("172.31.255.254"))
+        checkEq("deriveSubnetBroadcast 169.254.1.1", "169.254.1.255", CustomShortcuts.deriveSubnetBroadcast("169.254.1.1"))
+        checkEq("deriveSubnetBroadcast rejects WAN 1.0.0.1", null, CustomShortcuts.deriveSubnetBroadcast("1.0.0.1"))
+        checkEq("deriveSubnetBroadcast rejects WAN 126.255.255.254", null, CustomShortcuts.deriveSubnetBroadcast("126.255.255.254"))
+        checkEq("deriveSubnetBroadcast rejects WAN 128.0.0.1", null, CustomShortcuts.deriveSubnetBroadcast("128.0.0.1"))
+        checkEq("deriveSubnetBroadcast rejects WAN 223.255.255.254", null, CustomShortcuts.deriveSubnetBroadcast("223.255.255.254"))
 
-        // Cross-module contract guard: normalizeBroadcastIp keeps 127.0.0.1 for localhost UDP wire tests
-        checkEq("normalizeBroadcastIp preserves 127.0.0.1", "127.0.0.1", CustomShortcuts.normalizeBroadcastIp("127.0.0.1"))
+        // SEC-039 LAN-only policy: normalizeBroadcastIp rejects loopback 127.0.0.1 -> DEFAULT_BROADCAST
+        checkEq("normalizeBroadcastIp rejects loopback 127.0.0.1 -> default", WolTarget.DEFAULT_BROADCAST, CustomShortcuts.normalizeBroadcastIp("127.0.0.1"))
 
         // Exhaustive 33 ASCII CTL/DEL (0x00..0x1F, 0x7F) + NBSP (0xA0) injection at start/mid/end
         val hostileChars = (0x00..0x1F).map { it.toChar() } + '\u007F' + '\u00A0'
@@ -1096,5 +1155,709 @@ object HomeLogicTest {
         checkEq("countdownRemainingSec totalSec=Int.MAX_VALUE at 0ms", Int.MAX_VALUE, BootAutoLaunch.countdownRemainingSec(0L, totalSec = Int.MAX_VALUE))
         checkEq("countdownRemainingSec totalSec=Int.MAX_VALUE at 1000ms", Int.MAX_VALUE - 1, BootAutoLaunch.countdownRemainingSec(1000L, totalSec = Int.MAX_VALUE))
         checkEq("countdownRemainingSec totalSec=Int.MAX_VALUE at Long.MAX_VALUE", 0, BootAutoLaunch.countdownRemainingSec(Long.MAX_VALUE, totalSec = Int.MAX_VALUE))
+    }
+
+    private fun testWave4CoreModelContracts() {
+        // WallpaperSource.nextIndex(delta) forward/backward wrap + backward compat
+        checkEq("nextIndex delta=0 stays", 2, WallpaperSource.nextIndex(2, 5, 0))
+        checkEq("nextIndex delta=+1 advances", 3, WallpaperSource.nextIndex(2, 5, +1))
+        checkEq("nextIndex delta=+1 wraps", 0, WallpaperSource.nextIndex(4, 5, +1))
+        checkEq("nextIndex delta=-1 steps back", 1, WallpaperSource.nextIndex(2, 5, -1))
+        checkEq("nextIndex delta=-1 wraps from 0", 4, WallpaperSource.nextIndex(0, 5, -1))
+        checkEq("nextIndex delta=-7 wraps mod count", 0, WallpaperSource.nextIndex(2, 5, -7))
+        checkEq("nextIndex Int.MAX_VALUE delta no overflow", Math.floorMod(2L + Int.MAX_VALUE.toLong(), 5L).toInt(), WallpaperSource.nextIndex(2, 5, Int.MAX_VALUE))
+        checkEq("nextIndex Int.MIN_VALUE delta no overflow", Math.floorMod(2L + Int.MIN_VALUE.toLong(), 5L).toInt(), WallpaperSource.nextIndex(2, 5, Int.MIN_VALUE))
+        checkEq("nextIndex Int.MAX_VALUE current + 1 no overflow", Math.floorMod(Int.MAX_VALUE.toLong() + 1L, 7L).toInt(), WallpaperSource.nextIndex(Int.MAX_VALUE, 7, +1))
+        checkEq("nextIndex empty count -> 0", 0, WallpaperSource.nextIndex(3, 0, -1))
+        checkEq("nextIndex compat advance=true matches delta=+1", WallpaperSource.nextIndex(3, 5, +1), WallpaperSource.nextIndex(3, 5, advance = true))
+        checkEq("nextIndex compat advance=false matches delta=0", WallpaperSource.nextIndex(3, 5, 0), WallpaperSource.nextIndex(3, 5, advance = false))
+
+        // Decoupled DEFAULT_BROADCAST (model cycle broken)
+        checkEq("WolTarget.DEFAULT_BROADCAST matches CustomShortcuts", CustomShortcuts.DEFAULT_BROADCAST, WolTarget.DEFAULT_BROADCAST)
+
+        // V-04 & T1-1.8: AppOrdering.applyDockOp hidden guards & unified reset(includeHidden)
+        val vis = listOf("com.a.one", "com.b.two")
+        val layoutWithHidden = AppsLayoutState(
+            dockOrder = listOf("com.b.two", "com.a.one"),
+            pinnedPackages = listOf("com.b.two"),
+            hiddenPackages = setOf("com.c.hidden")
+        )
+        checkEq("applyDockOp rejects pin on hidden pkg", null, AppOrdering.applyDockOp(layoutWithHidden, "pin", "com.c.hidden", "", vis))
+        checkEq("applyDockOp rejects move on hidden pkg", null, AppOrdering.applyDockOp(layoutWithHidden, "move", "com.c.hidden", "up", vis))
+        val resetDefault = AppOrdering.applyDockOp(layoutWithHidden, "reset", "", "", vis)
+        checkEq("reset(default) clears dockOrder & pinned but preserves hidden", AppsLayoutState(hiddenPackages = setOf("com.c.hidden")), resetDefault)
+        val resetAll = AppOrdering.applyDockOp(layoutWithHidden, "reset", "", "", vis, includeHidden = true)
+        checkEq("reset(includeHidden=true) clears hidden too", AppsLayoutState(), resetAll)
+    }
+
+    private fun testWave42B1ModelSpecs() {
+        // [PROTO-026] WebRemoteProtocol.validateOpenUrl scheme normalization & malformed host/port rejection
+        checkEq("[PROTO-026] validateOpenUrl lowercases HTTPS://", "https://example.com/Path?A=1", WebRemoteProtocol.validateOpenUrl("HTTPS://example.com/Path?A=1").first)
+        checkEq("[PROTO-026] validateOpenUrl lowercases HtTpS://", "https://YouTube.com/x", WebRemoteProtocol.validateOpenUrl("HtTpS://YouTube.com/x").first)
+        checkEq("[PROTO-026] validateOpenUrl lowercases HTTP://", "http://192.168.1.5:8080/a", WebRemoteProtocol.validateOpenUrl("HTTP://192.168.1.5:8080/a").first)
+        checkEq("[PROTO-026] validateOpenUrl rejects trailing-dot IPv4", null, WebRemoteProtocol.validateOpenUrl("http://8.8.8.8./").first)
+        checkEq("[PROTO-026] validateOpenUrl rejects empty port", null, WebRemoteProtocol.validateOpenUrl("http://example.com:/x").first)
+        checkEq("[PROTO-026] validateOpenUrl rejects port > 65535", null, WebRemoteProtocol.validateOpenUrl("http://example.com:70000/x").first)
+
+        // [BUG-052][BUG-075] AppOrdering.applyDockOp mutual exclusion, blank/trim self-hide, corrupt visiblePkgs
+        val baseVis = listOf("com.a.one", "com.b.two", "com.c.three")
+        val baseLayout = AppsLayoutState(
+            dockOrder = baseVis,
+            pinnedPackages = listOf("com.a.one"),
+            hiddenPackages = emptySet()
+        )
+        val hidPinned = AppOrdering.applyDockOp(baseLayout, "hide", "com.a.one", "", baseVis)
+        check("[BUG-052] hide on pinned removes pkg from pinnedPackages", hidPinned != null && "com.a.one" !in hidPinned.pinnedPackages && "com.a.one" in hidPinned.hiddenPackages, "got=$hidPinned")
+        check("[BUG-052] hide removes pkg from dockOrder", hidPinned != null && "com.a.one" !in hidPinned.dockOrder, "got=$hidPinned")
+        checkEq("[BUG-052] hide trims self-hide guard", null, AppOrdering.applyDockOp(baseLayout, "hide", " com.will.ambienthome ", "", baseVis))
+        checkEq("[BUG-052] pin rejects blank whitespace pkg", null, AppOrdering.applyDockOp(baseLayout, "pin", "   ", "", baseVis))
+        checkEq("[BUG-052] hide rejects blank whitespace pkg", null, AppOrdering.applyDockOp(baseLayout, "hide", "  ", "", baseVis))
+        checkEq("[BUG-052] unpin rejects blank whitespace pkg", null, AppOrdering.applyDockOp(baseLayout, "unpin", "", "", baseVis))
+        checkEq("[BUG-052] unhide rejects blank whitespace pkg", null, AppOrdering.applyDockOp(baseLayout, "unhide", " ", "", baseVis))
+        val pinTrimmed = AppOrdering.applyDockOp(baseLayout, "pin", " com.c.three ", "", baseVis)
+        check("[BUG-052] pin trims padded pkg cleanly", pinTrimmed != null && "com.c.three" in pinTrimmed.pinnedPackages && " com.c.three " !in pinTrimmed.pinnedPackages, "got=$pinTrimmed")
+        checkEq("[BUG-052] pin rejects trailing newline CTL char pkg", null, AppOrdering.applyDockOp(baseLayout, "pin", "com.c.three\n", "", baseVis))
+        check("[BUG-052] hide rejects leading NUL CTL char pkg", AppOrdering.applyDockOp(baseLayout, "hide", "\u0000com.b.two", "", baseVis) == null)
+        val dupVis = listOf("com.a.one", "com.b.two", "com.b.two")
+        checkEq("[BUG-052][BUG-075] move rejects duplicate visiblePkgs -> null", null, AppOrdering.applyDockOp(baseLayout, "move", "com.b.two", "up", dupVis))
+        val badPartition = listOf("com.b.two", "com.a.one", "com.c.three")
+        checkEq("[BUG-052][BUG-075] move rejects pinned-after-unpinned visiblePkgs -> null", null, AppOrdering.applyDockOp(baseLayout, "move", "com.c.three", "up", badPartition))
+
+        // [ARCH-005] WebRemoteIcons defensive copies + MiniQr.Matrix constructor validation
+        val iconsList = listOf(
+            "svgBytes" to { WebRemoteIcons.svgBytes },
+            "png192Bytes" to { WebRemoteIcons.png192Bytes },
+            "png512Bytes" to { WebRemoteIcons.png512Bytes },
+            "appleTouchPngBytes" to { WebRemoteIcons.appleTouchPngBytes },
+            "faviconIcoBytes" to { WebRemoteIcons.faviconIcoBytes },
+            "manifestBytes" to { WebRemoteIcons.manifestBytes }
+        )
+        for ((name, getter) in iconsList) {
+            val first = getter()
+            val second = getter()
+            check("[ARCH-005] WebRemoteIcons.$name returns defensive copy (!==)", first !== second)
+            val savedByte = first[0]
+            first[0] = (savedByte.toInt() xor 0xFF).toByte()
+            val after = getter()
+            checkEq("[ARCH-005] mutating returned WebRemoteIcons.$name does not corrupt singleton", savedByte, after[0])
+        }
+        var badMatrixThrew = false
+        try { MiniQr.Matrix(1, 21, BooleanArray(1)) } catch (_: IllegalArgumentException) { badMatrixThrew = true }
+        checkEq("[ARCH-005] MiniQr.Matrix rejects short modules array", true, badMatrixThrew)
+        var badVerThrew = false
+        try { MiniQr.Matrix(0, 21, BooleanArray(21 * 21)) } catch (_: IllegalArgumentException) { badVerThrew = true }
+        checkEq("[ARCH-005] MiniQr.Matrix rejects version=0", true, badVerThrew)
+        var badSizeThrew = false
+        try { MiniQr.Matrix(1, 0, BooleanArray(0)) } catch (_: IllegalArgumentException) { badSizeThrew = true }
+        checkEq("[ARCH-005] MiniQr.Matrix rejects size=0", true, badSizeThrew)
+        var overflow65536Threw = false
+        try { MiniQr.Matrix(1, 65536, BooleanArray(0)) } catch (_: IllegalArgumentException) { overflow65536Threw = true }
+        checkEq("[ARCH-005] MiniQr.Matrix rejects 32-bit overflow size=65536", true, overflow65536Threw)
+        var overflow46341Threw = false
+        try { MiniQr.Matrix(1, 46341, BooleanArray(0)) } catch (_: IllegalArgumentException) { overflow46341Threw = true }
+        checkEq("[ARCH-005] MiniQr.Matrix rejects 32-bit overflow size=46341", true, overflow46341Threw)
+        var mismatchVerSizeThrew = false
+        try { MiniQr.Matrix(1, 25, BooleanArray(25 * 25)) } catch (_: IllegalArgumentException) { mismatchVerSizeThrew = true }
+        checkEq("[ARCH-005] MiniQr.Matrix rejects version=1 with mismatched size=25", true, mismatchVerSizeThrew)
+        var validV40Ok = true
+        try {
+            val m40 = MiniQr.Matrix(40, 177, BooleanArray(177 * 177))
+            if (m40.get(0, 0) || m40.get(176, 176)) validV40Ok = false
+        } catch (_: Throwable) { validV40Ok = false }
+        checkEq("[ARCH-005] MiniQr.Matrix accepts valid v40 (177x177)", true, validV40Ok)
+
+        // [BUG-076] MiniJson.stringify arrays + parseAnyResult null vs parse error
+        checkEq("[BUG-076] stringify(intArrayOf(1,2,3))", "[1,2,3]", MiniJson.stringify(intArrayOf(1, 2, 3)))
+        checkEq("[BUG-076] stringify(longArrayOf(10L,20L))", "[10,20]", MiniJson.stringify(longArrayOf(10L, 20L)))
+        checkEq("[BUG-076] stringify(booleanArrayOf(true,false))", "[true,false]", MiniJson.stringify(booleanArrayOf(true, false)))
+        checkEq("[BUG-076] stringify(doubleArrayOf(1.5,Double.NaN))", "[1.5,null]", MiniJson.stringify(doubleArrayOf(1.5, Double.NaN)))
+        checkEq("[BUG-076] stringify(floatArrayOf(2.5f))", "[2.5]", MiniJson.stringify(floatArrayOf(2.5f)))
+        checkEq("[BUG-076] stringify(shortArrayOf(3,4))", "[3,4]", MiniJson.stringify(shortArrayOf(3, 4)))
+        checkEq("[BUG-076] stringify(byteArrayOf(5,6))", "[5,6]", MiniJson.stringify(byteArrayOf(5, 6)))
+        checkEq("[BUG-076] stringify(arrayOf(a,b))", "[\"a\",\"b\"]", MiniJson.stringify(arrayOf("a", "b")))
+        val parseResMethod = MiniJson::class.java.declaredMethods.firstOrNull { it.name == "parseAnyResult" && it.parameterCount == 1 }
+        check("[BUG-076] MiniJson.parseAnyResult exists", parseResMethod != null)
+        if (parseResMethod != null) {
+            val nullRes = parseResMethod.invoke(MiniJson, "null")
+            val badRes = parseResMethod.invoke(MiniJson, "{bad")
+            check("[BUG-076] parseAnyResult('null') != parseAnyResult('{bad')", nullRes != null && badRes != null && nullRes != badRes && nullRes.javaClass.simpleName == "Ok" && badRes.javaClass.simpleName == "Invalid", "nullRes=$nullRes badRes=$badRes")
+        }
+
+        // [PROTO-031] WebRemoteIcons.buildIcoWrappingPng IHDR validation & size <= 256
+        val fav = WebRemoteIcons.faviconIcoBytes
+        check("[PROTO-031] faviconIcoBytes 32x32 header valid", fav.size > 46 && (fav[6].toInt() and 0xFF) == 32 && (fav[7].toInt() and 0xFF) == 32)
+        val ico256 = WebRemoteIcons.buildIcoWrappingPng(WebRemoteIcons.renderIconPng(256), 256)
+        check("[PROTO-031] 256x256 ICO writes bWidth=0 bHeight=0", (ico256[6].toInt() and 0xFF) == 0 && (ico256[7].toInt() and 0xFF) == 0)
+        var ico512Threw = false
+        try { WebRemoteIcons.buildIcoWrappingPng(WebRemoteIcons.renderIconPng(512), 512) } catch (_: IllegalArgumentException) { ico512Threw = true }
+        checkEq("[PROTO-031] buildIcoWrappingPng rejects 512px PNG", true, ico512Threw)
+        var ico0Threw = false
+        try { WebRemoteIcons.buildIcoWrappingPng(WebRemoteIcons.renderIconPng(16), 0) } catch (_: IllegalArgumentException) { ico0Threw = true }
+        checkEq("[PROTO-031] buildIcoWrappingPng rejects size=0 mismatch", true, ico0Threw)
+        var icoMismatchThrew = false
+        try { WebRemoteIcons.buildIcoWrappingPng(WebRemoteIcons.renderIconPng(32), 64) } catch (_: IllegalArgumentException) { icoMismatchThrew = true }
+        checkEq("[PROTO-031] buildIcoWrappingPng rejects size!=IHDR mismatch", true, icoMismatchThrew)
+
+        // [PROTO-029] WebRemoteProtocol.isValidPackageName unified Java/Android identifier segments
+        for (badPkg in listOf("123.456", "com.99app", "9com.app", "_com.app", "com._app", "a", "com..app", ".com.app", "com.app.")) {
+            checkEq("[PROTO-029] isValidPackageName rejects '$badPkg'", false, WebRemoteProtocol.isValidPackageName(badPkg))
+        }
+        for (goodPkg in listOf("com.example.app", "org.smarttube.stable", "ru.kinopoisk.tv_1")) {
+            checkEq("[PROTO-029] isValidPackageName accepts '$goodPkg'", true, WebRemoteProtocol.isValidPackageName(goodPkg))
+        }
+
+        // [BUG-079][BUG-082][PROTO-019] WebRemoteProtocol.hasValidImageUpload enforces >=64B floor & structural PNG validity
+        val uploadCheck = WebRemoteProtocol::class.java.declaredMethods.firstOrNull { it.name == "hasValidImageUpload" && it.parameterCount == 2 }
+        check("[BUG-079][BUG-082] WebRemoteProtocol.hasValidImageUpload exists", uploadCheck != null)
+        if (uploadCheck != null) {
+            val tinyPng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0, 0, 0, 0, 0)
+            val zeroPad64 = ByteArray(64).apply { tinyPng.copyInto(this, 0) }
+            val okPng = run {
+                val out = java.io.ByteArrayOutputStream(80)
+                out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+                fun putBe32(b: ByteArray, o: Int, v: Int) { b[o] = (v ushr 24).toByte(); b[o + 1] = (v ushr 16).toByte(); b[o + 2] = (v ushr 8).toByte(); b[o + 3] = v.toByte() }
+                fun chunk(t: String, d: ByteArray) {
+                    val tb = t.toByteArray(Charsets.US_ASCII); val l4 = ByteArray(4); putBe32(l4, 0, d.size)
+                    out.write(l4); out.write(tb); out.write(d)
+                    val c4 = ByteArray(4); putBe32(c4, 0, java.util.zip.CRC32().apply { update(tb); update(d) }.value.toInt()); out.write(c4)
+                }
+                val ihdr = ByteArray(13).apply { putBe32(this, 0, 1); putBe32(this, 4, 1); this[8] = 8; this[9] = 2 }
+                val zOut = java.io.ByteArrayOutputStream(); val def = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
+                try {
+                    def.setInput(byteArrayOf(0, 10, 20, 30)); def.finish(); val b = ByteArray(64)
+                    while (!def.finished()) { val n = def.deflate(b); if (n > 0) zOut.write(b, 0, n) else break }
+                } finally { def.end() }
+                chunk("IHDR", ihdr); chunk("IDAT", zOut.toByteArray()); chunk("IEND", ByteArray(0))
+                out.toByteArray()
+            }
+            checkEq("[BUG-079][BUG-082] 16B PNG rejected by hasValidImageUpload", false, uploadCheck.invoke(WebRemoteProtocol, tinyPng, "a.png"))
+            checkEq("[BUG-079][BUG-082][PROTO-019] 64B magic-only PNG rejected by hasValidImageUpload", false, uploadCheck.invoke(WebRemoteProtocol, zeroPad64, "a.png"))
+            checkEq("[BUG-079][BUG-082][PROTO-019] minimal structural PNG accepted by hasValidImageUpload", true, uploadCheck.invoke(WebRemoteProtocol, okPng, "a.png"))
+        }
+
+        // [BUG-093] AppOrdering.togglePinnedPackage SSOT matches applyDockOp('pin') append order
+        val toggleMethod = AppOrdering::class.java.declaredMethods.firstOrNull { it.name == "togglePinnedPackage" && it.parameterCount == 2 }
+        check("[BUG-093] AppOrdering.togglePinnedPackage SSOT exists", toggleMethod != null)
+        if (toggleMethod != null) {
+            val webPin = AppOrdering.applyDockOp(AppsLayoutState(pinnedPackages = listOf("com.a.one", "com.b.two")), "pin", "com.c.three", "", emptyList())?.pinnedPackages
+            val tvPin = toggleMethod.invoke(AppOrdering, listOf("com.a.one", "com.b.two"), "com.c.three")
+            checkEq("[BUG-093] AppOrdering TV togglePinnedPackage == Web applyDockOp('pin')", webPin, tvPin)
+            checkEq("[BUG-052] togglePinnedPackage rejects trailing newline CTL char pkg", listOf("com.a.one"), toggleMethod.invoke(AppOrdering, listOf("com.a.one"), "com.c.three\n"))
+        }
+
+        // [BUG-094] AppOrdering.applyDockOp enforces MAX_LAYOUT_ITEMS (512) cap
+        val full512 = (1..512).map { "com.app.p$it" }
+        val fullPinLayout = AppsLayoutState(pinnedPackages = full512)
+        checkEq("[BUG-094] applyDockOp rejects 513th pin -> null", null, AppOrdering.applyDockOp(fullPinLayout, "pin", "com.app.overflow", "", emptyList()))
+        checkEq("[BUG-094] applyDockOp allows idempotent re-pin at 512", fullPinLayout, AppOrdering.applyDockOp(fullPinLayout, "pin", "com.app.p1", "", emptyList()))
+        val fullHideLayout = AppsLayoutState(hiddenPackages = full512.toSet())
+        checkEq("[BUG-094] applyDockOp rejects 513th hide -> null", null, AppOrdering.applyDockOp(fullHideLayout, "hide", "com.app.overflow", "", emptyList()))
+    }
+
+    private fun testCc7Bug013ApplyDockOpInvariants() {
+        val baseLayout = AppsLayoutState(
+            dockOrder = listOf("com.a.one", "com.b.two"),
+            pinnedPackages = listOf("com.a.one"),
+            hiddenPackages = setOf("com.hid.secret")
+        )
+        // 1. applyDockOp("move") MUST reject visiblePkgs containing hidden packages (hidden/dockOrder disjointness)
+        checkEq(
+            "[BUG-013] move rejects visiblePkgs containing hidden package",
+            null,
+            AppOrdering.applyDockOp(baseLayout, "move", "com.b.two", "down", listOf("com.a.one", "com.b.two", "com.hid.secret"))
+        )
+        // 2. applyDockOp("move") MUST reject blank, newline, C0/C1/BiDi, and invalid strings in visiblePkgs
+        val badVisibleLists = listOf(
+            listOf("com.a.one", "com.b.two", ""),
+            listOf("com.a.one", "com.b.two", "   "),
+            listOf("com.a.one", "com.b.two", "com.c.three\n"),
+            listOf("com.a.one", "com.b.two", "com.c.three\u0000"),
+            listOf("com.a.one", "com.b.two", "com.c.three\u0085"),
+            listOf("com.a.one", "com.b.two", "com.c.three\u2028"),
+            listOf("com.a.one", "com.b.two", "com.c.three\u202E"),
+            listOf("com.a.one", "com.b.two", "../evil"),
+            listOf("com.a.one", "com.b.two", "nodot"),
+            listOf("com.a.one", "com.b.two", " com.c.three ")
+        )
+        for ((idx, badVis) in badVisibleLists.withIndex()) {
+            checkEq("[BUG-013] move rejects invalid visiblePkgs #$idx", null, AppOrdering.applyDockOp(baseLayout, "move", "com.b.two", "down", badVis))
+        }
+        // 3. applyDockOp("move") MUST reject visiblePkgs.size > 512 and accept exact 512
+        val vis513 = (1..513).map { "com.app.v$it" }
+        checkEq("[BUG-013] move rejects 513 visiblePkgs (> MAX_LAYOUT_ITEMS)", null, AppOrdering.applyDockOp(AppsLayoutState(), "move", "com.app.v2", "up", vis513))
+        val vis512 = (1..512).map { "com.app.v$it" }
+        val moved512 = AppOrdering.applyDockOp(AppsLayoutState(), "move", "com.app.v2", "up", vis512)
+        check("[BUG-013] move accepts valid 512 visiblePkgs", moved512 != null && moved512.dockOrder.size == 512 && moved512.dockOrder[0] == "com.app.v2")
+
+        // 4. applyDockOp("pin") MUST deduplicate pinnedPackages before checking MAX_LAYOUT_ITEMS=512
+        val dupPinned512 = (1..511).map { "com.app.p$it" } + listOf("com.app.p1")
+        val dupLayout = AppsLayoutState(pinnedPackages = dupPinned512)
+        val pinned512th = AppOrdering.applyDockOp(dupLayout, "pin", "com.app.p512", "", emptyList())
+        check("[BUG-013] pin deduplicates before 512 cap check (511 unique + 1 dup allows 512th)", pinned512th != null && pinned512th.pinnedPackages.size == 512 && "com.app.p512" in pinned512th.pinnedPackages, "got=${pinned512th?.pinnedPackages?.size}")
+
+        // 5. applyDockOp("pin") and togglePinnedPackage MUST reject SELF_PACKAGE
+        for (selfPkg in listOf("com.will.ambienthome", "COM.WILL.AMBIENTHOME", " com.will.ambienthome ")) {
+            checkEq("[BUG-013] applyDockOp('pin') rejects SELF_PACKAGE '$selfPkg'", null, AppOrdering.applyDockOp(baseLayout, "pin", selfPkg, "", listOf("com.a.one")))
+            checkEq("[BUG-013] togglePinnedPackage rejects SELF_PACKAGE '$selfPkg'", listOf("com.a.one"), AppOrdering.togglePinnedPackage(listOf("com.a.one"), selfPkg))
+        }
+
+        // 6. C1 / LS / PS / BiDi controls MUST be rejected across applyDockOp and togglePinnedPackage
+        val unicodeControls = listOf('\u0080', '\u0085', '\u009F', '\u2028', '\u2029', '\u202A', '\u202E', '\u2066', '\u2069')
+        for (ctl in unicodeControls) {
+            val badPkg = "com.bad.${ctl}app"
+            for (op in listOf("pin", "unpin", "hide", "unhide")) {
+                checkEq("[BUG-013] applyDockOp('$op') rejects U+${ctl.code.toString(16)}", null, AppOrdering.applyDockOp(baseLayout, op, badPkg, "", listOf("com.a.one")))
+            }
+            checkEq("[BUG-013] togglePinnedPackage rejects U+${ctl.code.toString(16)}", listOf("com.a.one"), AppOrdering.togglePinnedPackage(listOf("com.a.one"), badPkg))
+        }
+    }
+
+    private fun testCc7Bug014MulticastMacSot() {
+        val multicastMacs = listOf(
+            "01:00:5E:00:00:01",
+            "33:33:00:00:00:01",
+            "01:23:45:67:89:AB",
+            "01-23-45-67-89-ab",
+            "0123456789AB",
+            "11:22:33:44:55:66",
+            "FF:00:00:00:00:01",
+            "03:AA:BB:CC:DD:EE",
+            "FD:12:34:56:78:9A"
+        )
+        for (m in multicastMacs) {
+            checkEq("[BUG-014] CustomShortcuts.normalizeMac rejects multicast '$m'", null, CustomShortcuts.normalizeMac(m))
+            checkEq("[BUG-014] CustomShortcuts.isValidMac false for multicast '$m'", false, CustomShortcuts.isValidMac(m))
+            checkEq("[BUG-014] WolTarget.isConfigured false for multicast '$m'", false, WolTarget(mac = m).isConfigured)
+        }
+        val forbiddenCtrlMacs = listOf(
+            "\u2028",
+            "\u2029",
+            "\u2028AA:BB:CC:DD:EE:FF",
+            "AA:BB:CC:DD:EE:FF\u2029",
+            "\u202EAA:BB:CC:DD:EE:FF",
+            "AA:BB:CC:DD:EE:FF\u0085",
+            "\u2066AA:BB:CC:DD:EE:FF"
+        )
+        for (bad in forbiddenCtrlMacs) {
+            checkEq("[BUG-014] CustomShortcuts.normalizeMac rejects Unicode ctrl", null, CustomShortcuts.normalizeMac(bad))
+        }
+        // Verify AppLifecyclePolicy.classifyWolInput inherits SSOT multicast rejection without false Save
+        val policyCls = try { Class.forName("com.will.ambienthome.AppLifecyclePolicyKt") } catch (_: Throwable) { null }
+        val classifyM = policyCls?.declaredMethods?.firstOrNull { it.name == "classifyWolInput" && it.parameterCount == 2 }?.apply { isAccessible = true }
+        if (classifyM != null) {
+            val res1 = classifyM.invoke(null, "01:00:5E:00:00:01", "AA:BB:CC:DD:EE:FF")
+            val res2 = classifyM.invoke(null, "33:33:00:00:00:01", "AA:BB:CC:DD:EE:FF")
+            checkEq("[BUG-014] classifyWolInput rejects IPv4 multicast MAC", "Invalid", res1?.javaClass?.simpleName)
+            checkEq("[BUG-014] classifyWolInput rejects IPv6 multicast MAC", "Invalid", res2?.javaClass?.simpleName)
+        }
+        // Valid unicast MACs remain accepted
+        for ((raw, exp) in listOf(
+            "00:11:22:33:44:55" to "00:11:22:33:44:55",
+            "02-23-45-67-89-aB" to "02:23:45:67:89:AB",
+            "aa:bb:cc:dd:ee:ff" to "AA:BB:CC:DD:EE:FF",
+            "fedcba987654" to "FE:DC:BA:98:76:54"
+        )) {
+            checkEq("[BUG-014] valid unicast '$raw' accepted", exp, CustomShortcuts.normalizeMac(raw))
+            checkEq("[BUG-014] WolTarget.isConfigured true for unicast '$raw'", true, WolTarget(mac = raw).isConfigured)
+        }
+    }
+
+    private fun testCc7Proto008WolMulticastProtocolParity() {
+        // RFC 9542 §2.1: Exhaustive check across all 256 first-octet values (I/G bit = LSB of octet 0)
+        var all256Ok = true
+        var failDetail = ""
+        for (b0 in 0..255) {
+            val mac = "%02X:11:22:33:44:55".format(Locale.US, b0)
+            val isMulticast = (b0 and 0x01) != 0
+            val norm = CustomShortcuts.normalizeMac(mac)
+            val valid = CustomShortcuts.isValidMac(mac)
+            val pkt = CustomShortcuts.buildMagicPacket(mac)
+            val configured = WolTarget(mac = mac).isConfigured
+            if (isMulticast) {
+                if (norm != null || valid || pkt != null || configured) {
+                    all256Ok = false
+                    failDetail = "multicast octet=0x%02X accepted (norm=$norm valid=$valid pkt=${pkt != null} cfg=$configured)".format(Locale.US, b0)
+                    break
+                }
+            } else {
+                if (norm != mac || !valid || pkt == null || pkt.size != 102 || !configured) {
+                    all256Ok = false
+                    failDetail = "unicast octet=0x%02X rejected (norm=$norm valid=$valid pkt=${pkt?.size} cfg=$configured)".format(Locale.US, b0)
+                    break
+                }
+            }
+        }
+        check("[PROTO-008] RFC 9542 §2.1 exhaustive 256 first-octet I/G unicast/multicast parity", all256Ok, failDetail)
+        // Explicit IEEE 802.3 golden vectors
+        for (mcast in listOf("01:00:5E:00:00:01", "01:00:5E:7F:FF:FF", "33:33:00:00:00:01", "33:33:FF:12:34:56", "01:80:C2:00:00:00", "01:80:C2:00:00:0E")) {
+            checkEq("[PROTO-008] golden multicast '$mcast' -> null MagicPacket", null, CustomShortcuts.buildMagicPacket(mcast))
+        }
+        for (ucast in listOf("02:00:00:00:00:01", "00:1A:2B:3C:4D:5E")) {
+            checkEq("[PROTO-008] golden unicast '$ucast' -> 102B MagicPacket", 102, CustomShortcuts.buildMagicPacket(ucast)?.size)
+        }
+    }
+
+    private fun testCc7Bug075BackupCodecWolMacBroadcastAndWarnings() {
+        val base = LauncherState(
+            layout = AppsLayoutState(dockOrder = listOf("com.orig.a"), pinnedPackages = listOf("com.orig.a")),
+            features = FeatureState(
+                bootAutoLaunch = BootAutoLaunchConfig(true, "org.orig.boot"),
+                wol = WolTarget("OrigPC", "AA:BB:CC:DD:EE:FF", "192.168.1.255")
+            )
+        )
+        // 1. Present non-String wol.mac MUST fail closed (return null), matching invalid String MACs
+        for ((lbl, rawJson) in listOf(
+            "int mac" to """{"schemaVersion":3,"wol":{"mac":12345}}""",
+            "bool mac" to """{"schemaVersion":3,"wol":{"mac":true}}""",
+            "null mac" to """{"schemaVersion":3,"wol":{"mac":null}}""",
+            "array mac" to """{"schemaVersion":3,"wol":{"mac":["AA:BB:CC:DD:EE:FF"]}}""",
+            "object mac" to """{"schemaVersion":3,"wol":{"mac":{"v":"AA:BB:CC:DD:EE:FF"}}}"""
+        )) {
+            val root = MiniJson.parseObject(rawJson)!!
+            checkEq("[BUG-075] decodeParsed fails closed on $lbl", null, BackupSchemaCodec.decodeParsed(root, base))
+            val warns = BackupSchemaCodec.collectImportWarningsParsed(root)
+            check("[BUG-075] collectImportWarningsParsed flags wol.mac on $lbl ($warns)", "wol.mac" in warns)
+        }
+        // Valid MAC, absent MAC, and blank MAC still work as documented
+        val absentMac = BackupSchemaCodec.decodeParsed(MiniJson.parseObject("""{"schemaVersion":3,"wol":{"name":"Desk"}}""")!!, base)
+        checkEq("[BUG-075] absent wol.mac preserves base.mac", "AA:BB:CC:DD:EE:FF", absentMac?.features?.wol?.mac)
+        val clearedMac = BackupSchemaCodec.decodeParsed(MiniJson.parseObject("""{"schemaVersion":3,"wol":{"mac":"   "}}""")!!, base)
+        checkEq("[BUG-075] blank wol.mac clears MAC", "", clearedMac?.features?.wol?.mac)
+
+        // 2. Malformed wol.broadcastIp strings and non-Strings behave consistently (sanitize to 255.255.255.255 + warn; absent preserves base)
+        val badBcastStr = MiniJson.parseObject("""{"schemaVersion":3,"wol":{"broadcastIp":"8.8.8.8"}}""")!!
+        val badBcastInt = MiniJson.parseObject("""{"schemaVersion":3,"wol":{"broadcastIp":12345}}""")!!
+        val badBcastArr = MiniJson.parseObject("""{"schemaVersion":3,"wol":{"broadcastIp":["10.0.0.255"]}}""")!!
+        val decStr = BackupSchemaCodec.decodeParsed(badBcastStr, base)
+        val decInt = BackupSchemaCodec.decodeParsed(badBcastInt, base)
+        val decArr = BackupSchemaCodec.decodeParsed(badBcastArr, base)
+        checkEq("[BUG-075] absent broadcastIp preserves base", "192.168.1.255", absentMac?.features?.wol?.broadcastIp)
+        checkEq("[BUG-075] malformed broadcastIp string sanitizes to 255.255.255.255", WolTarget.DEFAULT_BROADCAST, decStr?.features?.wol?.broadcastIp)
+        checkEq("[BUG-075] non-String int broadcastIp sanitizes to 255.255.255.255 consistently", WolTarget.DEFAULT_BROADCAST, decInt?.features?.wol?.broadcastIp)
+        checkEq("[BUG-075] non-String array broadcastIp sanitizes to 255.255.255.255 consistently", WolTarget.DEFAULT_BROADCAST, decArr?.features?.wol?.broadcastIp)
+        checkEq("[BUG-075] malformed broadcastIp string equals non-String fallback", decStr?.features?.wol?.broadcastIp, decInt?.features?.wol?.broadcastIp)
+        val resetBcast = BackupSchemaCodec.decodeParsed(MiniJson.parseObject("""{"schemaVersion":3,"wol":{"broadcastIp":""}}""")!!, base)
+        checkEq("[BUG-075] empty broadcastIp resets to default 255.255.255.255", WolTarget.DEFAULT_BROADCAST, resetBcast?.features?.wol?.broadcastIp)
+
+        // 3. collectImportWarningsParsed emits warnings for corrupt layout, bootAutoLaunch, and wol fields
+        val corruptSections = MiniJson.parseObject(
+            """{
+              "schemaVersion": 3,
+              "layout": {"pinnedPackages": "not-list", "dockOrder": 42, "hiddenPackages": {}},
+              "bootAutoLaunch": {"enabled": "yes", "packageName": 999},
+              "wol": {"name": 42, "broadcastIp": 12345}
+            }"""
+        )!!
+        val wCorrupt = BackupSchemaCodec.collectImportWarningsParsed(corruptSections)
+        for (expectedWarn in listOf(
+            "layout.pinnedPackages", "layout.dockOrder", "layout.hiddenPackages",
+            "bootAutoLaunch.enabled", "bootAutoLaunch.packageName",
+            "wol.name", "wol.broadcastIp"
+        )) {
+            check("[BUG-075] warnings contain '$expectedWarn' (got=$wCorrupt)", expectedWarn in wCorrupt)
+        }
+
+        // Invalid string bootAutoLaunch.packageName and corrupt list entries emit warnings
+        val badBootAndList = MiniJson.parseObject(
+            """{
+              "schemaVersion": 3,
+              "layout": {"pinnedPackages": ["com.a.one", 123], "dockOrder": ["../evil"], "hiddenPackages": ["com.will.ambienthome"]},
+              "bootAutoLaunch": {"enabled": true, "packageName": "not valid!!"}
+            }"""
+        )!!
+        val wBadEntries = BackupSchemaCodec.collectImportWarningsParsed(badBootAndList)
+        for (expectedWarn in listOf("layout.pinnedPackages", "layout.dockOrder", "layout.hiddenPackages", "bootAutoLaunch.packageName")) {
+            check("[BUG-075] corrupt list/boot entries warn '$expectedWarn' (got=$wBadEntries)", expectedWarn in wBadEntries)
+        }
+        val selfBootRoot = MiniJson.parseObject("""{"schemaVersion":3,"bootAutoLaunch":{"enabled":true,"packageName":"COM.WILL.AMBIENTHOME"}}""")!!
+        check("[BUG-075] self-package bootAutoLaunch warns bootAutoLaunch.packageName", "bootAutoLaunch.packageName" in BackupSchemaCodec.collectImportWarningsParsed(selfBootRoot))
+
+        // Clean encoded backup MUST produce 0 warnings
+        val cleanRoot = MiniJson.parseObject(BackupSchemaCodec.encode(base))!!
+        checkEq("[BUG-075] clean encoded backup emits 0 warnings", emptyList<String>(), BackupSchemaCodec.collectImportWarningsParsed(cleanRoot))
+    }
+
+    private fun testCc7Bug076BackupCodecSelfPackageStrip() {
+        val rawSelfJson = """{
+          "schemaVersion": 3,
+          "layout": {
+            "pinnedPackages": ["com.will.ambienthome", "COM.WILL.AMBIENTHOME", " com.will.ambienthome ", "com.a.one", "com.will.ambienthome.shortcut.wol"],
+            "dockOrder": ["COM.WILL.AMBIENTHOME", "com.a.one", "com.will.ambienthome"],
+            "hiddenPackages": ["com.will.ambienthome", "COM.WILL.AMBIENTHOME", "com.h.two"]
+          }
+        }"""
+        val decoded = BackupSchemaCodec.decodeParsed(MiniJson.parseObject(rawSelfJson)!!, LauncherState())
+        check("[BUG-076] decodeParsed succeeds while stripping SELF_PACKAGE", decoded != null)
+        if (decoded != null) {
+            checkEq("[BUG-076] decodeLayout strips SELF_PACKAGE (case-insensitive) from pinnedPackages", listOf("com.a.one", "com.will.ambienthome.shortcut.wol"), decoded.layout.pinnedPackages)
+            checkEq("[BUG-076] decodeLayout strips SELF_PACKAGE (case-insensitive) from dockOrder", listOf("com.a.one"), decoded.layout.dockOrder)
+            checkEq("[BUG-076] decodeLayout strips SELF_PACKAGE from hiddenPackages", setOf("com.h.two"), decoded.layout.hiddenPackages)
+        }
+
+        // Dirty fallback base with SELF_PACKAGE MUST also be stripped when partial layout omits pinned/dock
+        val dirtyBase = LauncherState(
+            layout = AppsLayoutState(
+                dockOrder = listOf("com.will.ambienthome", "com.b.two"),
+                pinnedPackages = listOf("COM.WILL.AMBIENTHOME", "com.b.two"),
+                hiddenPackages = setOf("com.will.ambienthome")
+            )
+        )
+        val partialDec = BackupSchemaCodec.decodeParsed(MiniJson.parseObject("""{"schemaVersion":3,"layout":{"hiddenPackages":["com.h.three"]}}""")!!, dirtyBase)
+        checkEq("[BUG-076] partial decodeLayout strips SELF_PACKAGE from fallback pinnedPackages", listOf("com.b.two"), partialDec?.layout?.pinnedPackages)
+        checkEq("[BUG-076] partial decodeLayout strips SELF_PACKAGE from fallback dockOrder", listOf("com.b.two"), partialDec?.layout?.dockOrder)
+
+        // mergeRestoredState strips SELF_PACKAGE (case-insensitive & padded) from pinnedPackages, dockOrder, hiddenPackages
+        val dirtyRestored = LauncherState(
+            layout = AppsLayoutState(
+                dockOrder = listOf("com.will.ambienthome", "COM.WILL.AMBIENTHOME", " com.will.ambienthome ", "com.a.one"),
+                pinnedPackages = listOf("COM.WILL.AMBIENTHOME", "com.will.ambienthome", "com.a.one"),
+                hiddenPackages = setOf("com.will.ambienthome", "com.h.one")
+            )
+        )
+        val merged = BackupSchemaCodec.mergeRestoredState(dirtyRestored, LauncherState())
+        checkEq("[BUG-076] mergeRestoredState strips SELF_PACKAGE from pinnedPackages", listOf("com.a.one"), merged.layout.pinnedPackages)
+        checkEq("[BUG-076] mergeRestoredState strips SELF_PACKAGE from dockOrder", listOf("com.a.one"), merged.layout.dockOrder)
+        checkEq("[BUG-076] mergeRestoredState strips SELF_PACKAGE from hiddenPackages", setOf("com.h.one"), merged.layout.hiddenPackages)
+
+        // sanitizePackageList maxItems<=0 boundary
+        checkEq("[BUG-076] sanitizePackageList(maxItems=0) empty", emptyList<String>(), BackupSchemaCodec.sanitizePackageList(listOf("com.a.one"), maxItems = 0))
+        checkEq("[BUG-076] sanitizePackageList(maxItems=-5) empty", emptyList<String>(), BackupSchemaCodec.sanitizePackageList(listOf("com.a.one"), maxItems = -5))
+
+        // AppOrdering.applyDockOp("move") & isValidVisibleMoveList MUST reject SELF_PACKAGE (case-insensitive)
+        checkEq(
+            "[BUG-076] applyDockOp('move') rejects com.will.ambienthome target",
+            null,
+            AppOrdering.applyDockOp(AppsLayoutState(), "move", "com.will.ambienthome", "down", listOf("com.will.ambienthome", "com.a.one"))
+        )
+        checkEq(
+            "[BUG-076] applyDockOp('move') rejects COM.WILL.AMBIENTHOME target",
+            null,
+            AppOrdering.applyDockOp(AppsLayoutState(), "move", "COM.WILL.AMBIENTHOME", "down", listOf("COM.WILL.AMBIENTHOME", "com.a.one"))
+        )
+        checkEq(
+            "[BUG-076] applyDockOp('move') rejects padded self target",
+            null,
+            AppOrdering.applyDockOp(AppsLayoutState(), "move", " com.will.ambienthome ", "down", listOf("com.will.ambienthome", "com.a.one"))
+        )
+        checkEq(
+            "[BUG-076] applyDockOp('move') rejects COM.WILL.AMBIENTHOME in visiblePkgs",
+            null,
+            AppOrdering.applyDockOp(AppsLayoutState(), "move", "com.a.one", "down", listOf("com.a.one", "com.b.two", "COM.WILL.AMBIENTHOME"))
+        )
+        checkEq(
+            "[BUG-076] applyDockOp('move') rejects com.will.ambienthome in visiblePkgs",
+            null,
+            AppOrdering.applyDockOp(AppsLayoutState(), "move", "com.a.one", "down", listOf("com.a.one", "com.b.two", "com.will.ambienthome"))
+        )
+        val pinnedSelfLayout = AppsLayoutState(pinnedPackages = listOf("com.will.ambienthome", "com.a.one"))
+        checkEq(
+            "[BUG-076] pinned com.will.ambienthome cannot be moved into dockOrder/pinnedPackages",
+            null,
+            AppOrdering.applyDockOp(pinnedSelfLayout, "move", "com.will.ambienthome", "down", listOf("com.will.ambienthome", "com.a.one"))
+        )
+        checkEq(
+            "[BUG-076] moving peer with pinned com.will.ambienthome in visiblePkgs rejected",
+            null,
+            AppOrdering.applyDockOp(pinnedSelfLayout, "move", "com.a.one", "up", listOf("com.will.ambienthome", "com.a.one"))
+        )
+        val cleanMoveWithDirtyPinned = AppOrdering.applyDockOp(
+            AppsLayoutState(pinnedPackages = listOf("COM.WILL.AMBIENTHOME", "com.a.one", "com.b.two")),
+            "move", "com.a.one", "down", listOf("com.a.one", "com.b.two")
+        )
+        check(
+            "[BUG-076] move strips offscreen SELF_PACKAGE from pinnedPackages",
+            cleanMoveWithDirtyPinned != null &&
+                cleanMoveWithDirtyPinned.pinnedPackages == listOf("com.b.two", "com.a.one") &&
+                cleanMoveWithDirtyPinned.dockOrder == listOf("com.b.two", "com.a.one"),
+            "got=$cleanMoveWithDirtyPinned"
+        )
+        for (op in listOf("pin", "unpin", "hide", "unhide")) {
+            for (selfPkg in listOf("com.will.ambienthome", "COM.WILL.AMBIENTHOME", " com.will.ambienthome ")) {
+                checkEq("[BUG-076] applyDockOp('$op') rejects SELF_PACKAGE '$selfPkg'", null, AppOrdering.applyDockOp(pinnedSelfLayout, op, selfPkg, "", listOf("com.a.one")))
+            }
+        }
+        val wolMove = AppOrdering.applyDockOp(AppsLayoutState(), "move", "com.will.ambienthome.shortcut.wol", "down", listOf("com.will.ambienthome.shortcut.wol", "com.a.one"))
+        checkEq("[BUG-076] virtual WOL shortcut still moves normally", listOf("com.a.one", "com.will.ambienthome.shortcut.wol"), wolMove?.dockOrder)
+    }
+
+    private fun testCc7Sec038SanitizeTextLinearCombiningMarks() {
+        // Warm up Normalizer, sanitizeAndTruncateText & BackupSchemaCodec classloading/JIT on benign short input
+        repeat(5) { sanitizeAndTruncateText("Москва и\u0306 a\u0302\u0301", 64) }
+        repeat(3) { BackupSchemaCodec.decodeParsed(MiniJson.parseObject("""{"schemaVersion":3,"wol":{"name":"PC","mac":"","broadcastIp":"255.255.255.255"},"weather":{"cityName":"M","latitude":55.0,"longitude":37.0}}""")!!, LauncherState()) }
+
+        // Legitimate NFC composition, combining marks, and Int.MAX_VALUE cap guard preserved
+        checkEq("[SEC-038] NFD Russian short-i composes to NFC", "й", sanitizeAndTruncateText("и\u0306", 16))
+        checkEq("[SEC-038] NFD Vietnamese stacked marks compose to NFC", "ấ", sanitizeAndTruncateText("a\u0302\u0301", 16))
+        checkEq("[SEC-038] NFD at exact 32-char boundary preserves composed char", "А".repeat(31) + "й", sanitizeAndTruncateText("А".repeat(31) + "и\u0306", 32))
+        val maxValRes = try { sanitizeAndTruncateText("hello", Int.MAX_VALUE) } catch (t: Throwable) { "THREW:${t.javaClass.simpleName}" }
+        checkEq("[SEC-038] sanitizeAndTruncateText(Int.MAX_VALUE) does not overflow StringBuilder", "hello", maxValRes)
+        val nearMaxRes = try { sanitizeAndTruncateText("hello", Int.MAX_VALUE - 5) } catch (t: Throwable) { "THREW:${t.javaClass.simpleName}" }
+        checkEq("[SEC-038] sanitizeAndTruncateText(Int.MAX_VALUE-5) does not overflow", "hello", nearMaxRes)
+
+        // Adversarial O(N^2) Normalizer DoS payload: alternating CCC=230 (\u0300) + CCC=220 (\u0323) -> 40,000+ combining marks!
+        val marks40k = "a" + "\u0300\u0323".repeat(20_000)
+        val t0 = System.nanoTime()
+        val res40k = sanitizeAndTruncateText(marks40k, 32)
+        val ms40k = (System.nanoTime() - t0) / 1_000_000L
+        check("[SEC-038] 40k combining-mark sanitizeAndTruncateText completes in <10ms (got ${ms40k}ms)", ms40k < 10L, "ms=$ms40k")
+        check("[SEC-038] 40k combining-mark output length bounded <= 32 (got ${res40k.length})", res40k.length <= 32)
+
+        val marks60k = "\u0300\u0323".repeat(25_000)
+        val t1 = System.nanoTime()
+        val res60k = sanitizeAndTruncateText(marks60k, 64)
+        val ms60k = (System.nanoTime() - t1) / 1_000_000L
+        check("[SEC-038] 50k pure combining-mark sanitizeAndTruncateText completes in <10ms (got ${ms60k}ms)", ms60k < 10L, "ms=$ms60k")
+        check("[SEC-038] 50k pure combining-mark output bounded <= 64 (got ${res60k.length})", res60k.length <= 64)
+
+        // Full BackupSchemaCodec.decodeParsed on ~180 KiB hostile wol.name + weather.cityName completes in <10ms
+        val backupJson = MiniJson.stringify(
+            mapOf(
+                "schemaVersion" to 3,
+                "wol" to mapOf("name" to marks40k, "mac" to "", "broadcastIp" to "255.255.255.255"),
+                "weather" to mapOf("cityName" to ("M" + "\u0300\u0323".repeat(15_000)), "latitude" to 55.75, "longitude" to 37.61)
+            )
+        )
+        check("[SEC-038] hostile backup fits <= 256 KiB", backupJson.toByteArray(Charsets.UTF_8).size <= 262_144)
+        val parsedRoot = MiniJson.parseObject(backupJson)!!
+        val t2 = System.nanoTime()
+        val decoded = BackupSchemaCodec.decodeParsed(parsedRoot, LauncherState())
+        val decodeMs = (System.nanoTime() - t2) / 1_000_000L
+        check("[SEC-038] hostile 160-256 KiB backup decodeParsed completes in <10ms (got ${decodeMs}ms)", decodeMs < 10L, "ms=$decodeMs")
+        check("[SEC-038] hostile backup decoded cleanly without OOM/ANR", decoded != null && decoded.features.wol.name.length <= 32 && decoded.features.weather.cityName.length <= 64)
+    }
+
+    private fun testCc7Bug074TogglePinnedPackageSsot() {
+        val base = listOf("com.a.one")
+        val layout = AppsLayoutState(pinnedPackages = base)
+        val invalidPkgs = listOf(
+            "nodot",
+            "../evil",
+            "123.456",
+            "com.app.foo;id",
+            "com." + "a".repeat(500),
+            "\u2000com.example.app\u2000",
+            "com.example.app\u00A0",
+            "\tcom.example.app",
+            "com.will.ambienthome",
+            "COM.WILL.AMBIENTHOME",
+            " com.will.ambienthome ",
+            "com.bad.\u202Eapp",
+            ""
+        )
+        for (bad in invalidPkgs) {
+            checkEq("[BUG-074] applyDockOp('pin') rejects '$bad'", null, AppOrdering.applyDockOp(layout, "pin", bad, "", emptyList()))
+            checkEq("[BUG-074] togglePinnedPackage rejects '$bad' identically to Web", base, AppOrdering.togglePinnedPackage(base, bad))
+        }
+
+        // ASCII space trimming matches applyDockOp('pin') & BackupSchemaCodec.sanitizePackageName
+        val webTrim = AppOrdering.applyDockOp(layout, "pin", " com.b.two ", "", emptyList())?.pinnedPackages
+        val tvTrim = AppOrdering.togglePinnedPackage(base, " com.b.two ")
+        checkEq("[BUG-074] ASCII space trimmed valid pkg matches Web", listOf("com.a.one", "com.b.two"), tvTrim)
+        checkEq("[BUG-074] TV == Web SSOT on padded valid pkg", webTrim, tvTrim)
+
+        // Base list sanitization strips corrupt/self entries BEFORE MAX_LAYOUT_ITEMS=512 check
+        val dirtyBase = listOf("com.will.ambienthome", "COM.WILL.AMBIENTHOME", "nodot", "../evil", "com.a.one", "com.a.one", "\u2000com.bad.ws")
+        checkEq("[BUG-074] togglePinnedPackage sanitizes corrupt/self base entries on pin", listOf("com.a.one", "com.b.two"), AppOrdering.togglePinnedPackage(dirtyBase, "com.b.two"))
+        checkEq("[BUG-074] togglePinnedPackage sanitizes corrupt/self base entries on rejected pkg", listOf("com.a.one"), AppOrdering.togglePinnedPackage(dirtyBase, "nodot"))
+
+        val valid511PlusDirty = (1..511).map { "com.app.p$it" } + listOf("com.will.ambienthome", "nodot", "../evil", "com.app.p1")
+        val after512 = AppOrdering.togglePinnedPackage(valid511PlusDirty, "com.app.p512")
+        check("[BUG-074] base sanitization before MAX_LAYOUT_ITEMS allows 512th valid pkg (size=${after512.size})", after512.size == 512 && "com.app.p512" in after512 && "com.will.ambienthome" !in after512)
+        val after513 = AppOrdering.togglePinnedPackage(after512, "com.app.p513")
+        checkEq("[BUG-074] 513th valid pkg capped at MAX_LAYOUT_ITEMS=512", 512, after513.size)
+        check("[BUG-074] unpin works cleanly at cap", "com.app.p1" !in AppOrdering.togglePinnedPackage(after512, "com.app.p1"))
+
+        // Virtual WOL shortcut remains valid and toggleable
+        checkEq("[BUG-074] virtual WOL shortcut allowed", listOf("com.a.one", CustomShortcuts.WOL_PACKAGE), AppOrdering.togglePinnedPackage(base, CustomShortcuts.WOL_PACKAGE))
+    }
+
+    private fun testCc7Sec037UnicodeBidiSanitizationAndBootTrigger() {
+        fun hasBadUnicode(s: String): Boolean {
+            var i = 0
+            while (i < s.length) {
+                val ch = s[i]
+                val c = ch.code
+                if (c < 0x20 || c == 0x7F || c in 0x80..0x9F || c == 0x2028 || c == 0x2029 || c in 0x202A..0x202E || c in 0x2066..0x2069) return true
+                if (ch.isHighSurrogate()) {
+                    if (i + 1 >= s.length || !s[i + 1].isLowSurrogate()) return true
+                    i += 2
+                } else if (ch.isLowSurrogate()) {
+                    return true
+                } else {
+                    i++
+                }
+            }
+            return false
+        }
+
+        // 1. SystemStatus.cleanSsid: BiDi/C1/LS/PS/lone-surrogate stripping prior to sentinel checks + length cap
+        checkEq("[SEC-037] cleanSsid BiDi RLO cannot bypass <unknown ssid>", "", SystemStatus.cleanSsid("\"\u202E<unknown ssid>\""))
+        checkEq("[SEC-037] cleanSsid C1 NEL cannot bypass 0x", "", SystemStatus.cleanSsid("\"\u00850x\""))
+        checkEq("[SEC-037] cleanSsid LS/PS cannot bypass <unknown ssid>", "", SystemStatus.cleanSsid("\"\u2028<unknown\u2029 ssid>\""))
+        checkEq("[SEC-037] cleanSsid strips lone high surrogate", "WiFi", SystemStatus.cleanSsid("\"\uD800WiFi\""))
+        checkEq("[SEC-037] cleanSsid strips outer lone surrogate around sentinel", "", SystemStatus.cleanSsid("\uD800\"<unknown ssid>\"\uDC00"))
+        val longHostileSsid = SystemStatus.cleanSsid("\"\u202E\u0085\u2028\u2066\uD800" + "A".repeat(200) + "\"")
+        check("[SEC-037] cleanSsid strips forbidden/BiDi/surrogates and caps <=64 (len=${longHostileSsid.length})", longHostileSsid.length in 1..64 && !hasBadUnicode(longHostileSsid) && !longHostileSsid.startsWith("\""))
+        checkEq("[SEC-037] cleanSsid preserves valid emoji SSID", "\uD83D\uDE00WiFi", SystemStatus.cleanSsid("\"\uD83D\uDE00WiFi\""))
+
+        // 2. DiagnosticsSnapshot.formatHardwareLine: BiDi/C1/surrogate stripping prior to '?' sentinel + length cap
+        val bidiQuestionGov = DiagnosticsSnapshot(null, 0L, 0L, 0L, "\u202E?", 0, 0, SystemStatus()).formatHardwareLine()
+        check("[SEC-037] formatHardwareLine BiDi RLO cannot bypass '?' sentinel ($bidiQuestionGov)", !bidiQuestionGov.contains("CPU") && !hasBadUnicode(bidiQuestionGov))
+        val hostileGov = DiagnosticsSnapshot(null, 0L, 0L, 0L, "\u202E\u0085\u2028\u2069\uD800" + "g".repeat(500), 1200, 0, SystemStatus()).formatHardwareLine()
+        check("[SEC-037] formatHardwareLine strips forbidden/BiDi/surrogates & caps cpuGov ($hostileGov)", hostileGov.length < 80 && !hasBadUnicode(hostileGov))
+
+        // 3. BootAutoLaunch.bannerText: BiDi/C1/LS/PS/surrogate stripping + grapheme-safe length cap
+        val hostileBanner = BootAutoLaunch.bannerText("\u202E\u0085\u2028\u2029\u2066\uD800" + "A".repeat(2000), 3, false)
+        check("[SEC-037] bannerText strips forbidden/BiDi/surrogates & caps length (len=${hostileBanner.length})", hostileBanner.length < 160 && !hasBadUnicode(hostileBanner))
+        val onlyBidiBanner = BootAutoLaunch.bannerText("\u202E\u0085\u2028\uDC00\uD800", 2, true)
+        check("[SEC-037] bannerText pure BiDi/lone-surrogates falls back to приложение ($onlyBidiBanner)", onlyBidiBanner.contains("приложение") && !hasBadUnicode(onlyBidiBanner))
+
+        // 4. BootAutoLaunch.shouldTrigger validates packageName and bootId
+        val okCfg = BootAutoLaunchConfig(enabled = true, packageName = "org.smarttube.stable", lastHandledBootId = "boot-1")
+        checkEq("[SEC-037] shouldTrigger rejects SELF+DEL", false, BootAutoLaunch.shouldTrigger("boot-2", okCfg.copy(packageName = "com.will.ambienthome\u007F")))
+        checkEq("[SEC-037] shouldTrigger rejects SELF+RLO", false, BootAutoLaunch.shouldTrigger("boot-2", okCfg.copy(packageName = "\u202Ecom.will.ambienthome")))
+        checkEq("[SEC-037] shouldTrigger rejects invalid packageName 'nodot'", false, BootAutoLaunch.shouldTrigger("boot-2", okCfg.copy(packageName = "nodot")))
+        checkEq("[SEC-037] shouldTrigger rejects traversal packageName", false, BootAutoLaunch.shouldTrigger("boot-2", okCfg.copy(packageName = "../evil")))
+        checkEq("[SEC-037] shouldTrigger rejects DEL bootId", false, BootAutoLaunch.shouldTrigger("\u007F", okCfg))
+        checkEq("[SEC-037] shouldTrigger rejects RLO bootId", false, BootAutoLaunch.shouldTrigger("\u202Eboot-2", okCfg))
+        checkEq("[SEC-037] shouldTrigger rejects NUL bootId", false, BootAutoLaunch.shouldTrigger("boot-2\u0000", okCfg))
+        checkEq("[SEC-037] shouldTrigger rejects embedded newline bootId", false, BootAutoLaunch.shouldTrigger("boot\n2", okCfg))
+        checkEq("[SEC-037] shouldTrigger rejects lone surrogate bootId", false, BootAutoLaunch.shouldTrigger("boot-\uD800", okCfg))
+        checkEq("[SEC-037] shouldTrigger rejects oversized bootId", false, BootAutoLaunch.shouldTrigger("b".repeat(200), okCfg))
+        checkEq("[SEC-037] shouldTrigger still accepts valid UUID + pkg", true, BootAutoLaunch.shouldTrigger("550e8400-e29b-41d4-a716-446655440000\n", okCfg))
+    }
+
+    private fun testCc7Sec039CustomShortcutsLanOnlyBroadcast() {
+        // Direct unit tests for normalizeLanBroadcastIpOrNull (valid LAN + limited broadcast + empty)
+        checkEq("[SEC-039] normalizeLanBroadcastIpOrNull('') -> 255.255.255.255", "255.255.255.255", CustomShortcuts.normalizeLanBroadcastIpOrNull(""))
+        checkEq("[SEC-039] normalizeLanBroadcastIpOrNull('   ') -> 255.255.255.255", "255.255.255.255", CustomShortcuts.normalizeLanBroadcastIpOrNull("   "))
+        for (okIp in listOf("255.255.255.255", "192.168.1.255", "10.0.0.255", "172.16.0.255", "172.31.255.255", "169.254.255.255", " 192.168.0.255 ")) {
+            val exp = okIp.trim()
+            checkEq("[SEC-039] normalizeLanBroadcastIpOrNull accepts LAN '$okIp'", exp, CustomShortcuts.normalizeLanBroadcastIpOrNull(okIp))
+            checkEq("[SEC-039] normalizeBroadcastIp accepts LAN '$okIp'", exp, CustomShortcuts.normalizeBroadcastIp(okIp))
+            checkEq("[SEC-039] normalizeLanBroadcastIp accepts LAN '$okIp'", exp, CustomShortcuts.normalizeLanBroadcastIp(okIp))
+        }
+
+        // Rejected ranges across ALL public WoL IPv4 helpers: 0/8, WAN, loopback, multicast 224/4, reserved 240/4, CGNAT, base network-zero IDs
+        val rejectedIps = listOf(
+            "0.0.0.0", "0.0.0.1", "0.1.2.3",
+            "1.0.0.255", "8.8.8.8", "1.1.1.1", "100.64.0.255", "192.0.2.255",
+            "127.0.0.1", "127.255.255.255",
+            "224.0.0.1", "239.255.255.250",
+            "240.0.0.1", "254.0.0.1", "255.255.255.254",
+            "10.0.0.0", "172.16.0.0", "192.168.0.0", "169.254.0.0"
+        )
+        for (bad in rejectedIps) {
+            checkEq("[SEC-039] normalizeLanBroadcastIpOrNull rejects '$bad'", null, CustomShortcuts.normalizeLanBroadcastIpOrNull(bad))
+            checkEq("[SEC-039] normalizeBroadcastIp rejects '$bad' -> default", CustomShortcuts.DEFAULT_BROADCAST, CustomShortcuts.normalizeBroadcastIp(bad))
+            checkEq("[SEC-039] normalizeLanBroadcastIp rejects '$bad' -> default", CustomShortcuts.DEFAULT_BROADCAST, CustomShortcuts.normalizeLanBroadcastIp(bad))
+            checkEq("[SEC-039] deriveSubnetBroadcast rejects '$bad'", null, CustomShortcuts.deriveSubnetBroadcast(bad))
+        }
+
+        // deriveSubnetBroadcast accepts valid LAN host IPs only
+        checkEq("[SEC-039] deriveSubnetBroadcast 192.168.1.42 -> 192.168.1.255", "192.168.1.255", CustomShortcuts.deriveSubnetBroadcast("192.168.1.42"))
+        checkEq("[SEC-039] deriveSubnetBroadcast 10.1.2.3 -> 10.1.2.255", "10.1.2.255", CustomShortcuts.deriveSubnetBroadcast("10.1.2.3"))
+        checkEq("[SEC-039] deriveSubnetBroadcast 172.20.5.9 -> 172.20.5.255", "172.20.5.255", CustomShortcuts.deriveSubnetBroadcast("172.20.5.9"))
+        checkEq("[SEC-039] deriveSubnetBroadcast 169.254.4.5 -> 169.254.4.255", "169.254.4.255", CustomShortcuts.deriveSubnetBroadcast("169.254.4.5"))
     }
 }

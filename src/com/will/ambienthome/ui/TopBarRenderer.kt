@@ -10,6 +10,7 @@ import com.will.ambienthome.model.SystemStatus
 import com.will.ambienthome.model.TopAction
 import com.will.ambienthome.model.WeatherIcon
 import com.will.ambienthome.model.WeatherSnapshot
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -25,6 +26,8 @@ internal class TopBarRenderer(
 ) {
 
     private val panelBmpPaint = Paint()
+    private val scrimBmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val scrimDstRect = RectF()
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val clockTimePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         typeface = tfLight
@@ -34,6 +37,7 @@ internal class TopBarRenderer(
     }
     private val actionRects = Array(TopAction.entries.size) { RectF() }
     private val visibleList = ArrayList<TopAction>(TopAction.entries.size)
+    private val tmpActionWidths = ArrayList<Float>(TopAction.entries.size)
 
     private var cachedWifiLabel: String = "Нет сети"
     private var cachedWifiLabelW: Float = 0f
@@ -51,6 +55,17 @@ internal class TopBarRenderer(
     private var lastClockDate: String = ""
     private var lastClockU: Float = -1f
     private var lastClockViewW: Int = -1
+    private var lastClockViewH: Int = -1
+
+    private var lastLayoutW: Int = -1
+    private var lastLayoutH: Int = -1
+    private var lastLayoutShowClock: Boolean = false
+    private var lastLayoutU: Float = -1f
+    private var lastLayoutClockRight: Float = -1f
+    private var lastLayoutVisMask: Int = -1
+    private var lastLayoutWifiW: Float = -1f
+    private var lastLayoutWeatherW: Float = -1f
+    private var lastLayoutSleepW: Float = -1f
 
     private var cachedTipSpec: UiDesignSpec.RectSpec = UiDesignSpec.RectSpec.EMPTY
     private var lastTipW: Int = 0
@@ -59,6 +74,10 @@ internal class TopBarRenderer(
     private var lastTipBmpW: Int = 0
     private var lastTipClockRight: Float = -1f
     private var lastTipAnchorLeft: Float = -1f
+    private var lastTipAnchorRight: Float = -1f
+    private var lastTipAnchorTop: Float = -1f
+    private var lastTipAnchorBottom: Float = -1f
+    private var lastTipU: Float = -1f
 
     fun syncLabels(
         u: Float,
@@ -66,10 +85,11 @@ internal class TopBarRenderer(
         weather: WeatherSnapshot?,
         sleepBadge: String
     ) {
+        if (lastClockU > 0f && lastClockU != u) resetClockBounds()
         textPaint.typeface = tfMedium
         textPaint.textSize = 20.5f * u
         textPaint.fontFeatureSettings = null
-        cachedWifiLabel = UiVectorIcons.ellipsize(status.shortLabel, textPaint, 185f * u)
+        cachedWifiLabel = UiVectorIcons.ellipsize(status.shortLabel, textPaint, 166f * u)
         cachedWifiLabelW = textPaint.measureText(cachedWifiLabel)
         textPaint.fontFeatureSettings = "tnum"
         cachedWeatherLabel = weather?.pillTempText.orEmpty()
@@ -94,47 +114,83 @@ internal class TopBarRenderer(
     fun actionAt(index: Int): TopAction =
         visibleList.getOrElse(index) { TopAction.LAUNCHER_SETTINGS }
 
+    fun indexOfAction(action: TopAction): Int = visibleList.indexOf(action)
+
     fun clockRightBoundX(w: Int, h: Int, showClock: Boolean): Float {
-        if (!showClock) return 0f
+        if (!showClock || w <= 0 || h <= 0) return 0f
         val u = UiDesignSpec.scaleUnit(h)
+        if (lastClockViewW > 0 && (lastClockViewW != w || lastClockViewH != h || lastClockU != u)) {
+            resetClockBounds()
+        }
         val sx = UiDesignSpec.safeMarginX(w, u)
-        return max(lastClockRightX, sx + 360f * u)
+        val defaultRight = sx + minOf(360f * u, max(0f, w - 2f * sx))
+        return max(lastClockRightX, defaultRight).coerceAtMost(max(sx, w - sx))
+    }
+
+    private fun resetClockBounds() {
+        lastClockRightX = 0f
+        lastClockTime = ""
+        lastClockDate = ""
+        lastClockU = -1f
+        lastClockViewW = -1
+        lastClockViewH = -1
     }
 
     fun draw(canvas: Canvas, frame: HomeRenderFrame, u: Float) {
-        updateActionRects(frame.width, frame.height, u)
         if (frame.showClock) {
             drawTopClock(canvas, frame.width, frame.height, frame.timeText, frame.dateText, frame.chromeAlpha, frame.nightActive, u)
         }
+        updateActionRects(frame.width, frame.height, frame.showClock, u)
         drawActionButtons(canvas, frame, u)
         drawTooltip(canvas, frame.width, frame.height, frame.nav, frame.showClock, frame.chromeAlpha, u)
     }
 
-    fun hitTest(x: Float, y: Float, frame: HomeRenderFrame, u: Float): HomeRenderer.HitTarget? {
-        if (!x.isFinite() || !y.isFinite()) return null
-        updateActionRects(frame.width, frame.height, u)
+    fun hitTest(x: Float, y: Float, frame: HomeRenderFrame, u: Float): HomeHitTarget? {
+        if (!x.isFinite() || !y.isFinite() || visibleList.isEmpty()) return null
+        updateActionRects(frame.width, frame.height, frame.showClock, u)
         for (i in visibleList.indices) {
             val action = visibleList[i]
             if (actionRects[action.ordinal].contains(x, y)) {
-                return HomeRenderer.HitTarget.TopButton(i, action)
+                return HomeHitTarget.TopButton(i, action)
             }
         }
         return null
     }
 
-    private fun updateActionRects(w: Int, h: Int, u: Float) {
+    private fun updateActionRects(w: Int, h: Int, showClock: Boolean, u: Float) {
+        val clockRight = if (showClock) clockRightBoundX(w, h, true) else 0f
+        var visMask = 0
+        for (a in visibleList) visMask = visMask or (1 shl a.ordinal)
+        if (lastLayoutW == w && lastLayoutH == h && lastLayoutShowClock == showClock && lastLayoutU == u &&
+            lastLayoutClockRight == clockRight && lastLayoutVisMask == visMask &&
+            lastLayoutWifiW == cachedWifiLabelW && lastLayoutWeatherW == cachedWeatherLabelW && lastLayoutSleepW == cachedSleepLabelW
+        ) return
+
         val sx = UiDesignSpec.safeMarginX(w, u)
-        val sy = UiDesignSpec.safeMarginY(h, u)
         val btnH = 54f * u
         val gap = 12f * u
-        var cursorRight = max(sx, w - sx)
-        for (i in visibleList.lastIndex downTo 0) {
-            val action = visibleList[i]
-            val btnW = buttonWidth(action, btnH, u)
-            val left = cursorRight - btnW
-            actionRects[action.ordinal].set(left, sy, cursorRight, sy + btnH)
-            cursorRight = left - gap
+        val rightEdge = max(sx, w - sx)
+        val minLeft = if (showClock) max(sx, clockRight + 14f * u) else sx
+        val availW = (rightEdge - minLeft).coerceAtLeast(btnH)
+        var nonWifiW = gap * (visibleList.size - 1).coerceAtLeast(0)
+        for (a in visibleList) {
+            if (a != TopAction.WIFI) nonWifiW += buttonWidth(a, btnH, u)
         }
+        val wifiBudget = (availW - nonWifiW).coerceAtLeast(btnH)
+        tmpActionWidths.clear()
+        for (a in visibleList) {
+            val rawW = buttonWidth(a, btnH, u)
+            tmpActionWidths.add(if (a == TopAction.WIFI) rawW.coerceAtMost(wifiBudget).coerceAtLeast(btnH) else rawW)
+        }
+        val layout = UiDesignSpec.computeTopBarLayout(w, h, tmpActionWidths, showClock, clockRight)
+        for (r in actionRects) r.set(0f, 0f, 0f, 0f)
+        for (i in visibleList.indices) {
+            val r = layout.actionRects.getOrNull(i) ?: UiDesignSpec.RectSpec.EMPTY
+            actionRects[visibleList[i].ordinal].set(r.left, r.top, r.right, r.bottom)
+        }
+        lastLayoutW = w; lastLayoutH = h; lastLayoutShowClock = showClock; lastLayoutU = u
+        lastLayoutClockRight = clockRight; lastLayoutVisMask = visMask
+        lastLayoutWifiW = cachedWifiLabelW; lastLayoutWeatherW = cachedWeatherLabelW; lastLayoutSleepW = cachedSleepLabelW
     }
 
     private fun drawTopClock(
@@ -152,46 +208,50 @@ internal class TopBarRenderer(
             lastScrimW = w; lastScrimH = h
         }
         val scrim = surfaceCache.clockScrim(cachedScrimSpec, u)
-        panelBmpPaint.alpha = alpha
-        c.drawBitmap(scrim, 0f, 0f, panelBmpPaint)
-        panelBmpPaint.alpha = 255
+        scrimBmpPaint.alpha = alpha
+        scrimDstRect.set(0f, 0f, cachedScrimSpec.width, cachedScrimSpec.height)
+        c.drawBitmap(scrim, null, scrimDstRect, scrimBmpPaint)
+        scrimBmpPaint.alpha = 255
 
         val sx = UiDesignSpec.safeMarginX(w, u)
         val sy = UiDesignSpec.safeMarginY(h, u)
         val lum = NightSchedule.clockLuminanceAlpha(nightActive)
         val effAlpha = (alpha * lum) / 255
+        val clockCol = if (nightActive) UiDesignSpec.AMBIENT_TIME_TEXT_NIGHT else UiDesignSpec.TOP_CLOCK_TEXT
+        val dateCol = if (nightActive) UiDesignSpec.AMBIENT_DATE_TEXT_NIGHT else UiDesignSpec.TOP_DATE_TEXT
 
         clockTimePaint.textSize = 104f * u
-        UiVectorIcons.drawPenumbraText(c, timeText, sx, sy + 90f * u, UiDesignSpec.TOP_CLOCK_TEXT, effAlpha, u, clockTimePaint)
+        UiVectorIcons.drawPenumbraText(c, timeText, sx, sy + 90f * u, clockCol, effAlpha, u, clockTimePaint)
 
         textPaint.typeface = tfLight
         textPaint.textAlign = Paint.Align.LEFT
         textPaint.textSize = 26f * u
         textPaint.letterSpacing = 0.03f
-        UiVectorIcons.drawPenumbraText(c, dateText, sx + 4f * u, sy + 132f * u, UiDesignSpec.TOP_DATE_TEXT, effAlpha, u, textPaint)
+        UiVectorIcons.drawPenumbraText(c, dateText, sx + 4f * u, sy + 132f * u, dateCol, effAlpha, u, textPaint)
 
-        if (lastClockTime != timeText || lastClockDate != dateText || lastClockU != u || lastClockViewW != w) {
+        if (lastClockTime != timeText || lastClockDate != dateText || lastClockU != u || lastClockViewW != w || lastClockViewH != h) {
             val timeW = clockTimePaint.measureText(timeText)
             val dateW = textPaint.measureText(dateText)
             lastClockRightX = sx + max(timeW, dateW + 4f * u)
-            lastClockTime = timeText; lastClockDate = dateText; lastClockU = u; lastClockViewW = w
+            lastClockTime = timeText; lastClockDate = dateText; lastClockU = u; lastClockViewW = w; lastClockViewH = h
         }
         textPaint.letterSpacing = 0f
     }
 
     private fun drawActionButtons(c: Canvas, frame: HomeRenderFrame, u: Float) {
-        val btnH = 54f * u
-        val btnPx = btnH.roundToInt().coerceAtLeast(1)
         val weatherIcon = frame.weather?.icon ?: WeatherIcon.CLOUDY
+        val weatherIsDay = frame.weather?.isDay ?: true
         panelBmpPaint.alpha = frame.chromeAlpha
 
         for (i in visibleList.lastIndex downTo 0) {
             val action = visibleList[i]
             val rect = actionRects[action.ordinal]
+            if (rect.isEmpty) continue
             val focused = frame.nav.row == HomeNavigation.ROW_TOP && frame.nav.topFocus == i
-            val wPx = rect.width().roundToInt().coerceAtLeast(btnPx)
+            val wPx = floor((rect.width() + 0.01f).toDouble()).toInt().coerceAtLeast(1)
+            val hPx = floor((rect.height() + 0.01f).toDouble()).toInt().coerceAtLeast(1)
             if (focused) {
-                val halo = surfaceCache.topButtonFocusHalo(wPx, btnPx, u)
+                val halo = surfaceCache.topButtonFocusHalo(wPx, hPx, u)
                 val pad = surfaceCache.topHaloPadPx
                 c.drawBitmap(halo, rect.left - pad, rect.top - pad, panelBmpPaint)
             }
@@ -207,9 +267,10 @@ internal class TopBarRenderer(
                 extraLabel = extra,
                 weatherIcon = weatherIcon,
                 wPx = wPx,
-                hPx = btnPx,
+                hPx = hPx,
                 focused = focused,
-                u = u
+                u = u,
+                weatherIsDay = weatherIsDay
             )
             c.drawBitmap(bmp, rect.left, rect.top, panelBmpPaint)
         }
@@ -223,6 +284,28 @@ internal class TopBarRenderer(
         else -> btnH
     }
 
+    internal fun resolveTooltipRect(
+        w: Int, h: Int, actionOrd: Int, bmpW: Int, clockRight: Float,
+        anchorL: Float, anchorT: Float, anchorR: Float, anchorB: Float, u: Float
+    ): UiDesignSpec.RectSpec {
+        if (lastTipW != w || lastTipH != h || lastTipActionOrd != actionOrd ||
+            lastTipBmpW != bmpW || lastTipClockRight != clockRight || lastTipAnchorLeft != anchorL ||
+            lastTipAnchorRight != anchorR || lastTipAnchorTop != anchorT || lastTipAnchorBottom != anchorB || lastTipU != u
+        ) {
+            cachedTipSpec = UiDesignSpec.computeTopTooltipRect(
+                w = w,
+                h = h,
+                anchorRect = UiDesignSpec.RectSpec(anchorL, anchorT, anchorR, anchorB),
+                tooltipW = bmpW.toFloat(),
+                clockRightX = clockRight
+            )
+            lastTipW = w; lastTipH = h; lastTipActionOrd = actionOrd; lastTipBmpW = bmpW
+            lastTipClockRight = clockRight; lastTipAnchorLeft = anchorL; lastTipAnchorRight = anchorR
+            lastTipAnchorTop = anchorT; lastTipAnchorBottom = anchorB; lastTipU = u
+        }
+        return cachedTipSpec
+    }
+
     private fun drawTooltip(
         c: Canvas,
         w: Int,
@@ -232,28 +315,21 @@ internal class TopBarRenderer(
         alpha: Int,
         u: Float
     ) {
-        if (nav.row != HomeNavigation.ROW_TOP || visibleList.isEmpty()) return
-        val action = visibleList.getOrElse(nav.topFocus) { TopAction.LAUNCHER_SETTINGS }
+        if (nav.row != HomeNavigation.ROW_TOP || nav.topFocus !in visibleList.indices) return
+        val action = visibleList[nav.topFocus]
         val anchor = actionRects[action.ordinal]
-        val tipH = (34f * u).roundToInt().coerceAtLeast(1)
-        val bmp = surfaceCache.tooltipPill(action.tooltip, tipH, u)
+        if (anchor.right <= anchor.left || anchor.bottom <= anchor.top) return
+        val sx = UiDesignSpec.safeMarginX(w, u)
         val clockRight = if (showClock) clockRightBoundX(w, h, true) else 0f
-        if (lastTipW != w || lastTipH != h || lastTipActionOrd != action.ordinal ||
-            lastTipBmpW != bmp.width || lastTipClockRight != clockRight || lastTipAnchorLeft != anchor.left
-        ) {
-            cachedTipSpec = UiDesignSpec.computeTopTooltipRect(
-                w = w,
-                h = h,
-                anchorRect = UiDesignSpec.RectSpec(anchor.left, anchor.top, anchor.right, anchor.bottom),
-                tooltipW = bmp.width.toFloat(),
-                clockRightX = clockRight
-            )
-            lastTipW = w; lastTipH = h; lastTipActionOrd = action.ordinal
-            lastTipBmpW = bmp.width; lastTipClockRight = clockRight; lastTipAnchorLeft = anchor.left
-        }
-        if (cachedTipSpec.isEmpty) return
-        panelBmpPaint.alpha = alpha
-        c.drawBitmap(bmp, cachedTipSpec.left, cachedTipSpec.top, panelBmpPaint)
+        val minLeft = if (clockRight.isFinite() && clockRight > sx) max(sx, clockRight + 16f * u) else sx
+        val tipH = (34f * u).roundToInt().coerceAtLeast(1)
+        val maxTipW = (w - sx - minLeft).toInt().coerceAtMost(MAX_MICRO_PILL_W)
+        if (maxTipW < tipH) return
+        val bmp = surfaceCache.tooltipPill(action.tooltip, tipH, u, maxTipW)
+        val spec = resolveTooltipRect(w, h, action.ordinal, bmp.width, clockRight, anchor.left, anchor.top, anchor.right, anchor.bottom, u)
+        if (spec.isEmpty) return
+        panelBmpPaint.alpha = alpha.coerceIn(0, 255)
+        c.drawBitmap(bmp, spec.left, spec.top, panelBmpPaint)
         panelBmpPaint.alpha = 255
     }
 }

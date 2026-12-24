@@ -1,0 +1,246 @@
+rules:
+  - id: ambient-no-enummap
+    languages: [kotlin]
+    severity: ERROR
+    message: "java.util.EnumMap is forbidden in Ambient Home for R8/reflection stability; use regular Map/when."
+    paths:
+      include:
+        - "**/launcher/src/**"
+        - "**/src/**"
+    pattern-either:
+      - pattern: import java.util.EnumMap
+      - pattern: import java.util.EnumMap as $ALIAS
+      - pattern: EnumMap(...)
+      - pattern: EnumMap<...>(...)
+      - pattern: java.util.EnumMap(...)
+      - pattern: java.util.EnumMap<...>(...)
+      - pattern: EnumMap::class
+      - pattern: java.util.EnumMap::class
+      - pattern: Class.forName("java.util.EnumMap")
+
+  - id: ambient-no-hwui-bitmap-recycle
+    languages: [kotlin]
+    severity: ERROR
+    message: "Bitmap.recycle() on HWUI-rendered bitmaps causes native UAF crashes on API 26+ (let GC reclaim)."
+    paths:
+      include:
+        - "**/ui/**"
+      exclude:
+        - "**/WallpaperSurfaceView.kt"
+    pattern-either:
+      - pattern: $BMP.recycle()
+      - pattern: $BMP?.recycle()
+      - pattern: $BMP!!.recycle()
+      - pattern: recycle()
+
+  - id: ambient-no-hwui-apprepo-bitmap-recycle
+    languages: [kotlin]
+    severity: ERROR
+    message: "Recycling cached HWUI tile bitmaps in AppRepository causes native UAF crashes on API 26+ (let GC reclaim)."
+    paths:
+      include:
+        - "**/AppRepository.kt"
+    pattern-either:
+      - pattern: |
+          val $B = tileCache[$K]
+          ...
+          $B.recycle()
+      - pattern: |
+          val $B = tileCache[$K]
+          ...
+          $B?.recycle()
+      - pattern: |
+          val $B = tileCache[$K]
+          ...
+          $B!!.recycle()
+      - pattern: |
+          var $B = tileCache[$K]
+          ...
+          $B?.recycle()
+      - pattern: |
+          val $B = tileCache.get($K)
+          ...
+          $B?.recycle()
+      - pattern: |
+          val $B = tileCache.remove($K)
+          ...
+          $B?.recycle()
+      - pattern: tileCache[$K].recycle()
+      - pattern: tileCache[$K]?.recycle()
+      - pattern: tileCache[$K]!!.recycle()
+      - pattern: tileCache.values.forEach { $IT.recycle() }
+      - pattern: tileCache.values.forEach { $IT?.recycle() }
+      - pattern: tileBitmap.recycle()
+      - pattern: tileBitmap?.recycle()
+      - pattern: $X.tileBitmap.recycle()
+      - pattern: $X.tileBitmap?.recycle()
+      - pattern: $X.bitmap.recycle()
+      - pattern: $X.bitmap?.recycle()
+      - pattern: $X.bitmap!!.recycle()
+      - pattern-regex: '(?:tileCache|tileBitmap|\.bitmap)\b[^\n;]*(?:\?\.|!!\.|\.)recycle\s*\('
+
+  - id: ambient-no-ui-to-data-import
+    languages: [kotlin]
+    severity: ERROR
+    message: "Strict DAG violation: ui/ must never import or reference com.will.ambienthome.data.* (use model.* callbacks/state)."
+    paths:
+      include:
+        - "**/ui/**"
+    pattern-either:
+      - pattern-regex: '(?m)^\s*import\s+com\.will\.ambienthome\.data\.'
+      - pattern: com.will.ambienthome.data.$X
+      - pattern: com.will.ambienthome.data.$X(...)
+
+  - id: ambient-no-empty-throwable-catch
+    languages: [kotlin]
+    severity: WARNING
+    message: "Empty named catch (e: Throwable) swallows unexpected runtime errors silently; log, handle, or use catch (_: Throwable) for intentional teardown/stub suppression."
+    paths:
+      include:
+        - "**/launcher/src/**"
+        - "**/src/**"
+    pattern-regex: 'catch\s*\(\s*(?:[A-Za-z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)\s*:\s*Throwable\s*\)\s*\{\s*\}'
+
+  - id: ambient-no-runtime-exec
+    languages: [kotlin]
+    severity: ERROR
+    message: "Ambient Home APK must never spawn shell processes (Runtime.exec / ProcessBuilder forbidden)."
+    paths:
+      include:
+        - "**/launcher/src/**"
+        - "**/src/**"
+    pattern-either:
+      - pattern: Runtime.getRuntime().exec(...)
+      - pattern: java.lang.Runtime.getRuntime().exec(...)
+      - pattern: $RT.exec(...)
+      - pattern: $RT?.exec(...)
+      - pattern: ProcessBuilder(...)
+      - pattern: java.lang.ProcessBuilder(...)
+
+  - id: ambient-no-unsafe-http-redirect
+    languages: [kotlin]
+    severity: ERROR
+    message: "instanceFollowRedirects = true or HttpURLConnection.setFollowRedirects(true) bypasses host/HTTPS SSRF allowlists; handle redirects explicitly."
+    paths:
+      include:
+        - "**/launcher/src/**"
+        - "**/src/**"
+    pattern-either:
+      - pattern: $CONN.instanceFollowRedirects = true
+      - pattern: $CONN?.instanceFollowRedirects = true
+      - pattern: instanceFollowRedirects = true
+      - pattern: $CONN.setInstanceFollowRedirects(true)
+      - pattern: $CONN?.setInstanceFollowRedirects(true)
+      - pattern: setInstanceFollowRedirects(true)
+      - pattern: HttpURLConnection.setFollowRedirects(true)
+      - pattern: HttpsURLConnection.setFollowRedirects(true)
+      - pattern: java.net.HttpURLConnection.setFollowRedirects(true)
+      - pattern: javax.net.ssl.HttpsURLConnection.setFollowRedirects(true)
+      - pattern: setFollowRedirects(true)
+
+  - id: ambient-no-non-atomic-rename
+    languages: [kotlin]
+    severity: WARNING
+    message: "File.renameTo() can silently fail or clobber on FAT/FUSE; use atomicMoveReplace helper."
+    paths:
+      include:
+        - "**/data/**"
+        - "**/LanWebRemote*.kt"
+    pattern-either:
+      - pattern: $TMP.renameTo($DST)
+      - pattern: $TMP?.renameTo($DST)
+      - pattern: $TMP!!.renameTo($DST)
+
+  - id: ambient-no-router-relay-calls
+    languages: [kotlin]
+    severity: ERROR
+    message: "Call WebRemoteProtocol directly instead of shallow LanWebRemoteRouter relay helpers."
+    paths:
+      include:
+        - "**/launcher/src/**"
+        - "**/src/**"
+      exclude:
+        - "**/LanWebRemoteRouter.kt"
+    pattern-regex: '\bLanWebRemoteRouter\.(?:isValid|hasValid|MAX_|constantTimeEquals)'
+
+  - id: ambient-no-dom-xss-sinks
+    languages: [generic]
+    severity: ERROR
+    message: "DOM XSS sinks (innerHTML/outerHTML/srcdoc/insertAdjacentHTML/createContextualFragment/document.write(ln)/eval/Function) are forbidden."
+    paths:
+      include:
+        - "**/web_remote.html"
+        - "**/TvCheckReport.ps1"
+    pattern-regex: '(?:\.|\[[ \t]*[''"\x60])(?:innerHTML|outerHTML|srcdoc)(?:[''"\x60][ \t]*\])?\s*\+?=|(?:\.|\[[ \t]*[''"\x60])(?:insertAdjacentHTML|createContextualFragment)(?:[''"\x60][ \t]*\])?\s*\(|\bdocument(?:\.write(?:ln)?|\[[ \t]*[''"\x60]write(?:ln)?[''"\x60][ \t]*\])\s*\(|\.(?:setAttribute)\s*\(\s*[''"\x60]srcdoc[''"\x60]|(?:(?:\bwindow|\bglobalThis|\bself)\s*\[\s*[''"\x60](?:eval|Function)[''"\x60]\s*\]|\beval|(?:\bnew\s+)?\bFunction)\s*\('
+
+  - id: ambient-no-external-cdn-urls
+    languages: [generic]
+    severity: ERROR
+    message: "External http(s)://, ws(s)://, or protocol-relative // URLs in HTML/CSS/scripts violate the 100% offline zero-CDN invariant."
+    paths:
+      include:
+        - "**/web_remote.html"
+        - "**/TvCheckReport.ps1"
+    pattern-regex: '(?is)(?:<(?:script|link|img|iframe|embed|source|video|audio)\b[^>]*\b(?:src|href)\s*=\s*["\x27]?|<object\b[^>]*\bdata\s*=\s*["\x27]?|@import\b[^;]*(?:url\s*\(\s*)?["\x27]?|\burl\s*\(\s*["\x27]?|\b(?:fetch|import|importScripts)\s*\(\s*["\x27\x60]|\bnew\s+WebSocket\s*\(\s*["\x27\x60]|\.\s*open\s*\(\s*["\x27][^"\x27\r\n]+["\x27]\s*,\s*["\x27\x60])(?:https?:|wss?:)?//'
+
+  - id: hk1-no-wpa-cli-as-root
+    languages: [bash]
+    severity: ERROR
+    message: "HK1 Anti-Brick rule: calling wpa_cli as root corrupts Android 13 Wi-Fi HAL / wpa_supplicant state."
+    paths:
+      include:
+        - "**/tv-cleanup/**/*.sh"
+        - "**/launcher/extras/**/*.sh"
+        - "**/extras/**/*.sh"
+      exclude:
+        - "**/test_*.sh"
+    pattern-regex: '^\s*[^#\n]*\bwpa_cli\b'
+
+  - id: hk1-no-shell-eval
+    languages: [bash]
+    severity: ERROR
+    message: "Shell eval is forbidden in root/install scripts; use strict POSIX case dispatch and quoted arguments."
+    paths:
+      include:
+        - "**/tv-cleanup/**/*.sh"
+        - "**/launcher/extras/**/*.sh"
+        - "**/launcher/scripts/**/*.sh"
+        - "**/launcher/build.sh"
+        - "**/extras/**/*.sh"
+        - "**/scripts/**/*.sh"
+        - "**/build.sh"
+        - "build.sh"
+      exclude:
+        - "**/test_*.sh"
+    pattern-regex: '(?m)^(?![ \t]*#)(?:[ \t]*|[^#\r\n]*[;&|(!\x60{][ \t]*|[^#\r\n]*\b(?:if|elif|then|do|else|while|until|command|builtin|time)[ \t]+)(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s;&|()#\r\n]*)|\d*(?:>>?|<<?-?|<>|>&|<&)[ \t]*[^\s;&|()#\r\n]+|(?:command|builtin|time|!))[ \t]+)*eval[ \t]+'
+
+  - id: hk1-no-chmod-untrusted-dir
+    languages: [generic]
+    severity: ERROR
+    message: "V-02/V-03: chmod on app-owned/tmp paths follows symlinks as root; stage inside 0700 $STAGE_DIR instead."
+    paths:
+      include:
+        - "**/tv-cleanup/device/**/*.sh"
+        - "**/tv-cleanup/deploy/**/*.sh"
+        - "**/launcher/extras/**/*.sh"
+        - "**/extras/**/*.sh"
+      exclude:
+        - "**/test_*.sh"
+    pattern-regex: '^\s*[^#\n]*\bchmod\s+[^\n]*(?:\$\{?(?:LOG|FIFO|_hs_(?:files|dst)|_hh_dst|_ef_files)\}?|\$\{?APP_DIR\}?/files|/data/local/tmp)'
+
+  - id: ps1-require-cmdletbinding
+    languages: [generic]
+    severity: WARNING
+    message: "V-38: top-level tv-*.ps1 and launcher/**/*.ps1 scripts must declare uncommented [CmdletBinding(...)] before param() to reject typo flags."
+    paths:
+      include:
+        - "**/tv-cleanup/tv-*.ps1"
+        - "**/launcher/*.ps1"
+        - "**/launcher/**/*.ps1"
+        - "build.ps1"
+        - "**/build.ps1"
+        - "fetch-toolchain.ps1"
+        - "**/fetch-toolchain.ps1"
+        - "scripts/**/*.ps1"
+        - "**/scripts/**/*.ps1"
+    pattern-regex: '(?im)\A(?>(?:<#[\s\S]*?#>|#[^\r\n]*|(?!\[CmdletBinding\s*\(|(?:^(?:\x{feff})?[ \t]*|(?<=#>)[ \t]*)param\s*\()[^<#{]|<(?!#))*)(?:^(?:\x{feff})?[ \t]*|(?<=#>)[ \t]*)param\s*\('

@@ -1,17 +1,25 @@
-# R8 shrinking & optimization rules for Ambient Home 3.0.0 (Pure Kotlin)
--keep public class com.will.ambienthome.MainActivity { *; }
--keep public class com.will.ambienthome.SettingsActivity { *; }
--keep public class com.will.ambienthome.LanWebRemoteService { *; }
--keep public class com.will.ambienthome.data.AmbientNotificationListener { *; }
--keep public class com.will.ambienthome.data.SleepTimerReceiver { *; }
--keep class com.will.ambienthome.R$* { *; }
+# R8 shrinking & release optimization rules for Ambient Home 3.2.x (Pure Kotlin)
+-keep public class com.will.ambienthome.MainActivity { public <init>(); }
+-keep public class com.will.ambienthome.SettingsActivity { public <init>(); }
+-keep public class com.will.ambienthome.LanWebRemoteService { public <init>(); }
+-keep public class com.will.ambienthome.data.AmbientNotificationListener { public <init>(); }
+-keep public class com.will.ambienthome.data.SleepTimerReceiver { public <init>(); }
 
 -keepclassmembers class * extends java.lang.Enum {
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
 
--dontobfuscate
+-repackageclasses ''
+-allowaccessmodification
+-assumenosideeffects class kotlin.jvm.internal.Intrinsics {
+    public static void checkNotNullParameter(java.lang.Object, java.lang.String);
+    public static void checkParameterIsNotNull(java.lang.Object, java.lang.String);
+    public static void checkNotNullExpressionValue(java.lang.Object, java.lang.String);
+    public static void checkExpressionValueIsNotNull(java.lang.Object, java.lang.String);
+    public static void checkReturnedValueIsNotNull(java.lang.Object, java.lang.String);
+    public static void checkFieldIsNotNull(java.lang.Object, java.lang.String);
+}
 -dontwarn kotlin.**
 -dontwarn org.jetbrains.annotations.**
 -dontwarn android.**

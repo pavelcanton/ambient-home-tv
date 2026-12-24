@@ -1,25 +1,29 @@
 #!/usr/bin/env sh
 # build.sh — standalone POSIX/Linux/macOS/CI builder for Ambient Home (0 Gradle).
-# Runs all 9 JVM unit test suites (+ web_remote_test.mjs), aapt2, javac, Kotlin 2.1.10, R8 shrinking,
-# true ZIP STORED classes.dex packing, zipalign (-p 4), apksigner (v2+v3),
-# VerifyDexZip (STORED mod4=0), and emits build/AmbientHome-<version>.apk.sha256.
+# Runs all 12 JVM unit test suites (+ PackDexTest.java + web_remote_test.mjs), aapt2, javac,
+# Kotlin 2.1.10, R8 shrinking (single-DEX guard), true ZIP STORED classes.dex + THIRD_PARTY_NOTICES packing,
+# zipalign (-p 4), staged apksigner (v2+v3) or --unsigned mode, PackDex --verify (STORED mod4=0),
+# and publishes AmbientHome.apk + build/AmbientHome-<version>.apk.sha256 atomically only after verification.
 set -eu
 
 SKIP_TESTS=0
+UNSIGNED=0
 for arg in "$@"; do
     case "$arg" in
         --skip-tests) SKIP_TESTS=1 ;;
+        --unsigned) UNSIGNED=1 ;;
         -h|--help)
             cat <<'USAGE'
-Usage: ./build.sh [--skip-tests]
+Usage: ./build.sh [--skip-tests] [--unsigned]
 
 Toolchain lookup (first match wins):
-  AMBIENT_TOOLCHAIN_ROOT -> ./tools/android-build -> ../tools/android-build
-Individual overrides:
-  JAVA_HOME, AMBIENT_KOTLIN_HOME, AMBIENT_BUILD_TOOLS, AMBIENT_ANDROID_JAR
+  AMBIENT_TOOLCHAIN_ROOT (fail-fast if set & missing) -> ./tools/android-build -> ../tools/android-build
+Individual overrides (precedence):
+  AMBIENT_JAVA_HOME -> $TC/jdk (pinned JDK 17) -> JAVA_HOME -> javac in PATH
+  AMBIENT_KOTLIN_HOME, AMBIENT_BUILD_TOOLS, AMBIENT_ANDROID_JAR
   (also falls back to ANDROID_HOME / ANDROID_SDK_ROOT on Linux/macOS/CI)
 
-Release signing (optional; falls back to build/debug.keystore if unset):
+Release signing (optional; falls back to build/debug.keystore if unset; skipped with --unsigned):
   AMBIENT_KEYSTORE, AMBIENT_KEYSTORE_PASS, AMBIENT_KEY_ALIAS, [AMBIENT_KEY_PASS]
 USAGE
             exit 0
@@ -34,16 +38,79 @@ done
 ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 OUT="$ROOT/build"
 
-TC=""
-for cand in "${AMBIENT_TOOLCHAIN_ROOT:-}" "$ROOT/tools/android-build" "$ROOT/../tools/android-build"; do
-    if [ -n "$cand" ] && [ -d "$cand" ]; then
-        TC="$(CDPATH='' cd -- "$cand" && pwd)"
-        break
-    fi
-done
+FINAL_TMP=""
+VER_TMP=""
+SHA_TMP=""
+KS_TMP=""
+LOCK_DIR=""
+LOCK_HELD=0
+_CLEANED=0
 
+cleanup_build() {
+    [ "$_CLEANED" -eq 1 ] && return 0
+    _CLEANED=1
+    [ -n "$KS_TMP" ] && rm -f "$KS_TMP" 2>/dev/null || true
+    [ -n "$FINAL_TMP" ] && rm -f "$FINAL_TMP" 2>/dev/null || true
+    [ -n "$VER_TMP" ] && rm -f "$VER_TMP" 2>/dev/null || true
+    [ -n "$SHA_TMP" ] && rm -f "$SHA_TMP" 2>/dev/null || true
+    if [ "$LOCK_HELD" -eq 1 ] && [ -n "$LOCK_DIR" ]; then
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
+    fi
+}
+on_exit() {
+    _exit_rc=$?
+    cleanup_build
+    exit "$_exit_rc"
+}
+trap on_exit EXIT
+trap 'cleanup_build; exit 130' INT
+trap 'cleanup_build; exit 143' TERM
+
+abs_dir_path() {
+    _adp_in="$1"
+    if [ -d "$_adp_in" ]; then
+        (CDPATH='' cd -- "$_adp_in" && pwd)
+    else
+        printf '%s\n' "$_adp_in"
+    fi
+}
+
+abs_file_path() {
+    _afp_in="$1"
+    _afp_dir="$(dirname -- "$_afp_in")"
+    _afp_base="$(basename -- "$_afp_in")"
+    if [ -d "$_afp_dir" ]; then
+        _afp_abs="$(CDPATH='' cd -- "$_afp_dir" && pwd)"
+        case "$_afp_abs" in
+            /) printf '/%s\n' "$_afp_base" ;;
+            *) printf '%s/%s\n' "$_afp_abs" "$_afp_base" ;;
+        esac
+    else
+        printf '%s\n' "$_afp_in"
+    fi
+}
+
+TC=""
+if [ -n "${AMBIENT_TOOLCHAIN_ROOT:-}" ]; then
+    if [ ! -d "$AMBIENT_TOOLCHAIN_ROOT" ]; then
+        echo "AMBIENT_TOOLCHAIN_ROOT does not exist: $AMBIENT_TOOLCHAIN_ROOT" >&2
+        exit 1
+    fi
+    TC="$(CDPATH='' cd -- "$AMBIENT_TOOLCHAIN_ROOT" && pwd)"
+else
+    for cand in "$ROOT/tools/android-build" "$ROOT/../tools/android-build"; do
+        if [ -d "$cand" ]; then
+            TC="$(CDPATH='' cd -- "$cand" && pwd)"
+            break
+        fi
+    done
+fi
+
+# Precedence: explicit AMBIENT_JAVA_HOME -> pinned toolchain $TC/jdk (JDK 17) -> ambient JAVA_HOME -> PATH
 JDK_HOME=""
-if [ -n "$TC" ] && [ -x "$TC/jdk/bin/javac" ]; then
+if [ -n "${AMBIENT_JAVA_HOME:-}" ]; then
+    JDK_HOME="$AMBIENT_JAVA_HOME"
+elif [ -n "$TC" ] && [ -x "$TC/jdk/bin/javac" ]; then
     JDK_HOME="$TC/jdk"
 elif [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
     JDK_HOME="$JAVA_HOME"
@@ -57,14 +124,24 @@ elif command -v javac >/dev/null 2>&1; then
     JDK_HOME="$(dirname -- "$(dirname -- "$JAVAC_REAL")")"
 fi
 
-if [ -z "$JDK_HOME" ] || [ ! -x "$JDK_HOME/bin/java" ] || [ ! -x "$JDK_HOME/bin/javac" ]; then
-    echo "JDK 17 not found. Install JDK 17 (set JAVA_HOME) or populate tools/android-build/jdk." >&2
+if [ -z "$JDK_HOME" ] || [ ! -x "$JDK_HOME/bin/java" ] || [ ! -x "$JDK_HOME/bin/javac" ] || [ ! -x "$JDK_HOME/bin/jar" ]; then
+    echo "JDK 17 (java, javac, jar) not found. Install JDK 17 (set AMBIENT_JAVA_HOME) or populate tools/android-build/jdk." >&2
     exit 1
 fi
+JDK_HOME="$(abs_dir_path "$JDK_HOME")"
 JAVA_BIN="$JDK_HOME/bin/java"
 JAVAC_BIN="$JDK_HOME/bin/javac"
 JAR_BIN="$JDK_HOME/bin/jar"
 KEYTOOL_BIN="$JDK_HOME/bin/keytool"
+
+if [ "${AMBIENT_ALLOW_UNVERIFIED_JDK:-0}" != "1" ]; then
+    JAVAC_VER_OUT="$("$JAVAC_BIN" -J-Dfile.encoding=UTF-8 -version 2>&1 || true)"
+    JAVAC_MAJOR="$(printf '%s\n' "$JAVAC_VER_OUT" | sed -n 's/.*javac[[:space:]]\{1,\}\([0-9]\{1,\}\).*/\1/p' | head -n 1)"
+    if [ "$JAVAC_MAJOR" != "17" ]; then
+        echo "JDK 17 is required (detected major='${JAVAC_MAJOR:-unknown}' from '$JAVAC_VER_OUT' in $JDK_HOME). Use pinned tools/android-build/jdk or set AMBIENT_ALLOW_UNVERIFIED_JDK=1." >&2
+        exit 1
+    fi
+fi
 
 KT="${AMBIENT_KOTLIN_HOME:-}"
 if [ -z "$KT" ] && [ -n "$TC" ] && [ -d "$TC/kotlinc" ]; then
@@ -82,18 +159,43 @@ if [ -z "$KT" ] || [ ! -f "$KT/lib/kotlin-compiler.jar" ] || [ ! -f "$KT/lib/kot
     echo "Kotlin compiler (kotlinc/lib/kotlin-compiler.jar) not found. Set AMBIENT_KOTLIN_HOME or AMBIENT_TOOLCHAIN_ROOT." >&2
     exit 1
 fi
+KT="$(abs_dir_path "$KT")"
+
+pick_version_dir() {
+    _pvd_root="$1"
+    _pvd_pat="$2"
+    if [ -n "$_pvd_pat" ]; then
+        _pvd_hit="$(find "$_pvd_root" -mindepth 1 -maxdepth 1 -type d -name "$_pvd_pat" 2>/dev/null | LC_ALL=C sort -V 2>/dev/null | tail -n 1 || true)"
+        if [ -z "$_pvd_hit" ]; then
+            _pvd_hit="$(find "$_pvd_root" -mindepth 1 -maxdepth 1 -type d -name "$_pvd_pat" 2>/dev/null | LC_ALL=C sort | tail -n 1 || true)"
+        fi
+        if [ -n "$_pvd_hit" ]; then
+            printf '%s\n' "$_pvd_hit"
+            return 0
+        fi
+    fi
+    _pvd_all="$(find "$_pvd_root" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | LC_ALL=C sort -V 2>/dev/null | tail -n 1 || true)"
+    if [ -z "$_pvd_all" ]; then
+        _pvd_all="$(find "$_pvd_root" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | LC_ALL=C sort | tail -n 1 || true)"
+    fi
+    printf '%s\n' "$_pvd_all"
+}
 
 SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT" ]; then
+    SDK_ROOT="$(abs_dir_path "$SDK_ROOT")"
+fi
 BT="${AMBIENT_BUILD_TOOLS:-}"
 if [ -z "$BT" ] && [ -n "$TC" ] && [ -d "$TC/build-tools" ]; then
     BT="$TC/build-tools"
 elif [ -z "$BT" ] && [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/build-tools" ]; then
-    BT="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)"
+    BT="$(pick_version_dir "$SDK_ROOT/build-tools" '34.*')"
 fi
 if [ -z "$BT" ] || [ ! -x "$BT/aapt2" ] || [ ! -x "$BT/zipalign" ] || [ ! -f "$BT/lib/d8.jar" ]; then
     echo "Android build-tools (aapt2, zipalign, lib/d8.jar) not found. Set AMBIENT_BUILD_TOOLS or AMBIENT_TOOLCHAIN_ROOT." >&2
     exit 1
 fi
+BT="$(abs_dir_path "$BT")"
 
 ANDROID_JAR="${AMBIENT_ANDROID_JAR:-}"
 if [ -z "$ANDROID_JAR" ] && [ -n "$TC" ] && [ -f "$TC/platform/android.jar" ]; then
@@ -101,98 +203,150 @@ if [ -z "$ANDROID_JAR" ] && [ -n "$TC" ] && [ -f "$TC/platform/android.jar" ]; t
 elif [ -z "$ANDROID_JAR" ] && [ -n "$SDK_ROOT" ] && [ -f "$SDK_ROOT/platforms/android-34/android.jar" ]; then
     ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
 elif [ -z "$ANDROID_JAR" ] && [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/platforms" ]; then
-    ANDROID_JAR="$(find "$SDK_ROOT/platforms" -maxdepth 2 -name android.jar | sort | tail -n 1)"
+    ANDROID_JAR="$(find "$SDK_ROOT/platforms" -maxdepth 2 -name android.jar 2>/dev/null | LC_ALL=C sort -V 2>/dev/null | tail -n 1 || true)"
+    if [ -z "$ANDROID_JAR" ]; then
+        ANDROID_JAR="$(find "$SDK_ROOT/platforms" -maxdepth 2 -name android.jar 2>/dev/null | LC_ALL=C sort | tail -n 1 || true)"
+    fi
 fi
 if [ -z "$ANDROID_JAR" ] || [ ! -f "$ANDROID_JAR" ]; then
     echo "Android platform android.jar not found. Set AMBIENT_ANDROID_JAR or AMBIENT_TOOLCHAIN_ROOT." >&2
     exit 1
 fi
+ANDROID_JAR="$(abs_file_path "$ANDROID_JAR")"
 
-if [ -n "${AMBIENT_KEYSTORE:-}" ]; then
-    if [ ! -f "$AMBIENT_KEYSTORE" ]; then
-        echo "AMBIENT_KEYSTORE not found: $AMBIENT_KEYSTORE" >&2
+PACK_JAVA="$ROOT/scripts/build/PackDex.java"
+if [ ! -f "$PACK_JAVA" ]; then
+    echo "PackDex.java not found: $PACK_JAVA" >&2
+    exit 1
+fi
+NOTICES_FILE="$ROOT/THIRD_PARTY_NOTICES.txt"
+if [ ! -f "$NOTICES_FILE" ] || [ ! -s "$NOTICES_FILE" ]; then
+    echo "THIRD_PARTY_NOTICES.txt missing or empty: $NOTICES_FILE" >&2
+    exit 1
+fi
+if [ ! -f "$ROOT/proguard-rules.pro" ]; then
+    echo "proguard-rules.pro not found: $ROOT/proguard-rules.pro" >&2
+    exit 1
+fi
+
+USE_RELEASE_KS=0
+RELEASE_KS=""
+if [ "$UNSIGNED" -eq 0 ]; then
+    if [ ! -f "$BT/lib/apksigner.jar" ] && [ ! -x "$BT/apksigner" ]; then
+        echo "apksigner (lib/apksigner.jar or apksigner) not found in $BT (required unless --unsigned)" >&2
         exit 1
     fi
-    if [ -z "${AMBIENT_KEYSTORE_PASS:-}" ] || [ -z "${AMBIENT_KEY_ALIAS:-}" ]; then
-        echo "AMBIENT_KEYSTORE is set, but AMBIENT_KEYSTORE_PASS and/or AMBIENT_KEY_ALIAS is empty" >&2
+    if [ -n "${AMBIENT_KEYSTORE:-}" ]; then
+        USE_RELEASE_KS=1
+        if [ ! -f "$AMBIENT_KEYSTORE" ] || [ ! -s "$AMBIENT_KEYSTORE" ]; then
+            echo "AMBIENT_KEYSTORE not found or empty: $AMBIENT_KEYSTORE" >&2
+            exit 1
+        fi
+        if [ -z "${AMBIENT_KEYSTORE_PASS:-}" ] || [ -z "${AMBIENT_KEY_ALIAS:-}" ]; then
+            echo "AMBIENT_KEYSTORE is set, but AMBIENT_KEYSTORE_PASS and/or AMBIENT_KEY_ALIAS is empty" >&2
+            exit 1
+        fi
+        RELEASE_KS="$(abs_file_path "$AMBIENT_KEYSTORE")"
+    elif [ ! -x "$KEYTOOL_BIN" ]; then
+        echo "keytool not found: $KEYTOOL_BIN (required for debug signing)" >&2
         exit 1
     fi
 fi
 
 run_apksigner() {
     if [ -f "$BT/lib/apksigner.jar" ]; then
-        "$JAVA_BIN" -jar "$BT/lib/apksigner.jar" "$@"
+        "$JAVA_BIN" -Dfile.encoding=UTF-8 -jar "$BT/lib/apksigner.jar" "$@"
     else
         "$BT/apksigner" "$@"
     fi
 }
 
-VER_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$ROOT/AndroidManifest.xml" | head -n 1)"
-[ -n "$VER_NAME" ] || VER_NAME="3.0.0"
+# Real XML parser for android:versionName (handles comments, quotes, whitespace; rejects traversal)
+VER_NAME="$("$JAVA_BIN" -Dfile.encoding=UTF-8 "$PACK_JAVA" --manifest-version "$ROOT/AndroidManifest.xml")"
+if [ -z "$VER_NAME" ]; then
+    echo "Failed to parse android:versionName from $ROOT/AndroidManifest.xml" >&2
+    exit 1
+fi
+case "$VER_NAME" in
+    *..*|*/*|*\\*)
+        echo "Unsafe android:versionName rejected: $VER_NAME" >&2
+        exit 1
+        ;;
+esac
+if ! printf '%s\n' "$VER_NAME" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$'; then
+    echo "Invalid android:versionName format rejected: $VER_NAME" >&2
+    exit 1
+fi
+
+if [ "$SKIP_TESTS" -eq 0 ]; then
+    if [ ! -d "$ROOT/test" ]; then
+        echo "Unit test directory missing: $ROOT/test" >&2
+        exit 1
+    fi
+    if [ ! -f "$ROOT/test/PackDexTest.java" ]; then
+        echo "Required PackDexTest.java missing: $ROOT/test/PackDexTest.java" >&2
+        exit 1
+    fi
+    if [ ! -f "$ROOT/test/web_remote_test.mjs" ]; then
+        echo "Required web_remote_test.mjs missing: $ROOT/test/web_remote_test.mjs" >&2
+        exit 1
+    fi
+    if ! command -v node >/dev/null 2>&1; then
+        if [ "${AMBIENT_ALLOW_NO_NODE:-0}" != "1" ] || [ "${AMBIENT_REQUIRE_NODE:-0}" = "1" ]; then
+            echo "node binary not found in PATH for web_remote_test.mjs (install Node.js or set AMBIENT_ALLOW_NO_NODE=1)" >&2
+            exit 1
+        fi
+    fi
+fi
+
+# Acquire exclusive per-workspace build lock BEFORE modifying/cleaning build/
+LOCK_TIMEOUT="${AMBIENT_BUILD_LOCK_TIMEOUT_SEC:-300}"
+case "$LOCK_TIMEOUT" in
+    ''|*[!0-9]*)
+        echo "Invalid AMBIENT_BUILD_LOCK_TIMEOUT_SEC: $LOCK_TIMEOUT" >&2
+        exit 1
+        ;;
+esac
+LOCK_KEY="$(printf '%s' "$ROOT" | cksum | awk '{print $1 "_" $2}')"
+LOCK_BASE="${TMPDIR:-/tmp}"
+LOCK_DIR="$LOCK_BASE/ambient-home-build-${LOCK_KEY}.lock.d"
+LOCK_WAITED=0
+while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    if [ -f "$LOCK_DIR/pid" ]; then
+        _owner_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+        case "$_owner_pid" in
+            ''|*[!0-9]*) ;;
+            *)
+                if ! kill -0 "$_owner_pid" 2>/dev/null; then
+                    rm -rf "$LOCK_DIR" 2>/dev/null || true
+                    continue
+                fi
+                ;;
+        esac
+    fi
+    if [ "$LOCK_WAITED" -ge "$LOCK_TIMEOUT" ]; then
+        echo "Concurrent build lock timeout (${LOCK_TIMEOUT}s): another build is running for $ROOT" >&2
+        exit 1
+    fi
+    sleep 1
+    LOCK_WAITED=$((LOCK_WAITED + 1))
+done
+LOCK_HELD=1
+printf '%s\n' "$$" > "$LOCK_DIR/pid"
 
 DEBUG_KS="$OUT/debug.keystore"
+LEGACY_KS="$ROOT/debug.keystore"
+if [ -f "$LEGACY_KS" ] && [ ! -f "$DEBUG_KS" ]; then
+    mkdir -p "$OUT"
+    mv "$LEGACY_KS" "$DEBUG_KS"
+    echo "  Migrated legacy debug.keystore -> build/debug.keystore (signing cert preserved)"
+fi
 if [ -d "$OUT" ]; then
     find "$OUT" -mindepth 1 -maxdepth 1 ! -name 'debug.keystore' -exec rm -rf {} +
 fi
 mkdir -p "$OUT/gen" "$OUT/r-classes" "$OUT/kt-classes" "$OUT/test-classes" "$OUT/dex"
 
 cd "$ROOT"
-
-if [ "$SKIP_TESTS" -eq 1 ]; then
-    echo "== 0. Kotlin unit tests (SKIPPED via --skip-tests) =="
-else
-    if [ ! -d "$ROOT/test" ]; then
-        echo "Unit test directory missing: $ROOT/test" >&2
-        exit 1
-    fi
-    echo "== 0. Kotlin unit tests (9 suites, Ambient Home $VER_NAME) =="
-    TEST_LIST="$OUT/test-sources.lst"
-    {
-        find src/com/will/ambienthome/model -type f -name '*.kt' | sort
-        printf '%s\n' \
-            src/com/will/ambienthome/data/AppRepository.kt \
-            src/com/will/ambienthome/data/AudioDeviceObserver.kt \
-            src/com/will/ambienthome/data/LanWebRemoteRouter.kt \
-            src/com/will/ambienthome/data/LanWebRemoteServer.kt \
-            src/com/will/ambienthome/data/LauncherStore.kt \
-            src/com/will/ambienthome/data/MediaSessionBridge.kt \
-            src/com/will/ambienthome/data/OnlineWallpaperProvider.kt \
-            src/com/will/ambienthome/data/RootBridgeClient.kt \
-            src/com/will/ambienthome/data/SettingsBackupCodec.kt \
-            src/com/will/ambienthome/data/SleepTimerController.kt \
-            src/com/will/ambienthome/data/SystemStatusHelper.kt \
-            src/com/will/ambienthome/data/WeatherClient.kt \
-            src/com/will/ambienthome/data/WolSender.kt \
-            src/com/will/ambienthome/AppLifecyclePolicy.kt \
-            src/com/will/ambienthome/ui/UiDesignSpec.kt
-        find test -type f -name '*.kt' | sort
-    } > "$TEST_LIST"
-    "$JAVA_BIN" -Xmx1024m -cp "$KT/lib/kotlin-compiler.jar" \
-        org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
-        -no-stdlib -jvm-target 11 -classpath "$ANDROID_JAR:$KT/lib/kotlin-stdlib.jar" \
-        -d "$OUT/test-classes" "@$TEST_LIST"
-    for suite in \
-        com.will.ambienthome.model.HomeLogicTest \
-        com.will.ambienthome.model.HomeNavigationTest \
-        com.will.ambienthome.model.AmbientFeaturesTest \
-        com.will.ambienthome.data.LauncherStoreTest \
-        com.will.ambienthome.data.DataServicesHardTest \
-        com.will.ambienthome.data.DataAndRemoteTest \
-        com.will.ambienthome.data.LanWebRemoteTest \
-        com.will.ambienthome.AppLifecycleHardTest \
-        com.will.ambienthome.ui.UiGeometryHardTest
-    do
-        "$JAVA_BIN" -cp "$OUT/test-classes:$KT/lib/kotlin-stdlib.jar:$ANDROID_JAR" "$suite"
-    done
-    if [ -f "$ROOT/test/web_remote_test.mjs" ]; then
-        if command -v node >/dev/null 2>&1; then
-            echo "== 0b. Web Remote JS/PWA tests (node test/web_remote_test.mjs) =="
-            node "$ROOT/test/web_remote_test.mjs"
-        else
-            echo "== 0b. Web Remote JS/PWA tests (SKIPPED: node binary not found in PATH) =="
-        fi
-    fi
-fi
 
 echo "== 1. aapt2 compile =="
 "$BT/aapt2" compile --dir "$ROOT/res" -o "$OUT/res.zip"
@@ -204,127 +358,193 @@ echo "== 2. aapt2 link =="
     --min-sdk-version 26 --target-sdk-version 33 --auto-add-overlay
 
 echo "== 3. javac (R.java) =="
-R_LIST="$OUT/r-sources.lst"
-find "$OUT/gen" -type f -name '*.java' | sort > "$R_LIST"
-"$JAVAC_BIN" -encoding UTF-8 -source 11 -target 11 -nowarn \
-    -classpath "$ANDROID_JAR" -d "$OUT/r-classes" "@$R_LIST"
+R_LIST="build/r-sources.lst"
+find build/gen -type f -name '*.java' | LC_ALL=C sort | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/"/' > "$R_LIST"
+"$JAVAC_BIN" -J-Dfile.encoding=UTF-8 -encoding UTF-8 -source 11 -target 11 -nowarn \
+    -classpath "$ANDROID_JAR" -d "build/r-classes" "@$R_LIST"
+
+if [ "$SKIP_TESTS" -eq 1 ]; then
+    echo "== 0. Kotlin unit tests (SKIPPED via --skip-tests) =="
+else
+    if [ ! -d "$ROOT/test" ]; then
+        echo "Unit test directory missing: $ROOT/test" >&2
+        exit 1
+    fi
+    echo "== 0. Kotlin unit tests (12 suites + PackDexTest + Web Remote, Ambient Home $VER_NAME) =="
+    TEST_SUITES="
+com.will.ambienthome.model.HomeLogicTest
+com.will.ambienthome.model.HomeNavigationTest
+com.will.ambienthome.model.AmbientFeaturesTest
+com.will.ambienthome.data.LauncherStoreTest
+com.will.ambienthome.data.DataServicesHardTest
+com.will.ambienthome.data.DataAndRemoteTest
+com.will.ambienthome.data.LanWebRemoteTest
+com.will.ambienthome.data.WallpaperMediaTest
+com.will.ambienthome.LanWebRemoteBackendTest
+com.will.ambienthome.AppLifecycleHardTest
+com.will.ambienthome.ui.UiGeometryHardTest
+com.will.ambienthome.ui.UiRendererDialogsTest
+"
+    # Dynamic *Test.kt parity guard: every launcher/test/*Test.kt must be registered and executed
+    DISCOVERED_FILES="$OUT/discovered-test-files.lst"
+    DISCOVERED_SUITES="$OUT/discovered-suites.lst"
+    REGISTERED_SUITES="$OUT/registered-suites.lst"
+    find test -type f -name '*Test.kt' | LC_ALL=C sort > "$DISCOVERED_FILES"
+    : > "$DISCOVERED_SUITES"
+    while IFS= read -r tf; do
+        [ -n "$tf" ] || continue
+        _pkg="$(sed -n 's/^[[:space:]]*package[[:space:]]\{1,\}\([A-Za-z0-9_.]*\).*/\1/p' "$tf" | head -n 1)"
+        _cls="$(basename -- "$tf" .kt)"
+        if [ -n "$_pkg" ]; then
+            printf '%s.%s\n' "$_pkg" "$_cls" >> "$DISCOVERED_SUITES"
+        else
+            printf '%s\n' "$_cls" >> "$DISCOVERED_SUITES"
+        fi
+    done < "$DISCOVERED_FILES"
+    LC_ALL=C sort -u "$DISCOVERED_SUITES" -o "$DISCOVERED_SUITES"
+    printf '%s\n' "$TEST_SUITES" | sed '/^$/d' | LC_ALL=C sort -u > "$REGISTERED_SUITES"
+    if ! cmp -s "$DISCOVERED_SUITES" "$REGISTERED_SUITES"; then
+        echo "Test suite parity mismatch between test/*Test.kt and build.sh:" >&2
+        diff -u "$REGISTERED_SUITES" "$DISCOVERED_SUITES" >&2 || true
+        exit 1
+    fi
+
+    TEST_LIST="build/test-sources.lst"
+    {
+        find src/com/will/ambienthome/model -type f -name '*.kt' | LC_ALL=C sort
+        # Full 15/15 data/ coverage (including WallpaperRepository.kt & WallpaperController.kt)
+        find src/com/will/ambienthome/data -type f -name '*.kt' | LC_ALL=C sort
+        # Full root app-shell coverage (AppLifecyclePolicy.kt, LanWebRemoteBackend.kt, LanWebRemoteService.kt,
+        # MainActivity.kt, MainFeatureCoordinator.kt, MainSystemObservers.kt, SettingsActivity.kt, SettingsExtraHelper.kt)
+        find src/com/will/ambienthome -maxdepth 1 -type f -name '*.kt' | LC_ALL=C sort
+        find src/com/will/ambienthome/ui -type f -name '*.kt' | LC_ALL=C sort
+        find test -type f -name '*.kt' | LC_ALL=C sort
+    } | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/"/' > "$TEST_LIST"
+    "$JAVA_BIN" -Dfile.encoding=UTF-8 -Xmx1024m -cp "$KT/lib/kotlin-compiler.jar" \
+        org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
+        -no-stdlib -jvm-target 11 -classpath "$ANDROID_JAR:$KT/lib/kotlin-stdlib.jar:build/r-classes" \
+        -d "build/test-classes" "@$TEST_LIST"
+    for suite in $TEST_SUITES; do
+        if [ "$suite" = "com.will.ambienthome.AppLifecycleHardTest" ]; then
+            "$JAVA_BIN" -Dfile.encoding=UTF-8 -Dambient.requireAppShellClasses=true -cp "$OUT/test-classes:$KT/lib/kotlin-stdlib.jar:$ANDROID_JAR:$OUT/r-classes" "$suite"
+        else
+            "$JAVA_BIN" -Dfile.encoding=UTF-8 -cp "$OUT/test-classes:$KT/lib/kotlin-stdlib.jar:$ANDROID_JAR:$OUT/r-classes" "$suite"
+        fi
+    done
+
+    if [ ! -f "$ROOT/test/PackDexTest.java" ]; then
+        echo "Required PackDexTest.java missing: $ROOT/test/PackDexTest.java" >&2
+        exit 1
+    fi
+    echo "== 0a. PackDex deterministic & verification unit tests (PackDexTest.java) =="
+    "$JAVA_BIN" -Dfile.encoding=UTF-8 "$ROOT/test/PackDexTest.java" "$PACK_JAVA"
+
+    if [ ! -f "$ROOT/test/web_remote_test.mjs" ]; then
+        echo "Required web_remote_test.mjs missing: $ROOT/test/web_remote_test.mjs" >&2
+        exit 1
+    fi
+    if command -v node >/dev/null 2>&1; then
+        echo "== 0b. Web Remote JS/PWA tests (node test/web_remote_test.mjs) =="
+        node "$ROOT/test/web_remote_test.mjs"
+    elif [ "${AMBIENT_ALLOW_NO_NODE:-0}" = "1" ] && [ "${AMBIENT_REQUIRE_NODE:-0}" != "1" ]; then
+        echo "== 0b. Web Remote JS/PWA tests (SKIPPED: AMBIENT_ALLOW_NO_NODE=1 and node not in PATH) =="
+    else
+        echo "node binary not found in PATH for web_remote_test.mjs (install Node.js or set AMBIENT_ALLOW_NO_NODE=1)" >&2
+        exit 1
+    fi
+fi
 
 echo "== 4. kotlinc (Kotlin 2.1.10 -> JVM 11) =="
-KT_LIST="$OUT/kt-sources.lst"
-find src -type f -name '*.kt' | sort > "$KT_LIST"
-"$JAVA_BIN" -Xmx1024m -cp "$KT/lib/kotlin-compiler.jar" \
+KT_LIST="build/kt-sources.lst"
+find src -type f -name '*.kt' | LC_ALL=C sort | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/"/' > "$KT_LIST"
+"$JAVA_BIN" -Dfile.encoding=UTF-8 -Xmx1024m -cp "$KT/lib/kotlin-compiler.jar" \
     org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
-    -no-stdlib -jvm-target 11 -classpath "$ANDROID_JAR:$KT/lib/kotlin-stdlib.jar:$OUT/r-classes" \
-    -d "$OUT/kt-classes" "@$KT_LIST"
+    -no-stdlib -jvm-target 11 -classpath "$ANDROID_JAR:$KT/lib/kotlin-stdlib.jar:build/r-classes" \
+    -d "build/kt-classes" "@$KT_LIST"
 
 echo "== 5. jar + R8 shrinking (kotlin-stdlib -> lean DEX) =="
-"$JAR_BIN" --create --file "$OUT/app-classes.jar" -C "$OUT/r-classes" . -C "$OUT/kt-classes" .
-"$JAVA_BIN" -Xmx1024m -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 \
+"$JAR_BIN" -J-Dfile.encoding=UTF-8 --create --file "$OUT/app-classes.jar" -C "$OUT/r-classes" . -C "$OUT/kt-classes" .
+"$JAVA_BIN" -Dfile.encoding=UTF-8 -Xmx1024m -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 \
     --release --min-api 26 --lib "$ANDROID_JAR" --pg-conf "$ROOT/proguard-rules.pro" \
+    --pg-map-output "$OUT/dex/r8-mapping.txt" \
     --output "$OUT/dex" "$OUT/app-classes.jar" "$KT/lib/kotlin-stdlib.jar"
+EXTRA_DEX="$(find "$OUT/dex" -maxdepth 1 -type f -name 'classes*.dex' ! -name 'classes.dex' | LC_ALL=C sort)"
+if [ -f "$OUT/dex/classes2.dex" ] || [ -n "$EXTRA_DEX" ]; then
+    echo "Multidex emitted (${EXTRA_DEX:-classes2.dex} detected); single-DEX invariant violated" >&2
+    exit 1
+fi
+if [ ! -f "$OUT/dex/classes.dex" ]; then
+    echo "R8 did not emit classes.dex" >&2
+    exit 1
+fi
 DEX_BYTES="$(wc -c < "$OUT/dex/classes.dex" | tr -d ' ')"
 echo "  classes.dex (R8-shrunk Kotlin): $DEX_BYTES bytes"
 
-echo "== 6. pack classes.dex as true ZIP STORED (method=0, raw==comp) =="
-PACK_JAVA="$OUT/PackDex.java"
-cat <<'EOF' > "$PACK_JAVA"
-import java.io.*;
-import java.nio.file.*;
-import java.util.*;
-import java.util.zip.*;
-
-public class PackDex {
-    public static void main(String[] args) throws Exception {
-        File inApk = new File(args[0]);
-        File dexFile = new File(args[1]);
-        File outApk = new File(args[2]);
-        byte[] dexBytes = Files.readAllBytes(dexFile.toPath());
-        CRC32 dexCrc = new CRC32();
-        dexCrc.update(dexBytes);
-
-        try (ZipFile zf = new ZipFile(inApk);
-             ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(outApk)))) {
-            Enumeration<? extends ZipEntry> entries = zf.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry e = entries.nextElement();
-                if ("classes.dex".equals(e.getName())) continue;
-                byte[] data;
-                try (InputStream is = zf.getInputStream(e)) {
-                    data = is.readAllBytes();
-                }
-                ZipEntry ne = new ZipEntry(e.getName());
-                ne.setTime(e.getTime());
-                if (e.getMethod() == ZipEntry.STORED) {
-                    CRC32 crc = new CRC32();
-                    crc.update(data);
-                    ne.setMethod(ZipEntry.STORED);
-                    ne.setSize(data.length);
-                    ne.setCompressedSize(data.length);
-                    ne.setCrc(crc.getValue());
-                } else {
-                    ne.setMethod(ZipEntry.DEFLATED);
-                }
-                zos.putNextEntry(ne);
-                zos.write(data);
-                zos.closeEntry();
-            }
-
-            ZipEntry dexEntry = new ZipEntry("classes.dex");
-            dexEntry.setMethod(ZipEntry.STORED);
-            dexEntry.setSize(dexBytes.length);
-            dexEntry.setCompressedSize(dexBytes.length);
-            dexEntry.setCrc(dexCrc.getValue());
-            zos.putNextEntry(dexEntry);
-            zos.write(dexBytes);
-            zos.closeEntry();
-        }
-    }
-}
-EOF
-"$JAVA_BIN" "$PACK_JAVA" "$OUT/app-unsigned.apk" "$OUT/dex/classes.dex" "$OUT/app-packed.apk"
+echo "== 6. pack classes.dex (STORED) + META-INF/THIRD_PARTY_NOTICES.txt deterministically =="
+"$JAVA_BIN" -Dfile.encoding=UTF-8 "$PACK_JAVA" "$OUT/app-unsigned.apk" "$OUT/dex/classes.dex" "$OUT/app-packed.apk" --notice "$NOTICES_FILE"
 
 echo "== 7. zipalign (-f -p 4) =="
 "$BT/zipalign" -f -p 4 "$OUT/app-packed.apk" "$OUT/aligned.apk"
 
-echo "== 8. sign (apksigner v2+v3) =="
-FINAL="$ROOT/AmbientHome.apk"
-rm -f "$FINAL" "$FINAL.idsig"
-
-if [ -n "${AMBIENT_KEYSTORE:-}" ]; then
-    if [ ! -f "$AMBIENT_KEYSTORE" ]; then
-        echo "AMBIENT_KEYSTORE not found: $AMBIENT_KEYSTORE" >&2
-        exit 1
-    fi
-    if [ -z "${AMBIENT_KEYSTORE_PASS:-}" ] || [ -z "${AMBIENT_KEY_ALIAS:-}" ]; then
-        echo "AMBIENT_KEYSTORE is set, but AMBIENT_KEYSTORE_PASS and/or AMBIENT_KEY_ALIAS is empty" >&2
-        exit 1
-    fi
-    if [ -n "${AMBIENT_KEY_PASS:-}" ]; then
-        KEY_PASS_ARG="env:AMBIENT_KEY_PASS"
-    else
-        KEY_PASS_ARG="env:AMBIENT_KEYSTORE_PASS"
-    fi
-    run_apksigner sign --v4-signing-enabled false --ks "$AMBIENT_KEYSTORE" \
-        --ks-pass env:AMBIENT_KEYSTORE_PASS --key-pass "$KEY_PASS_ARG" \
-        --ks-key-alias "$AMBIENT_KEY_ALIAS" --out "$FINAL" "$OUT/aligned.apk"
-    echo "  Signed with RELEASE keystore (alias: $AMBIENT_KEY_ALIAS)"
+STAGED="$OUT/signed.apk"
+if [ "$UNSIGNED" -eq 1 ]; then
+    echo "== 8. unsigned reproducible mode (--unsigned: skipping apksigner) =="
+    STAGED="$OUT/aligned.apk"
 else
-    if [ ! -f "$DEBUG_KS" ]; then
-        "$KEYTOOL_BIN" -genkeypair -keystore "$DEBUG_KS" -alias androiddebugkey \
-            -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+    echo "== 8. sign into staged build/signed.apk (apksigner v2+v3, v1/v4 off) =="
+    rm -f "$STAGED" "$STAGED.idsig"
+    if [ "$USE_RELEASE_KS" -eq 1 ]; then
+        if [ -n "${AMBIENT_KEY_PASS:-}" ]; then
+            KEY_PASS_ARG="env:AMBIENT_KEY_PASS"
+        else
+            KEY_PASS_ARG="env:AMBIENT_KEYSTORE_PASS"
+        fi
+        run_apksigner sign --v1-signing-enabled false --v4-signing-enabled false --ks "$RELEASE_KS" \
+            --ks-pass env:AMBIENT_KEYSTORE_PASS --key-pass "$KEY_PASS_ARG" \
+            --ks-key-alias "$AMBIENT_KEY_ALIAS" --out "$STAGED" "$OUT/aligned.apk"
+        echo "  Signed with RELEASE keystore (alias: $AMBIENT_KEY_ALIAS)"
+    else
+        NEED_DEBUG_KS=1
+        if [ -f "$DEBUG_KS" ] && [ -s "$DEBUG_KS" ]; then
+            if "$KEYTOOL_BIN" -J-Dfile.encoding=UTF-8 -list -keystore "$DEBUG_KS" -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+                NEED_DEBUG_KS=0
+            fi
+        fi
+        if [ "$NEED_DEBUG_KS" -eq 1 ]; then
+            if [ -f "$DEBUG_KS" ]; then
+                echo "  Regenerating empty/corrupt build/debug.keystore atomically (umask 077)"
+            fi
+            KS_TMP="$DEBUG_KS.tmp.$$"
+            rm -f "$KS_TMP"
+            if ! KT_ERR="$( ( umask 077 && "$KEYTOOL_BIN" -J-Dfile.encoding=UTF-8 -genkeypair -keystore "$KS_TMP" -alias androiddebugkey \
+                -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US" ) 2>&1 )"; then
+                echo "keytool failed: $KT_ERR" >&2
+                exit 1
+            fi
+            mv -f "$KS_TMP" "$DEBUG_KS"
+            KS_TMP=""
+        fi
+        run_apksigner sign --v1-signing-enabled false --v4-signing-enabled false --ks "$DEBUG_KS" \
+            --ks-pass pass:android --key-pass pass:android \
+            --ks-key-alias androiddebugkey --out "$STAGED" "$OUT/aligned.apk"
+        echo "  Signed with DEBUG keystore (set AMBIENT_KEYSTORE_* for release signing)"
     fi
-    run_apksigner sign --v4-signing-enabled false --ks "$DEBUG_KS" \
-        --ks-pass pass:android --key-pass pass:android \
-        --ks-key-alias androiddebugkey --out "$FINAL" "$OUT/aligned.apk"
-    echo "  Signed with DEBUG keystore (set AMBIENT_KEYSTORE_* for release signing)"
 fi
 
-echo "== 9. verify (apksigner + zipalign + ZIP STORED header + SHA-256) =="
-run_apksigner verify --verbose --print-certs "$FINAL" > "$OUT/apksigner.log" 2>&1
-grep -E 'Verifies|Verified using|Signer #1 certificate DN|Signer #1 certificate SHA-256' "$OUT/apksigner.log" || true
+echo "== 9. verify staged APK before publishing (apksigner + zipalign + PackDex --verify + SHA-256) =="
+if [ "$UNSIGNED" -eq 0 ]; then
+    if ! run_apksigner verify --verbose --print-certs "$STAGED" > "$OUT/apksigner.log" 2>&1; then
+        cat "$OUT/apksigner.log" >&2
+        exit 1
+    fi
+    grep -E 'Verifies|Verified using|Signer #1 certificate DN|Signer #1 certificate SHA-256' "$OUT/apksigner.log" || true
+fi
 
-"$BT/zipalign" -c -v -p 4 "$FINAL" > "$OUT/zipalign.log" 2>&1
+if ! "$BT/zipalign" -c -v -p 4 "$STAGED" > "$OUT/zipalign.log" 2>&1; then
+    cat "$OUT/zipalign.log" >&2
+    exit 1
+fi
 DEX_ZA_LINE="$(grep 'classes\.dex' "$OUT/zipalign.log" || true)"
 echo "  zipalign: $DEX_ZA_LINE"
 case "$DEX_ZA_LINE" in
@@ -334,90 +554,30 @@ esac
 case "$DEX_ZA_LINE" in
     *compressed*) echo "classes.dex is compressed in zipalign: $DEX_ZA_LINE" >&2; exit 1 ;;
 esac
+ARSC_ZA_LINE="$(grep 'resources\.arsc' "$OUT/zipalign.log" || true)"
+echo "  zipalign: $ARSC_ZA_LINE"
+case "$ARSC_ZA_LINE" in
+    *"(OK)"*) ;;
+    *) echo "resources.arsc not aligned in zipalign: $ARSC_ZA_LINE" >&2; exit 1 ;;
+esac
+case "$ARSC_ZA_LINE" in
+    *compressed*) echo "resources.arsc is compressed in zipalign: $ARSC_ZA_LINE" >&2; exit 1 ;;
+esac
 
-VERIFY_JAVA="$OUT/VerifyDexZip.java"
-cat <<'EOF' > "$VERIFY_JAVA"
-import java.io.*;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
-import java.util.zip.*;
+"$JAVA_BIN" -Dfile.encoding=UTF-8 "$PACK_JAVA" --verify --require-notice "$STAGED"
 
-public class VerifyDexZip {
-    private static int u16(byte[] b, int off) {
-        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
-    }
-
-    private static long u32(byte[] b, int off) {
-        return (b[off] & 0xFFL)
-            | ((b[off + 1] & 0xFFL) << 8)
-            | ((b[off + 2] & 0xFFL) << 16)
-            | ((b[off + 3] & 0xFFL) << 24);
-    }
-
-    public static void main(String[] args) throws Exception {
-        File f = new File(args[0]);
-        try (ZipFile zf = new ZipFile(f)) {
-            ZipEntry e = zf.getEntry("classes.dex");
-            if (e == null) throw new RuntimeException("classes.dex missing");
-            int method = e.getMethod();
-            long raw = e.getSize();
-            long comp = e.getCompressedSize();
-            if (method != ZipEntry.STORED || raw != comp) {
-                throw new RuntimeException("classes.dex not STORED: method=" + method + " raw=" + raw + " comp=" + comp);
-            }
-            byte[] all = Files.readAllBytes(f.toPath());
-            long dataOff = -1;
-            int pos = 0;
-            while (pos + 30 <= all.length) {
-                long sig = u32(all, pos);
-                if (sig != 0x04034b50L) break;
-                int flags = u16(all, pos + 6);
-                int lfhMethod = u16(all, pos + 8);
-                long lfhComp = u32(all, pos + 18);
-                int nLen = u16(all, pos + 26);
-                int eLen = u16(all, pos + 28);
-                if (pos + 30L + nLen + eLen > all.length) {
-                    throw new RuntimeException("Truncated ZIP local header at offset " + pos);
-                }
-                String entryName = new String(all, pos + 30, nLen, StandardCharsets.UTF_8);
-                long entryDataOff = pos + 30L + nLen + eLen;
-                long actualComp = lfhComp;
-                if ((flags & 0x08) != 0) {
-                    ZipEntry cdEntry = zf.getEntry(entryName);
-                    if (cdEntry == null || cdEntry.getCompressedSize() < 0) {
-                        throw new RuntimeException("Missing central directory size for bit-3 entry: " + entryName);
-                    }
-                    actualComp = cdEntry.getCompressedSize();
-                }
-                if ("classes.dex".equals(entryName)) {
-                    long lfhUncomp = u32(all, pos + 22);
-                    if (lfhMethod != ZipEntry.STORED || (flags & 0x08) != 0 || lfhComp != raw || lfhUncomp != raw) {
-                        throw new RuntimeException("classes.dex local header mismatch: method=" + lfhMethod + " flags=" + flags + " comp=" + lfhComp + " uncomp=" + lfhUncomp + " expected=" + raw);
-                    }
-                    dataOff = entryDataOff;
-                    break;
-                }
-                long nextPos = entryDataOff + actualComp;
-                if ((flags & 0x08) != 0) {
-                    if (nextPos + 12 > all.length) {
-                        throw new RuntimeException("Truncated data descriptor after " + entryName);
-                    }
-                    nextPos += (nextPos + 4 <= all.length && u32(all, (int) nextPos) == 0x08074b50L) ? 16L : 12L;
-                }
-                if (nextPos <= pos || nextPos > all.length) {
-                    throw new RuntimeException("Invalid ZIP progression at " + pos + " -> " + nextPos);
-                }
-                pos = (int) nextPos;
-            }
-            System.out.println("  ZIP header: classes.dex method=" + method + " (STORED) raw=" + raw + " comp=" + comp + " dataOffset=" + dataOff + " mod4=" + (dataOff % 4));
-            if (dataOff < 0 || (dataOff % 4) != 0) {
-                throw new RuntimeException("classes.dex not 4-byte aligned: dataOff=" + dataOff);
-            }
-        }
-    }
-}
-EOF
-"$JAVA_BIN" "$VERIFY_JAVA" "$FINAL"
+if [ "$UNSIGNED" -eq 1 ]; then
+    FINAL="$ROOT/AmbientHome-unsigned.apk"
+    VER_APK_NAME="AmbientHome-$VER_NAME-unsigned.apk"
+else
+    FINAL="$ROOT/AmbientHome.apk"
+    VER_APK_NAME="AmbientHome-$VER_NAME.apk"
+fi
+rm -f "$FINAL.idsig"
+FINAL_TMP="$FINAL.tmp.$$"
+cp "$STAGED" "$FINAL_TMP"
+mv -f "$FINAL_TMP" "$FINAL"
+FINAL_TMP=""
 
 if command -v sha256sum >/dev/null 2>&1; then
     APK_SHA256="$(sha256sum "$FINAL" | awk '{print $1}')"
@@ -439,10 +599,17 @@ public class Sha256File {
     }
 }
 EOF
-    APK_SHA256="$("$JAVA_BIN" "$SHA_JAVA" "$FINAL")"
+    APK_SHA256="$("$JAVA_BIN" -Dfile.encoding=UTF-8 "$SHA_JAVA" "$FINAL")"
 fi
-SHA_FILE="$OUT/AmbientHome-$VER_NAME.apk.sha256"
-printf '%s  AmbientHome-%s.apk\n' "$APK_SHA256" "$VER_NAME" > "$SHA_FILE"
+VER_TMP="$OUT/$VER_APK_NAME.tmp.$$"
+cp "$FINAL" "$VER_TMP"
+mv -f "$VER_TMP" "$OUT/$VER_APK_NAME"
+VER_TMP=""
+SHA_FILE="$OUT/$VER_APK_NAME.sha256"
+SHA_TMP="$SHA_FILE.tmp.$$"
+printf '%s  %s\n' "$APK_SHA256" "$VER_APK_NAME" > "$SHA_TMP"
+mv -f "$SHA_TMP" "$SHA_FILE"
+SHA_TMP=""
 echo "  SHA-256: $APK_SHA256 -> $SHA_FILE"
 
 APK_BYTES="$(wc -c < "$FINAL" | tr -d ' ')"

@@ -1,0 +1,131 @@
+# Ambient Home — Home Assistant Package (2026 YAML syntax)
+# Copy into your HA packages/ folder and define in secrets.yaml:
+#   ambient_home_action_url: "http://<TV_IP>:8765/api/action"
+#   ambient_home_launch_url: "http://<TV_IP>:8765/api/launch"
+#   ambient_home_status_url: "http://<TV_IP>:8765/api/status"
+#   ambient_home_pin: "000000"
+
+rest_command:
+  ambient_home_action:
+    url: !secret ambient_home_action_url
+    method: POST
+    headers:
+      Content-Type: application/json
+      X-Auth-Token: !secret ambient_home_pin
+    payload: >-
+      {%- macro _num_pair(key, val, as_int) -%}
+        {%- if val is not none and val is not boolean -%}
+          {%- set _ok = (is_number(val) if is_number is defined else false) -%}
+          {%- if not _ok and is_number is not defined -%}
+            {%- if val is number -%}
+              {%- set _ok = ((val - val) == 0) -%}
+            {%- elif val is string -%}
+              {%- set _p = (val | trim) | float(none) -%}
+              {%- set _ok = (_p is not none and (_p - _p) == 0) -%}
+            {%- endif -%}
+          {%- endif -%}
+          {%- if _ok -%}
+            {%- set _f = val | float -%}
+            {%- if (_f - _f) == 0 -%}
+              {%- if as_int -%}
+                , {{ key | tojson }}: {{ _f | int }}
+              {%- else -%}
+                , {{ key | tojson }}: {{ (_f | int) if (_f == (_f | int)) else _f }}
+              {%- endif -%}
+            {%- endif -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endmacro -%}
+      {%- macro _str_pair(key, val) -%}
+        {%- if val is string -%}
+          {%- set _t = val | trim -%}
+          {%- if _t and (_t | lower) not in ['unavailable', 'unknown'] -%}
+            , {{ key | tojson }}: {{ val | tojson }}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endmacro -%}
+      {"action": {{ action | tojson }}
+      {{- _num_pair('level', level, true) if level is defined else '' -}}
+      {{- _num_pair('minutes', minutes, true) if minutes is defined else '' -}}
+      {{- _num_pair('delta', delta, true) if delta is defined else '' -}}
+      {%- if muted is defined and muted is boolean -%}, "muted": {{ muted | tojson }}{%- endif -%}
+      {{- _num_pair('fps', fps, false) if fps is defined else '' -}}
+      {{- _str_pair('volume', volume) if volume is defined else '' -}}
+      {{- _str_pair('confirm', confirm) if confirm is defined else '' -}}
+      {{- _str_pair('package', package) if package is defined else '' -}}}
+
+  ambient_home_night_on:
+    url: !secret ambient_home_action_url
+    method: POST
+    headers:
+      Content-Type: application/json
+      X-Auth-Token: !secret ambient_home_pin
+    payload: '{"action":"night_on"}'
+
+  ambient_home_night_toggle:
+    url: !secret ambient_home_action_url
+    method: POST
+    headers:
+      Content-Type: application/json
+      X-Auth-Token: !secret ambient_home_pin
+    payload: '{"action":"night_toggle"}'
+
+  ambient_home_sleep_30m:
+    url: !secret ambient_home_action_url
+    method: POST
+    headers:
+      Content-Type: application/json
+      X-Auth-Token: !secret ambient_home_pin
+    payload: '{"action":"sleep_timer","minutes":30}'
+
+  ambient_home_ambient_now:
+    url: !secret ambient_home_action_url
+    method: POST
+    headers:
+      Content-Type: application/json
+      X-Auth-Token: !secret ambient_home_pin
+    payload: '{"action":"ambient_now"}'
+
+  ambient_home_launch_app:
+    url: !secret ambient_home_launch_url
+    method: POST
+    headers:
+      Content-Type: application/json
+      X-Auth-Token: !secret ambient_home_pin
+    payload: '{"package": {{ package | tojson }}}'
+
+rest:
+  - resource: !secret ambient_home_status_url
+    scan_interval: 30
+    timeout: 5
+    headers:
+      X-Auth-Token: !secret ambient_home_pin
+    sensor:
+      - name: "Ambient Home SoC Temp"
+        unique_id: ambient_home_soc_temp
+        unit_of_measurement: "°C"
+        device_class: temperature
+        availability: >-
+          {% set ok = value_json is defined and value_json is mapping and value_json.get('ok') is sameas true %}
+          {% set t = value_json.get('telemetry') if ok else none %}
+          {% set v = t.get('socTempC') if t is mapping else none %}
+          {{ ok and v is number and v is not boolean }}
+        value_template: >-
+          {% set t = value_json.get('telemetry') if (value_json is defined and value_json is mapping) else none %}
+          {% set v = t.get('socTempC') if t is mapping else none %}
+          {{ (v | float | round(1)) if (v is number and v is not boolean) else 'unknown' }}
+      - name: "Ambient Home Night Mode"
+        unique_id: ambient_home_night_mode
+        availability: "{{ value_json is defined and value_json is mapping and value_json.get('ok') is sameas true }}"
+        value_template: "{{ (value_json.get('nightMode') if (value_json is defined and value_json is mapping) else none) | default('AUTO', true) }}"
+      - name: "Ambient Home Now Playing"
+        unique_id: ambient_home_now_playing
+        availability: "{{ value_json is defined and value_json is mapping and value_json.get('ok') is sameas true }}"
+        value_template: "{% set np = value_json.get('nowPlaying') if (value_json is defined and value_json is mapping) else none %}{{ (np.get('title') if np is mapping else none) | default('Idle', true) }}"
+
+script:
+  tv_movie_night:
+    alias: "TV Movie Night (Ambient Home)"
+    sequence:
+      - action: rest_command.ambient_home_night_on
+      - action: rest_command.ambient_home_sleep_30m

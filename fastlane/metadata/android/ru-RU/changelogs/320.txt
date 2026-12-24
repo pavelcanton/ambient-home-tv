@@ -1,0 +1,4 @@
+Ambient Home 3.2.0
+- TV-лаунчер Obsidian Glass: Dock, сетка и Ambient-часы
+- Локальный LAN Web-пульт PWA (6-значный PIN, без облака)
+- Баннер Android TV, правила защиты бэкапа и воспроизводимая сборка

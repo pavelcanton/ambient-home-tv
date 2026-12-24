@@ -2,12 +2,18 @@ package com.will.ambienthome.model
 
 import com.will.ambienthome.data.SleepTimerController
 import com.will.ambienthome.data.SleepTriggerState
+import java.io.File
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.Random
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Independent RFC 8259, exhaustive minute-of-day arithmetic, deterministic fake-clock
@@ -33,8 +39,31 @@ object AmbientFeaturesTest {
         check(name, expected == actual, "expected=$expected actual=$actual")
     }
 
+    private fun printTestFileSha256(fileName: String) {
+        val f = listOf(File("test/$fileName"), File("launcher/test/$fileName")).firstOrNull { it.isFile } ?: return
+        val dig = MessageDigest.getInstance("SHA-256").digest(f.readBytes())
+        println("TEST_FILE=$fileName TEST_FILE_SHA256=${dig.joinToString("") { "%02x".format(it) }}")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
+        val onlyId = args.firstOrNull { it.startsWith("--only=") }?.substringAfter("--only=")
+        if (onlyId != null) {
+            printTestFileSha256("AmbientFeaturesTest.kt")
+            when (onlyId) {
+                "MATH-002" -> testCc7Math002MiniJsonExactFractionality()
+                "PROTO-013" -> testCc7Proto013MiniJsonUniqueObjectKeys()
+                "PROTO-014" -> testCc7Proto014MiniJsonBigNumbersAndCustomNumber()
+                "SEC-040" -> testCc7Sec040MiniJsonBoundedStringifyAndParse()
+                else -> {
+                    System.err.println("Unknown --only ID for AmbientFeaturesTest: $onlyId")
+                    System.exit(2)
+                }
+            }
+            println("AmbientFeaturesTest[$onlyId]: passed=$passed failed=$failed")
+            if (failed > 0) System.exit(1)
+            return
+        }
         testMiniJsonRfc8259ControlCharsAndEscapes()
         testMiniJsonRfc8259SurrogatePairsAndUnpairedRejection()
         testMiniJsonRfc8259NumbersAndConversions()
@@ -47,6 +76,10 @@ object AmbientFeaturesTest {
         testAmbientModelsBoundariesZeroAllocAndClockLayout()
         testMiniJsonCyclesDepth32AllUtf16NumericAndConcurrency()
         testAmbientClockLayoutAdversarialAndModelsContracts()
+        testCc7Math002MiniJsonExactFractionality()
+        testCc7Proto013MiniJsonUniqueObjectKeys()
+        testCc7Proto014MiniJsonBigNumbersAndCustomNumber()
+        testCc7Sec040MiniJsonBoundedStringifyAndParse()
 
         println("AmbientFeaturesTest: passed=$passed failed=$failed")
         if (failed > 0) System.exit(1)
@@ -233,12 +266,14 @@ object AmbientFeaturesTest {
             "{} garbage", "[] 1", "123 456", "\"a\"\"b\"", "true false", "null null",
             "True", "FALSE", "NULL", "undefined", "tru", "fals", "nul",
             "/*comment*/{}", "//comment\n{}",
-            // Non-RFC 8259 whitespace chars MUST be rejected
-            "\u000B{}", "\u000C{}", "\u00A0{}", "\uFEFF{}", "{\u000C\"a\":1}", "[\u00A01]"
+            // Non-RFC 8259 whitespace chars MUST be rejected (mid-document BOM still rejected)
+            "\u000B{}", "\u000C{}", "\u00A0{}", "{\uFEFF\"a\":1}", "{\u000C\"a\":1}", "[\u00A01]"
         )
         for (bad in malformed) {
             checkEq("malformed JSON rejected: ${bad.replace("\n", "\\n")}", null, MiniJson.parseAny(bad))
         }
+        // Leading UTF-8 BOM stripped for Windows/PowerShell JSON compatibility (V-48)
+        checkEq("leading UTF-8 BOM parsed cleanly", 1L, MiniJson.parseObject("\uFEFF{\"a\":1}")?.get("a"))
 
         // Valid RFC 8259 whitespace (SP, HTAB, LF, CR) accepted everywhere
         val wsJson = " \t\r\n{\t\n \"a\" \r\n:\t [ \n1 ,\r2\t] }\r\n "
@@ -662,7 +697,17 @@ object AmbientFeaturesTest {
         check("Long.MAX_VALUE deadline fires at exact tolerance boundary MAX-2000", gMaxFire1 > gMax1)
         val (gMax2, _) = stGuard.arm(Long.MAX_VALUE)
         val gMaxFire2 = stGuard.tryBeginSleep(expectedGen = gMax2, nowElapsedMs = Long.MAX_VALUE - 1L, toleranceMs = 2_000L)
-        check("Long.MAX_VALUE deadline fires at MAX-1 without Long addition overflow", gMaxFire2 > gMax2)
+        checkEq("Long.MAX_VALUE deadline fires at MAX-1 without Long addition overflow", true, gMaxFire2 > gMax2)
+
+        // 3c. V-08: SleepTriggerState.restore & earlyDeadline for inexact alarm re-arm & process recovery
+        val stRestore = SleepTriggerState()
+        checkEq("restore(deadline, gen=10) returns restored gen when idle", 10L, stRestore.restore(90_000L, 10L))
+        checkEq("restore sets snapshotDeadline", 90_000L, stRestore.snapshotDeadline())
+        checkEq("restore rejects second restore while armed", -1L, stRestore.restore(95_000L, 20L))
+        checkEq("earlyDeadline returns (deadline, gen) when alarm fires >2s early", 90_000L to 10L, stRestore.earlyDeadline(10L, 85_000L, 2_000L))
+        checkEq("earlyDeadline returns null within 2s tolerance window", null, stRestore.earlyDeadline(10L, 88_000L, 2_000L))
+        checkEq("earlyDeadline returns null on stale gen", null, stRestore.earlyDeadline(9L, 85_000L, 2_000L))
+        check("restored timer fires on exact restored gen", stRestore.tryBeginSleep(expectedGen = 10L, nowElapsedMs = 88_000L, toleranceMs = 2_000L) > 10L)
 
         // 4. 500-step randomized state-machine walk checked against independent reference model
         val rng = Random(0x51EE_2026L)
@@ -773,6 +818,8 @@ object AmbientFeaturesTest {
 
         // 5. Multi-threaded concurrency race: 8 threads racing tryBeginSleep across 150 rounds
         var allRacesSingleWinner = true
+        var raceError: Throwable? = null
+        var anyAlive = false
         val threadsCount = 8
         for (round in 0 until 150) {
             val shared = SleepTriggerState()
@@ -781,23 +828,32 @@ object AmbientFeaturesTest {
             val go = CountDownLatch(1)
             val done = CountDownLatch(threadsCount)
             val winners = AtomicInteger(0)
-            for (t in 0 until threadsCount) {
+            val errRef = AtomicReference<Throwable?>(null)
+            val workers = (0 until threadsCount).map {
                 Thread {
-                    ready.countDown()
-                    go.await(2, TimeUnit.SECONDS)
-                    if (shared.tryBeginSleep() > 0L) winners.incrementAndGet()
-                    done.countDown()
-                }.start()
+                    try {
+                        ready.countDown()
+                        if (!go.await(2, TimeUnit.SECONDS)) throw AssertionError("round=$round go timeout")
+                        if (shared.tryBeginSleep() > 0L) winners.incrementAndGet()
+                    } catch (t: Throwable) {
+                        errRef.compareAndSet(null, t)
+                    } finally {
+                        done.countDown()
+                    }
+                }.apply { isDaemon = true; start() }
             }
-            ready.await(2, TimeUnit.SECONDS)
+            val readyOk = ready.await(2, TimeUnit.SECONDS)
             go.countDown()
-            done.await(2, TimeUnit.SECONDS)
-            if (winners.get() != 1) {
+            val doneOk = done.await(2, TimeUnit.SECONDS)
+            workers.forEach { it.join(1_000L) }
+            if (workers.any { it.isAlive }) anyAlive = true
+            if (errRef.get() != null) raceError = errRef.get()
+            if (!readyOk || !doneOk || winners.get() != 1 || raceError != null || anyAlive) {
                 allRacesSingleWinner = false
                 break
             }
         }
-        check("SleepTriggerState 8-thread race x 150 rounds: strictly 1 winner per round", allRacesSingleWinner)
+        check("SleepTriggerState 8-thread race x 150 rounds: strictly 1 winner per round", allRacesSingleWinner && raceError == null && !anyAlive, "err=$raceError alive=$anyAlive")
     }
 
     // =========================================================================
@@ -1073,7 +1129,9 @@ object AmbientFeaturesTest {
             negZeroParsed != null && java.lang.Double.doubleToRawLongBits(negZeroParsed) == java.lang.Double.doubleToRawLongBits(-0.0)
         )
         checkEq("0e99999999 parses to 0.0", 0.0, MiniJson.parseAny("0e99999999"))
-        checkEq("1e-99999999 underflows cleanly to 0.0", 0.0, MiniJson.parseAny("1e-99999999"))
+        val underflowTiny = MiniJson.parseAny("1e-99999999")
+        checkEq("1e-99999999 underflows cleanly to 0.0 asDouble", 0.0, MiniJson.asDouble(underflowTiny))
+        checkEq("1e-99999999 preserves non-integrality for asInt", null, MiniJson.asInt(underflowTiny))
         checkEq("Double.MAX_VALUE round-trip", Double.MAX_VALUE, MiniJson.parseAny(MiniJson.stringify(Double.MAX_VALUE)))
         checkEq("Double.MIN_VALUE round-trip", Double.MIN_VALUE, MiniJson.parseAny(MiniJson.stringify(Double.MIN_VALUE)))
 
@@ -1095,11 +1153,14 @@ object AmbientFeaturesTest {
         val go = CountDownLatch(1)
         val done = CountDownLatch(threadCount)
         val errors = AtomicInteger(0)
-        for (t in 0 until threadCount) {
+        val workers = (0 until threadCount).map { t ->
             Thread {
-                ready.countDown()
-                go.await(5, TimeUnit.SECONDS)
                 try {
+                    ready.countDown()
+                    if (!go.await(5, TimeUnit.SECONDS)) {
+                        errors.incrementAndGet()
+                        return@Thread
+                    }
                     for (iter in 0 until 200) {
                         val payload = linkedMapOf<String, Any?>(
                             "tid" to t.toLong(),
@@ -1119,12 +1180,13 @@ object AmbientFeaturesTest {
                 } finally {
                     done.countDown()
                 }
-            }.start()
+            }.apply { isDaemon = true; start() }
         }
-        ready.await(5, TimeUnit.SECONDS)
+        val readyOk = ready.await(5, TimeUnit.SECONDS)
         go.countDown()
         val finished = done.await(15, TimeUnit.SECONDS)
-        check("MiniJson 8-thread x 200-iter concurrent stringify/parseObject zero errors", finished && errors.get() == 0, "finished=$finished errors=${errors.get()}")
+        workers.forEach { it.join(2_000L) }
+        check("MiniJson 8-thread x 200-iter concurrent stringify/parseObject zero errors", readyOk && finished && errors.get() == 0 && workers.none { it.isAlive }, "ready=$readyOk finished=$finished errors=${errors.get()}")
     }
 
     // =========================================================================
@@ -1276,5 +1338,245 @@ object AmbientFeaturesTest {
         checkEq("NightSchedule effectiveDimPercent Int.MAX night", 82, NightSchedule.effectiveDimPercent(Int.MAX_VALUE, true, maxCfg))
         check("NightSchedule describeStatus ON Int.MAX clamps to 82%", NightSchedule.describeStatus(maxCfg, true).contains("82%"))
         check("NightSchedule describeStatus ON Int.MIN clamps to 30%", NightSchedule.describeStatus(minCfg.copy(mode = NightMode.ON), true).contains("30%"))
+    }
+
+    // =========================================================================
+    // 7. CC7 4_2A MiniJson Hardening (MATH-002, PROTO-013, PROTO-014, SEC-040)
+    // =========================================================================
+
+    private fun testCc7Math002MiniJsonExactFractionality() {
+        // Non-integer JSON numbers that round/underflow to exact integer in IEEE-754 Double MUST return null from asInt
+        val fractionalTokens = listOf(
+            "42.00000000000000001" to 42.0,
+            "2147483647.0000000001" to 2_147_483_647.0,
+            "-2147483648.00000000000000001" to -2_147_483_648.0,
+            "1e-324" to 0.0,
+            "1e-400" to 0.0,
+            "-1e-400" to -0.0,
+            "1e-99999999" to 0.0,
+            "100e-3" to 0.1,
+            "21474836479999999999e-10" to 2_147_483_648.0,
+            "0.00000000000000001" to 1e-17
+        )
+        for ((tok, expectedDouble) in fractionalTokens) {
+            val parsed = MiniJson.parseAny(tok)
+            check("[MATH-002] parseAny('$tok') succeeds", parsed != null, "got=null")
+            checkEq("[MATH-002] asInt(parseAny('$tok')) MUST be null", null, MiniJson.asInt(parsed))
+            val gotD = MiniJson.asDouble(parsed)
+            check("[MATH-002] asDouble(parseAny('$tok')) matches IEEE-754 $expectedDouble (got=$gotD)",
+                gotD != null && (if (expectedDouble == 0.0) gotD == 0.0 else kotlin.math.abs(gotD - expectedDouble) <= 1e-9 * maxOf(1.0, kotlin.math.abs(expectedDouble))))
+            val restr = MiniJson.stringify(parsed)
+            check("[MATH-002] stringify(parseAny('$tok')) emits valid JSON ($restr)", MiniJson.parseAnyResult(restr) is MiniJson.ParseResult.Ok)
+        }
+
+        // Direct BigDecimal / BigInteger exactness in MiniJson.asInt
+        checkEq("[MATH-002] asInt(BigDecimal('1.00000000000000001')) -> null", null, MiniJson.asInt(BigDecimal("1.00000000000000001")))
+        checkEq("[MATH-002] asInt(BigDecimal('1e-400')) -> null", null, MiniJson.asInt(BigDecimal("1e-400")))
+        checkEq("[MATH-002] asInt(BigDecimal('1e99999999')) -> null without OOM", null, MiniJson.asInt(BigDecimal("1e99999999")))
+        checkEq("[MATH-002] asInt(BigDecimal('42.000')) -> 42", 42, MiniJson.asInt(BigDecimal("42.000")))
+        checkEq("[MATH-002] asInt(BigDecimal('0e99999999')) -> 0", 0, MiniJson.asInt(BigDecimal("0e99999999")))
+        checkEq("[MATH-002] asInt(BigInteger('42')) -> 42", 42, MiniJson.asInt(BigInteger("42")))
+        checkEq("[MATH-002] asInt(BigInteger(Int.MAX+1)) -> null", null, MiniJson.asInt(BigInteger.valueOf(Int.MAX_VALUE.toLong() + 1L)))
+        checkEq("[MATH-002] asInt(BigInteger(Int.MIN-1)) -> null", null, MiniJson.asInt(BigInteger.valueOf(Int.MIN_VALUE.toLong() - 1L)))
+
+        // Valid integral JSON numbers remain accepted
+        val validIntTokens = listOf(
+            "42" to 42,
+            "-0" to 0,
+            "0" to 0,
+            "42.0" to 42,
+            "-0.0" to 0,
+            "0.000" to 0,
+            "0e-400" to 0,
+            "100e-2" to 1,
+            "-1.25e+2" to -125,
+            "21474836470000000000e-10" to Int.MAX_VALUE,
+            Int.MAX_VALUE.toString() to Int.MAX_VALUE,
+            Int.MIN_VALUE.toString() to Int.MIN_VALUE
+        )
+        for ((tok, exp) in validIntTokens) {
+            checkEq("[MATH-002] valid integral '$tok' -> asInt=$exp", exp, MiniJson.asInt(MiniJson.parseAny(tok)))
+        }
+    }
+
+    private fun testCc7Proto013MiniJsonUniqueObjectKeys() {
+        fun countTopLevelKeys(json: String): List<String> {
+            // Independent top-level JSON object key extractor to detect duplicate emitted keys in raw text
+            val keys = ArrayList<String>()
+            var i = 0
+            while (i < json.length && json[i] != '{') i++
+            if (i >= json.length) return keys
+            i++
+            var depth = 1
+            var expectKey = true
+            while (i < json.length && depth > 0) {
+                val ch = json[i]
+                when {
+                    ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' -> i++
+                    ch == '"' -> {
+                        val sb = StringBuilder()
+                        i++
+                        while (i < json.length && json[i] != '"') {
+                            if (json[i] == '\\' && i + 1 < json.length) {
+                                sb.append(json[i]).append(json[i + 1]); i += 2
+                            } else {
+                                sb.append(json[i++])
+                            }
+                        }
+                        if (i < json.length) i++
+                        if (depth == 1 && expectKey) {
+                            keys.add(sb.toString())
+                            expectKey = false
+                        }
+                    }
+                    ch == '{' || ch == '[' -> { depth++; i++ }
+                    ch == '}' || ch == ']' -> { depth--; i++ }
+                    ch == ',' -> { if (depth == 1) expectKey = true; i++ }
+                    else -> i++
+                }
+            }
+            return keys
+        }
+
+        // 1. Lone-surrogate sanitization key collisions MUST NOT emit duplicate keys
+        val surrMap = linkedMapOf<String, Any?>("k\uD83D" to "first", "k\uDE00" to "second")
+        val surrJson = MiniJson.stringify(surrMap)
+        val surrKeys = countTopLevelKeys(surrJson)
+        checkEq("[PROTO-013] lone-surrogate colliding keys emit exactly 1 unique key ($surrJson)", 1, surrKeys.size)
+        checkEq("[PROTO-013] lone-surrogate collision last-write-wins value", "second", MiniJson.parseObject(surrJson)?.get("k\uFFFD"))
+
+        // High-surrogate colliding with pre-existing U+FFFD key in both orders
+        val fffdFirst = MiniJson.stringify(linkedMapOf<String, Any?>("k\uFFFD" to "a", "k\uD800" to "b"))
+        checkEq("[PROTO-013] U+FFFD then lone-high emits 1 key ($fffdFirst)", 1, countTopLevelKeys(fffdFirst).size)
+        checkEq("[PROTO-013] U+FFFD then lone-high last-write-wins", "b", MiniJson.parseObject(fffdFirst)?.get("k\uFFFD"))
+        val surrFirst = MiniJson.stringify(linkedMapOf<String, Any?>("k\uD800" to "a", "k\uFFFD" to "b"))
+        checkEq("[PROTO-013] lone-high then U+FFFD emits 1 key ($surrFirst)", 1, countTopLevelKeys(surrFirst).size)
+        checkEq("[PROTO-013] lone-high then U+FFFD last-write-wins", "b", MiniJson.parseObject(surrFirst)?.get("k\uFFFD"))
+
+        // 2. toString() key collisions (Int 1 vs String "1", null vs "null") MUST emit unique keys only
+        val toStrMap = linkedMapOf<Any?, Any?>(1 to "intVal", "1" to "strVal", null to "nullVal", "null" to "strNullVal", "keep" to true)
+        val toStrJson = MiniJson.stringify(toStrMap)
+        val toStrKeys = countTopLevelKeys(toStrJson)
+        checkEq("[PROTO-013] toString() colliding keys emit 3 unique keys ($toStrJson)", listOf("1", "null", "keep"), toStrKeys)
+        val reparsed = MiniJson.parseObject(toStrJson)
+        checkEq("[PROTO-013] toString() collision key '1' last-write-wins", "strVal", reparsed?.get("1"))
+        checkEq("[PROTO-013] toString() collision key 'null' last-write-wins", "strNullVal", reparsed?.get("null"))
+
+        // 3. IdentityHashMap with two distinct equal String instances MUST deduplicate
+        val idMap = IdentityHashMap<String, Any?>()
+        idMap[String("dup".toCharArray())] = "v1"
+        idMap[String("dup".toCharArray())] = "v2"
+        val idJson = MiniJson.stringify(idMap)
+        checkEq("[PROTO-013] IdentityHashMap duplicate equal String keys emit 1 key ($idJson)", 1, countTopLevelKeys(idJson).size)
+
+        // 4. Deterministic key order preserved on valid unique LinkedHashMap (pretty=false & pretty=true)
+        val ordered = linkedMapOf<String, Any?>("zeta" to 1, "alpha" to 2, "mid" to 3)
+        checkEq("[PROTO-013] unique LinkedHashMap preserves exact key order", listOf("zeta", "alpha", "mid"), countTopLevelKeys(MiniJson.stringify(ordered)))
+        checkEq("[PROTO-013] unique LinkedHashMap pretty preserves order", listOf("zeta", "alpha", "mid"), countTopLevelKeys(MiniJson.stringify(ordered, pretty = true)))
+    }
+
+    private fun testCc7Proto014MiniJsonBigNumbersAndCustomNumber() {
+        // 1. Finite BigInteger and BigDecimal > Double.MAX_VALUE MUST NOT turn into null
+        val bigInt400 = BigInteger("9".repeat(400))
+        val negBigInt = BigInteger("-12345678901234567890123456789012345678901234567890")
+        val bigDecPos = BigDecimal("1e400")
+        val bigDecNeg = BigDecimal("-1e309")
+        val bigDecPrecise = BigDecimal("123456789012345678901234567890.000000000000000001")
+
+        checkEq("[PROTO-014] BigInteger 400 digits stringifies verbatim (not null)", "9".repeat(400), MiniJson.stringify(bigInt400))
+        checkEq("[PROTO-014] negative BigInteger stringifies verbatim", negBigInt.toString(), MiniJson.stringify(negBigInt))
+        val bdPosJson = MiniJson.stringify(bigDecPos)
+        check("[PROTO-014] BigDecimal(1e400) does not stringify to null (got=$bdPosJson)", bdPosJson != "null" && bdPosJson == bigDecPos.toString())
+        val bdNegJson = MiniJson.stringify(bigDecNeg)
+        check("[PROTO-014] BigDecimal(-1e309) does not stringify to null (got=$bdNegJson)", bdNegJson != "null" && bdNegJson == bigDecNeg.toString())
+        checkEq("[PROTO-014] high-precision BigDecimal preserves digits", bigDecPrecise.toString(), MiniJson.stringify(bigDecPrecise))
+
+        // 2. Valid JDK Number subclasses (AtomicInteger, AtomicLong) emit valid JSON numbers
+        checkEq("[PROTO-014] AtomicInteger stringifies as JSON integer", "42", MiniJson.stringify(AtomicInteger(42)))
+        checkEq("[PROTO-014] AtomicLong stringifies as JSON integer", "-9876543210", MiniJson.stringify(AtomicLong(-9_876_543_210L)))
+
+        // 3. Hostile custom Number subclasses MUST NOT emit invalid JSON
+        for (badRaw in listOf("NOT_JSON", "1,0", "01", "+5", "NaN", "Infinity", "1.2.3", "{}")) {
+            val customNum = object : Number() {
+                override fun toDouble(): Double = 1.0
+                override fun toFloat(): Float = 1.0f
+                override fun toLong(): Long = 1L
+                override fun toInt(): Int = 1
+                override fun toShort(): Short = 1
+                override fun toByte(): Byte = 1
+                override fun toString(): String = badRaw
+            }
+            var ok = false
+            try {
+                val out = MiniJson.stringify(mapOf("n" to customNum))
+                // If not rejected with IAE, output MUST at least be strictly valid RFC 8259 JSON
+                ok = MiniJson.parseObject(out) != null
+            } catch (_: IllegalArgumentException) {
+                ok = true
+            }
+            check("[PROTO-014] custom Number('$badRaw') rejected or safely formatted as valid JSON", ok)
+        }
+
+        // 4. Negative criteria: Double/Float NaN and +/-Infinity STILL serialize to 'null'
+        checkEq("[PROTO-014] Double.NaN -> null", "null", MiniJson.stringify(Double.NaN))
+        checkEq("[PROTO-014] Double.+Inf -> null", "null", MiniJson.stringify(Double.POSITIVE_INFINITY))
+        checkEq("[PROTO-014] Double.-Inf -> null", "null", MiniJson.stringify(Double.NEGATIVE_INFINITY))
+        checkEq("[PROTO-014] Float.NaN -> null", "null", MiniJson.stringify(Float.NaN))
+        checkEq("[PROTO-014] Float.+Inf -> null", "null", MiniJson.stringify(Float.POSITIVE_INFINITY))
+        checkEq("[PROTO-014] Float.-Inf -> null", "null", MiniJson.stringify(Float.NEGATIVE_INFINITY))
+    }
+
+    private fun testCc7Sec040MiniJsonBoundedStringifyAndParse() {
+        // 1. Depth-20 acyclic binary DAG MUST fail closed with IllegalArgumentException before OOM
+        var dagNode: Any = listOf(1L)
+        repeat(20) { dagNode = listOf(dagNode, dagNode) }
+        var dagRejected = false
+        val t0 = System.nanoTime()
+        try {
+            MiniJson.stringify(dagNode)
+        } catch (_: IllegalArgumentException) {
+            dagRejected = true
+        }
+        val dagMs = (System.nanoTime() - t0) / 1_000_000L
+        check("[SEC-040] depth-20 acyclic DAG fails closed with IAE fast (rejected=$dagRejected, ${dagMs}ms)", dagRejected && dagMs < 2_000L)
+
+        // 2. Oversized stringify output (> 2 MiB chars) fails closed with IAE
+        var bigStrRejected = false
+        try {
+            MiniJson.stringify(listOf("A".repeat(1_500_000), "B".repeat(1_500_000)))
+        } catch (_: IllegalArgumentException) {
+            bigStrRejected = true
+        }
+        check("[SEC-040] oversized stringify >2MiB fails closed with IAE", bigStrRejected)
+
+        // 3. Oversized 4 MB input to parseAnyResult fails closed immediately
+        val fourMbJson = "\"" + "a".repeat(3_500_000) + "\""
+        val fourMbRes = MiniJson.parseAnyResult(fourMbJson)
+        check("[SEC-040] 3.5MB JSON string rejected by parseAnyResult (got=${fourMbRes::class.simpleName})", fourMbRes == MiniJson.ParseResult.Invalid)
+
+        // 4. 256 KB hostile array of tiny objects (32,760 x {"a":1} = 65,521 nodes) fails closed (no 42x heap amplification)
+        val hostileObjs256k = "[" + "{\"a\":1},".repeat(32_760) + "{\"a\":1}]"
+        check("[SEC-040] hostile 256KB object array <= 270KB", hostileObjs256k.length <= 270_000)
+        val objsRes = MiniJson.parseAnyResult(hostileObjs256k)
+        check("[SEC-040] 256KB 65k-node object array rejected by parseAnyResult (got=${objsRes::class.simpleName})", objsRes == MiniJson.ParseResult.Invalid)
+
+        // 256 KB hostile empty-array flood (87,360 x []) rejected by node cap
+        val hostileArrs256k = "[" + "[],".repeat(87_360) + "[]]"
+        val arrsRes = MiniJson.parseAnyResult(hostileArrs256k)
+        check("[SEC-040] 256KB 87k-node empty array flood rejected by parseAnyResult (got=${arrsRes::class.simpleName})", arrsRes == MiniJson.ParseResult.Invalid)
+
+        // 256 KB single decimal number DoS token fails closed fast
+        val longDecimal = "0." + "5".repeat(200_000)
+        val tDec = System.nanoTime()
+        val decRes = MiniJson.parseAnyResult(longDecimal)
+        val decMs = (System.nanoTime() - tDec) / 1_000_000L
+        check("[SEC-040] 200KB single decimal token fails closed fast (res=$decRes, ${decMs}ms)", decRes == MiniJson.ParseResult.Invalid && decMs < 500L)
+
+        // 5. Legitimate empty containers and moderate payloads remain fast & valid
+        checkEq("[SEC-040] empty object parses cleanly", emptyMap<String, Any?>(), MiniJson.parseObject("{}"))
+        checkEq("[SEC-040] empty array parses cleanly", emptyList<Any?>(), MiniJson.parseArray("[]"))
+        val moderateList = (1..2_000).map { "item-$it" }
+        val modParsed = MiniJson.parseArray(MiniJson.stringify(moderateList))
+        checkEq("[SEC-040] legitimate 2000-item list round-trips cleanly", moderateList, modParsed)
     }
 }

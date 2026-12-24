@@ -1,0 +1,4 @@
+Ambient Home 3.2.0
+- Obsidian Glass TV launcher with Dock, Grid, and OLED-safe Ambient Clock
+- Local LAN Web Remote PWA (6-digit PIN, zero cloud/telemetry)
+- Android TV Leanback banner, backup/D2D extraction rules, and hardened reproducible builds

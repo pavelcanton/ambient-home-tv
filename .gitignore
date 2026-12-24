@@ -1,23 +1,37 @@
 # Build outputs and caches
-build/
+/build/
 *.apk
 *.aab
 *.idsig
 *.sha256
+*.zip
+*.jar
 
 # Local portable toolchain (downloaded by fetch-toolchain.ps1 / CI)
 tools/
 
-# Signing secrets — NEVER commit keystores or signing properties
+# Signing secrets, env files, certificates, and keys — NEVER commit
+.env
+*.env
+*.env.*
 *.keystore
 *.jks
+*.jceks
+*.bks
 *.p12
 *.pfx
 *.pem
+*.key
+*.p8
+*.crt
+*.cer
+*.der
 keystore.properties
 signing.env
 
-# Logs, temporary files, and editor/OS artifacts
+# Local databases, logs, temporary files, and editor/OS artifacts
+*.db
+*.sqlite
 *.log
 *.tmp
 *.part

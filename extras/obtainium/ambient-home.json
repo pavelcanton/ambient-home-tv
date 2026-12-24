@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "apps": [
+    {
+      "id": "com.will.ambienthome",
+      "url": "https://github.com/pavelcanton/ambient-home-tv",
+      "author": "pavelcanton",
+      "name": "Ambient Home",
+      "preferredApkIndex": 0,
+      "overrideSource": null,
+      "additionalSettings": "{\"includePrereleases\":false,\"fallbackToOlderReleases\":true,\"filterReleaseTitlesByRegEx\":\"\",\"filterReleaseNotesByRegEx\":\"\",\"verifyLatestTag\":false,\"sortMethodChoice\":\"date\",\"useLatestAssetDateAsReleaseDate\":false,\"trackOnly\":false,\"versionExtractionRegEx\":\"\",\"matchGroupToUse\":\"\",\"versionDetection\":true,\"releaseDateAsVersion\":false,\"useVersionCodeAsOSVersion\":false,\"apkFilterRegEx\":\"^AmbientHome-[0-9]+(?:\\\\.[0-9]+)*\\\\.apk$\",\"invertAPKFilter\":false,\"autoApkFilterByArch\":false,\"appName\":\"Ambient Home\",\"shizukuPretendToBeGooglePlay\":false,\"allowInsecure\":false,\"exemptFromBackgroundUpdates\":false,\"skipUpdateNotifications\":false,\"about\":\"Ultra-lean zero-bloat Android TV launcher with Obsidian Glass UI, Ambient Clock, and LAN Web Remote PWA.\"}"
+    }
+  ],
+  "categories": []
+}

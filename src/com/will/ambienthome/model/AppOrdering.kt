@@ -8,6 +8,9 @@ import java.util.Locale
  */
 object AppOrdering {
 
+    const val MAX_LAYOUT_ITEMS: Int = 512
+    private const val SELF_PACKAGE: String = "com.will.ambienthome"
+
     data class ShiftResult(
         val newDockOrder: List<String>,
         val newPinnedOrder: List<String>?
@@ -94,33 +97,131 @@ object AppOrdering {
         }
     }
 
+    private fun sanitizeValidPackage(raw: String): String? {
+        val clean = BackupSchemaCodec.sanitizePackageName(raw) ?: return null
+        return if (clean.equals(SELF_PACKAGE, ignoreCase = true)) null else clean
+    }
+
+    private fun sanitizePinnedList(pinned: List<String>): List<String> {
+        val seen = LinkedHashSet<String>()
+        for (item in pinned) {
+            val clean = sanitizeValidPackage(item) ?: continue
+            seen.add(clean)
+            if (seen.size >= MAX_LAYOUT_ITEMS) break
+        }
+        return seen.toList()
+    }
+
+    /** Единая детерминированная логика закрепления/открепления (append + dedup, TV == Web SSOT). */
+    fun togglePinnedPackage(pinned: List<String>, pkg: String): List<String> {
+        val clean = sanitizePinnedList(pinned)
+        val valid = sanitizeValidPackage(pkg) ?: return clean
+        return when {
+            valid in clean -> clean - valid
+            clean.size >= MAX_LAYOUT_ITEMS -> clean
+            else -> clean + valid
+        }
+    }
+
+    /** Опциональная фильтрация Дока: только закреплённые видимые (с фолбэком на все видимые, если 0 закреплено). */
+    fun <T> filterDockApps(
+        visibleApps: List<T>,
+        pinnedPackages: Set<String>,
+        dockPinnedOnly: Boolean,
+        packageOf: (T) -> String
+    ): List<T> {
+        if (!dockPinnedOnly) return visibleApps
+        val pinnedVisible = visibleApps.filter { packageOf(it) in pinnedPackages }
+        return if (pinnedVisible.isNotEmpty()) pinnedVisible else visibleApps
+    }
+
+    fun filterDockPackageNames(
+        visiblePkgs: List<String>,
+        pinnedPackages: Set<String>,
+        dockPinnedOnly: Boolean
+    ): List<String> = filterDockApps(visiblePkgs, pinnedPackages, dockPinnedOnly) { it }
+
+    fun filterDockEntries(
+        visibleApps: List<AppEntry>,
+        pinnedPackages: Set<String>,
+        dockPinnedOnly: Boolean
+    ): List<AppEntry> = filterDockApps(visibleApps, pinnedPackages, dockPinnedOnly) { it.packageName }
+
     /** Применяет операцию удалённого редактора Dock (pin/unpin/hide/unhide/move/reset). */
     fun applyDockOp(
         layout: AppsLayoutState,
         op: String,
         pkg: String,
         direction: String,
-        visiblePkgs: List<String>
+        visiblePkgs: List<String>,
+        includeHidden: Boolean = false
     ): AppsLayoutState? {
+        if (op == "reset") {
+            return if (includeHidden) AppsLayoutState()
+            else layout.copy(dockOrder = emptyList(), pinnedPackages = emptyList())
+        }
+        val cleanPkg = sanitizeValidPackage(pkg) ?: return null
         return when (op) {
-            "reset" -> AppsLayoutState()
-            "pin" -> if (pkg in layout.pinnedPackages) layout
-                else layout.copy(pinnedPackages = layout.pinnedPackages + pkg)
-            "unpin" -> layout.copy(pinnedPackages = layout.pinnedPackages.filterNot { it == pkg })
-            "hide" -> if (pkg.equals("com.will.ambienthome", ignoreCase = true)) null
-                else layout.copy(hiddenPackages = layout.hiddenPackages + pkg)
-            "unhide" -> layout.copy(hiddenPackages = layout.hiddenPackages - pkg)
+            "pin" -> {
+                if (cleanPkg in layout.hiddenPackages) return null
+                val dedupPinned = sanitizePinnedList(layout.pinnedPackages)
+                when {
+                    cleanPkg in dedupPinned ->
+                        if (dedupPinned == layout.pinnedPackages) layout else layout.copy(pinnedPackages = dedupPinned)
+                    dedupPinned.size >= MAX_LAYOUT_ITEMS -> null
+                    else -> layout.copy(pinnedPackages = dedupPinned + cleanPkg)
+                }
+            }
+            "unpin" -> layout.copy(pinnedPackages = layout.pinnedPackages.filterNot { it == cleanPkg })
+            "hide" -> when {
+                cleanPkg !in layout.hiddenPackages && layout.hiddenPackages.size >= MAX_LAYOUT_ITEMS -> null
+                else -> layout.copy(
+                    pinnedPackages = layout.pinnedPackages.filterNot { it == cleanPkg },
+                    dockOrder = layout.dockOrder.filterNot { it == cleanPkg },
+                    hiddenPackages = layout.hiddenPackages + cleanPkg
+                )
+            }
+            "unhide" -> layout.copy(hiddenPackages = layout.hiddenPackages - cleanPkg)
             "move" -> {
                 val delta = when (direction) { "up" -> -1; "down" -> 1; else -> return null }
-                if (pkg !in visiblePkgs) return null
-                val shifted = shiftPackageOrder(visiblePkgs, layout.pinnedPackages, pkg, delta) ?: return layout
+                val cleanPinned = layout.pinnedPackages.filterNot { it.equals(SELF_PACKAGE, ignoreCase = true) }
+                if (cleanPkg in layout.hiddenPackages ||
+                    !isValidVisibleMoveList(visiblePkgs, cleanPinned, layout.hiddenPackages) ||
+                    cleanPkg !in visiblePkgs
+                ) {
+                    return null
+                }
+                val shifted = shiftPackageOrder(visiblePkgs, cleanPinned, cleanPkg, delta) ?: return layout
                 layout.copy(
                     dockOrder = shifted.newDockOrder,
-                    pinnedPackages = shifted.newPinnedOrder ?: layout.pinnedPackages
+                    pinnedPackages = shifted.newPinnedOrder ?: cleanPinned
                 )
             }
             else -> null
         }
+    }
+
+    private fun isValidVisibleMoveList(
+        visiblePkgs: List<String>,
+        pinned: List<String>,
+        hidden: Set<String>
+    ): Boolean {
+        if (visiblePkgs.isEmpty() || visiblePkgs.size > MAX_LAYOUT_ITEMS) return false
+        val seen = HashSet<String>(visiblePkgs.size)
+        for (p in visiblePkgs) {
+            if (WebRemoteProtocol.hasForbiddenTextChar(p) ||
+                p != p.trim { it == ' ' } ||
+                !WebRemoteProtocol.isValidPackageName(p) ||
+                p.equals(SELF_PACKAGE, ignoreCase = true) ||
+                p in hidden ||
+                !seen.add(p)
+            ) {
+                return false
+            }
+        }
+        val pinnedSet = pinned.toSet()
+        val pinnedCount = visiblePkgs.count { it in pinnedSet }
+        return (0 until pinnedCount).all { visiblePkgs[it] in pinnedSet }
     }
 
     private fun collectVisiblePackages(

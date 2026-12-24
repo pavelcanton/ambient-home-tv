@@ -1,7 +1,7 @@
 package com.will.ambienthome.model
 
 /**
- * Чистая логика Wake-on-LAN и виртуальных ярлыков Дока (Ambient Home 3.0.0).
+ * Чистая логика Wake-on-LAN и виртуальных ярлыков Дока (Ambient Home 3.2.1).
  * Проверяет/нормализует MAC-адрес и собирает стандартный Magic Packet (6x0xFF + 16xMAC = 102 байта).
  */
 object CustomShortcuts {
@@ -9,6 +9,7 @@ object CustomShortcuts {
     const val WOL_PACKAGE = "com.will.ambienthome.shortcut.wol"
     const val WOL_CLASS = "com.will.ambienthome.shortcut.WolAction"
     const val WOL_PORT = 9
+    const val DEFAULT_BROADCAST = "255.255.255.255"
     private const val MAGIC_PACKET_LEN = 102
 
     fun isWolShortcut(packageName: String): Boolean = packageName == WOL_PACKAGE
@@ -16,11 +17,13 @@ object CustomShortcuts {
     fun isValidMac(raw: String): Boolean = normalizeMac(raw) != null
 
     fun normalizeMac(raw: String): String? {
-        if (raw.any { it.code < 0x20 || it.code == 0x7F }) return null
+        if (WebRemoteProtocol.hasForbiddenTextChar(raw)) return null
         val trimmed = raw.trim { it == ' ' }
         if (trimmed.isEmpty()) return null
         val hex = extractHexMac(trimmed) ?: return null
         if (hex == "000000000000" || hex == "FFFFFFFFFFFF") return null
+        val firstOctet = (hexDigit(hex[0]) shl 4) or hexDigit(hex[1])
+        if ((firstOctet and 0x01) != 0) return null
         return buildString(17) {
             for (i in 0 until 12 step 2) {
                 if (i > 0) append(':')
@@ -48,22 +51,40 @@ object CustomShortcuts {
         return packet
     }
 
-    fun normalizeBroadcastIp(raw: String): String {
-        val octets = parseCanonicalIpv4Octets(raw) ?: return WolTarget.DEFAULT_BROADCAST
-        if (octets[0] == 0 && octets[1] == 0 && octets[2] == 0 && octets[3] == 0) {
-            return WolTarget.DEFAULT_BROADCAST
-        }
-        return "${octets[0]}.${octets[1]}.${octets[2]}.${octets[3]}"
-    }
+    fun normalizeBroadcastIp(raw: String): String = normalizeLanBroadcastIp(raw)
 
     fun deriveSubnetBroadcast(localIp: String): String? {
         val octets = parseCanonicalIpv4Octets(localIp) ?: return null
-        if (octets[0] !in 1..223 || octets[0] == 127 || octets[3] !in 1..254) return null
-        return "${octets[0]}.${octets[1]}.${octets[2]}.255"
+        val a = octets[0]; val b = octets[1]; val c = octets[2]; val d = octets[3]
+        if (a == 127 || d !in 1..254 || isBaseLanNetworkZero(a, b, c, d)) return null
+        val bytes = byteArrayOf(a.toByte(), b.toByte(), c.toByte(), d.toByte())
+        if (!WebRemoteProtocol.isAllowedLanBytes(bytes)) return null
+        return "$a.$b.$c.255"
     }
 
+    fun normalizeLanBroadcastIpOrNull(raw: String): String? {
+        if (WebRemoteProtocol.hasForbiddenTextChar(raw)) return null
+        val trimmed = raw.trim { it == ' ' }
+        if (trimmed.isEmpty()) return DEFAULT_BROADCAST
+        val octets = parseCanonicalIpv4Octets(trimmed) ?: return null
+        val a = octets[0]; val b = octets[1]; val c = octets[2]; val d = octets[3]
+        if (a == 127) return null
+        val isLimited = a == 255 && b == 255 && c == 255 && d == 255
+        if (!isLimited) {
+            val bytes = byteArrayOf(a.toByte(), b.toByte(), c.toByte(), d.toByte())
+            if (!WebRemoteProtocol.isAllowedLanBytes(bytes) || isBaseLanNetworkZero(a, b, c, d)) return null
+        }
+        return "$a.$b.$c.$d"
+    }
+
+    fun normalizeLanBroadcastIp(raw: String): String =
+        normalizeLanBroadcastIpOrNull(raw) ?: DEFAULT_BROADCAST
+
+    private fun isBaseLanNetworkZero(a: Int, b: Int, c: Int, d: Int): Boolean =
+        c == 0 && d == 0 && ((a == 10 && b == 0) || (a == 172 && b == 16) || (a == 192 && b == 168) || (a == 169 && b == 254))
+
     private fun parseCanonicalIpv4Octets(raw: String): IntArray? {
-        if (raw.any { it.code < 0x20 || it.code == 0x7F }) return null
+        if (WebRemoteProtocol.hasForbiddenTextChar(raw)) return null
         val trimmed = raw.trim { it == ' ' }
         if (trimmed.isEmpty()) return null
         val parts = trimmed.split('.')

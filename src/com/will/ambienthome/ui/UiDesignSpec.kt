@@ -27,8 +27,8 @@ object UiDesignSpec {
     const val TOP_PILL_IDLE_TOP: Int = 0xCC131C2A.toInt(); const val TOP_PILL_IDLE_BOT: Int = 0xD40A0F18.toInt()
     const val TOP_PILL_FOCUS_TOP: Int = 0xEB263852.toInt(); const val TOP_PILL_FOCUS_BOT: Int = 0xEA182538.toInt()
     const val TOP_PILL_TEXT_IDLE: Int = 0xF2FFFFFF.toInt(); const val TOP_PILL_TEXT_FOCUS: Int = 0xFFFFFFFF.toInt()
-    const val CLOCK_SCRIM_PEAK: Int = 0xC406090F.toInt(); const val CLOCK_SCRIM_MID: Int = 0xB206090F.toInt()
-    const val CLOCK_SCRIM_STOP_MID: Float = 0.68f
+    const val CLOCK_SCRIM_PEAK: Int = 0xCC06090F.toInt(); const val CLOCK_SCRIM_MID: Int = 0xBA06090F.toInt()
+    const val CLOCK_SCRIM_STOP_MID: Float = 0.76f
     const val TOP_CLOCK_TEXT: Int = 0xF5FFFFFF.toInt(); const val TOP_DATE_TEXT: Int = 0xF0FFFFFF.toInt()
     const val TOOLTIP_GLASS_TOP: Int = 0xDA121A26.toInt(); const val TOOLTIP_GLASS_BOT: Int = 0xE00A0F18.toInt(); const val TOOLTIP_TEXT: Int = 0xFFFFFFFF.toInt()
 
@@ -42,15 +42,16 @@ object UiDesignSpec {
     const val GRID_DOT_ACTIVE: Int = 0xFFFFFFFF.toInt(); const val GRID_DOT_INACTIVE: Int = 0x99FFFFFF.toInt()
 
     const val NOW_PLAYING_TOP: Int = 0xD8131C2A.toInt(); const val NOW_PLAYING_BOT: Int = 0xE00A0F18.toInt()
-    const val NOW_PLAYING_TITLE: Int = 0xFFFFFFFF.toInt(); const val NOW_PLAYING_SUB: Int = 0xEB8CE4AE.toInt()
-    const val NOW_PLAYING_ACCENT_PLAYING: Int = 0xFF7FD8A0.toInt(); const val NOW_PLAYING_ACCENT_PAUSED: Int = 0x66FFFFFF
+    const val NOW_PLAYING_TITLE: Int = 0xFFFFFFFF.toInt(); const val NOW_PLAYING_SUB: Int = 0xEB8CE4AE.toInt(); const val NOW_PLAYING_SUB_NIGHT: Int = 0xEFF6D292.toInt()
+    const val NOW_PLAYING_ACCENT_PLAYING: Int = 0xFF7FD8A0.toInt(); const val NOW_PLAYING_ACCENT_NIGHT: Int = 0xFFF2C57C.toInt(); const val NOW_PLAYING_ACCENT_PAUSED: Int = 0x66FFFFFF
     const val COUNTDOWN_TOP: Int = 0xEA201614.toInt(); const val COUNTDOWN_BOT: Int = 0xEE140E0D.toInt()
     const val COUNTDOWN_STROKE: Int = 0xCCFBBF24.toInt(); const val COUNTDOWN_TEXT: Int = 0xFFFFFFFF.toInt()
 
-    const val AMBIENT_SCRIM_PEAK: Int = 0xD0080C12.toInt(); const val AMBIENT_SCRIM_NIGHT_PEAK: Int = 0xB4080C12.toInt()
-    const val AMBIENT_TIME_TEXT: Int = 0xF5FFFFFF.toInt()
-    const val AMBIENT_DATE_TEXT: Int = 0xE8FFFFFF.toInt(); const val AMBIENT_META_TEXT: Int = 0xE8DCE8FF.toInt()
-    const val AMBIENT_NP_TEXT: Int = 0xF296EBB6.toInt(); const val AMBIENT_NP_TEXT_NIGHT: Int = 0xF2F6D292.toInt()
+    const val AMBIENT_SCRIM_PEAK: Int = 0xD0080C12.toInt(); const val AMBIENT_SCRIM_NIGHT_PEAK: Int = 0xC8080C12.toInt()
+    const val AMBIENT_TIME_TEXT: Int = 0xF5FFFFFF.toInt(); const val AMBIENT_TIME_TEXT_NIGHT: Int = 0xF5FFE6C2.toInt()
+    const val AMBIENT_DATE_TEXT: Int = 0xE8FFFFFF.toInt(); const val AMBIENT_DATE_TEXT_NIGHT: Int = 0xEFF5DEC0.toInt()
+    const val AMBIENT_META_TEXT: Int = 0xE8DCE8FF.toInt(); const val AMBIENT_META_TEXT_NIGHT: Int = 0xEEF5DFC4.toInt()
+    const val AMBIENT_NP_TEXT: Int = 0xF296EBB6.toInt(); const val AMBIENT_NP_TEXT_NIGHT: Int = 0xF4FAE0AC.toInt()
     const val AMBIENT_CAPTION_BG: Int = 0xBE080C12.toInt()
     const val AMBIENT_CAPTION_TEXT: Int = 0xE0FFFFFF.toInt(); const val AMBIENT_CINEMA_GOLD: Int = 0xFFE8B46A.toInt(); const val AMBIENT_PIN_GOLD: Int = 0xFFF5C451.toInt()
 
@@ -103,7 +104,7 @@ object UiDesignSpec {
     data class DockLayoutSpec(
         val rect: RectSpec, val totalItems: Int, val maxVisible: Int, val halfSpan: Float,
         val iconSize: Float, val halfIcon: Float, val gap: Float, val step: Float,
-        val padY: Float, val scrollPadX: Float, val tileTop: Float, val chevronZone: Float, val u: Float
+        val padY: Float, val scrollPadX: Float, val tileTop: Float, val chevronZone: Float, val u: Float, val safeTop: Float = 0f
     ) {
         fun canScrollLeft(scroll: Float): Boolean = scroll.isFinite() && totalItems > maxVisible && scroll > halfSpan + 0.15f
         fun canScrollRight(scroll: Float): Boolean = scroll.isFinite() && totalItems > maxVisible && scroll < (totalItems - 1) - halfSpan - 0.15f
@@ -140,8 +141,8 @@ object UiDesignSpec {
     fun computeClockScrimSpec(w: Int, h: Int): ClockScrimSpec {
         val sw = w.coerceAtLeast(0); val sh = h.coerceAtLeast(0); val u = scaleUnit(sh)
         val sx = safeMarginX(sw, u); val sy = safeMarginY(sh, u)
-        val scrimW = sx + 540f * u; val scrimH = sy + 215f * u
-        val cx = sx + 165f * u; val cy = sy + 95f * u
+        val scrimW = sx + 560f * u; val scrimH = sy + 235f * u
+        val cx = sx + 175f * u; val cy = sy + 80f * u
         return ClockScrimSpec(scrimW, scrimH, cx, cy, (scrimW - cx).coerceAtLeast(1f), (scrimH - cy).coerceAtLeast(1f))
     }
 
@@ -166,13 +167,10 @@ object UiDesignSpec {
     }
 
     fun relativeLuminance(argb: Int): Double =
-        0.2126 * srgbToLinear((argb ushr 16) and 0xFF) +
-            0.7152 * srgbToLinear((argb ushr 8) and 0xFF) +
-            0.0722 * srgbToLinear(argb and 0xFF)
+        0.2126 * srgbToLinear((argb ushr 16) and 0xFF) + 0.7152 * srgbToLinear((argb ushr 8) and 0xFF) + 0.0722 * srgbToLinear(argb and 0xFF)
 
     fun compositeOver(fgArgb: Int, bgArgb: Int): Int {
-        val fa = ((fgArgb ushr 24) and 0xFF) / 255.0
-        val ba = ((bgArgb ushr 24) and 0xFF) / 255.0
+        val fa = ((fgArgb ushr 24) and 0xFF) / 255.0; val ba = ((bgArgb ushr 24) and 0xFF) / 255.0
         val outA = fa + ba * (1.0 - fa)
         if (outA <= 1e-6) return 0
         val r = ((((fgArgb ushr 16) and 0xFF) * fa + ((bgArgb ushr 16) and 0xFF) * ba * (1.0 - fa)) / outA).roundToInt().coerceIn(0, 255)
@@ -182,30 +180,17 @@ object UiDesignSpec {
     }
 
     fun contrastRatio(fgArgb: Int, bgArgb: Int): Double {
-        val l1 = relativeLuminance(fgArgb)
-        val l2 = relativeLuminance(bgArgb)
+        val l1 = relativeLuminance(fgArgb); val l2 = relativeLuminance(bgArgb)
         return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
     }
 
     // SMPTE 5% Overscan Safe-Area
     fun scaleUnit(h: Int): Float = (h.coerceAtLeast(1) / 1080f).coerceAtLeast(0.5f)
-
-    fun safeMarginX(w: Int, u: Float): Float {
-        if (w <= 0) return 0f
-        val safeU = if (u.isFinite() && u > 0f) u else 0.5f
-        return max(w * 0.05f, 64f * safeU).coerceAtMost(w * 0.45f)
-    }
-
-    fun safeMarginY(h: Int, u: Float = scaleUnit(h)): Float {
-        if (h <= 0) return 0f
-        val safeU = if (u.isFinite() && u > 0f) u else 0.5f
-        return max(h * 0.05f, 36f * safeU).coerceAtMost(h * 0.45f)
-    }
-
+    fun safeMarginX(w: Int, u: Float): Float = if (w <= 0) 0f else max(w * 0.05f, 64f * (if (u.isFinite() && u > 0f) u else 0.5f)).coerceAtMost(w * 0.45f)
+    fun safeMarginY(h: Int, u: Float = scaleUnit(h)): Float = if (h <= 0) 0f else max(h * 0.05f, 36f * (if (u.isFinite() && u > 0f) u else 0.5f)).coerceAtMost(h * 0.45f)
     fun safeRect(w: Int, h: Int): RectSpec {
         if (w <= 0 || h <= 0) return RectSpec.EMPTY
-        val u = scaleUnit(h)
-        val sx = safeMarginX(w, u); val sy = safeMarginY(h, u)
+        val u = scaleUnit(h); val sx = safeMarginX(w, u); val sy = safeMarginY(h, u)
         return safeBox(sx, sy, w - sx, h - sy)
     }
 
@@ -222,7 +207,7 @@ object UiDesignSpec {
         val sw = w.coerceAtLeast(0); val sh = h.coerceAtLeast(0)
         val u = scaleUnit(sh)
         val sx = safeMarginX(sw, u); val sy = safeMarginY(sh, u)
-        val n = appCount.coerceAtLeast(0) + 1
+        val n = appCount.coerceIn(0, Int.MAX_VALUE - 1) + 1
         val iconSize = 128f * u; val gap = 34f * u; val step = 162f * u
         val padX = 46f * u; val padY = 28f * u; val scrollPadX = 68f * u
         val maxVis = maxDockVisible(sw, sh)
@@ -236,7 +221,7 @@ object UiDesignSpec {
         val effPadY = ((dockH - iconSize) * 0.5f).coerceAtLeast(0f)
         return DockLayoutSpec(
             safeBox(dockX, dockY, dockX + dockW, dockY + dockH), n, maxVis, (maxVis - 1) * 0.5f,
-            iconSize, iconSize * 0.5f, gap, step, effPadY, scrollPadX, dockY + effPadY, 48f * u, u
+            iconSize, iconSize * 0.5f, gap, step, effPadY, scrollPadX, dockY + effPadY, 48f * u, u, sy
         )
     }
 
@@ -267,14 +252,19 @@ object UiDesignSpec {
         return safeBox(cx - halfDraw - pad, cy - halfDraw - pad, cx + halfDraw + pad, cy + halfDraw + pad)
     }
 
-    fun dockTitlePillRect(layout: DockLayoutSpec, pillW: Float): RectSpec {
+    fun dockTitlePillRect(layout: DockLayoutSpec, pillW: Float, anchorX: Float = layout.rect.centerX): RectSpec {
+        if (layout.rect.isEmpty || !pillW.isFinite()) return RectSpec.EMPTY
         val u = layout.u; val pillH = 44f * u
+        val bottom = layout.rect.top - 16f * u; val top = bottom - pillH
+        if (top < layout.safeTop.coerceAtLeast(0f)) return RectSpec.EMPTY
         val safeW = pillW.coerceIn(pillH, max(pillH, layout.rect.width))
-        val bottom = layout.rect.top - 16f * u
-        return safeBox(layout.rect.centerX - safeW * 0.5f, bottom - pillH, layout.rect.centerX + safeW * 0.5f, bottom)
+        val cx = if (anchorX.isFinite()) anchorX else layout.rect.centerX
+        val left = (cx - safeW * 0.5f).coerceIn(layout.rect.left, max(layout.rect.left, layout.rect.right - safeW))
+        return safeBox(left, top, left + safeW, bottom)
     }
 
     fun dockHintPillRect(layout: DockLayoutSpec, hintW: Float, titlePill: RectSpec): RectSpec {
+        if (titlePill.isEmpty || !hintW.isFinite()) return RectSpec.EMPTY
         val u = layout.u; val h = 34f * u; val w = hintW.coerceAtLeast(0f)
         val right = layout.rect.right - 12f * u; val left = right - w
         if (w <= 0f || left < titlePill.right + 18f * u) return RectSpec.EMPTY
@@ -349,8 +339,8 @@ object UiDesignSpec {
         val col = floor(((x - layout.gridLeft) / layout.cellW).toDouble()).toInt()
         val row = floor(((y - layout.gridTop) / layout.cellH).toDouble()).toInt()
         if (col !in 0 until HomeNavigation.GRID_COLS || row !in 0 until HomeNavigation.GRID_ROWS) return -1
-        val idx = page * HomeNavigation.GRID_PER_PAGE + row * HomeNavigation.GRID_COLS + col
-        return if (idx in 0 until appCount) idx else -1
+        val idxLong = page.toLong() * HomeNavigation.GRID_PER_PAGE.toLong() + row * HomeNavigation.GRID_COLS + col
+        return if (idxLong in 0L until appCount.toLong()) idxLong.toInt() else -1
     }
 
     fun hitTestGridDot(layout: GridLayoutSpec, appCount: Int, x: Float, y: Float): Int {
@@ -365,30 +355,41 @@ object UiDesignSpec {
     }
 
     // TopBar, Tooltip, NowPlaying & CountdownBanner
-    fun computeTopBarLayout(w: Int, h: Int, actionWidths: List<Float>): TopBarLayoutSpec {
+    fun computeTopBarLayout(
+        w: Int, h: Int, actionWidths: List<Float>, showClock: Boolean = true, clockRightX: Float = 0f
+    ): TopBarLayoutSpec {
         val sw = w.coerceAtLeast(0); val sh = h.coerceAtLeast(0); val u = scaleUnit(sh)
         val sx = safeMarginX(sw, u); val sy = safeMarginY(sh, u)
-        val btnH = 54f * u; val gap = 12f * u
-        val clockW = min(360f * u, max(0f, sw - 2f * sx))
-        val clockRect = safeBox(sx, sy, sx + clockW, min(sh - sy, sy + 142f * u))
-        val rects = arrayOfNulls<RectSpec>(actionWidths.size)
-        var cursorRight = max(sx, sw - sx)
-        for (i in actionWidths.lastIndex downTo 0) {
-            val bw = if (actionWidths[i].isFinite()) actionWidths[i].coerceAtLeast(btnH) else btnH
-            val left = cursorRight - bw
-            rects[i] = safeBox(left, sy, cursorRight, sy + btnH)
-            cursorRight = left - gap
+        val btnH = 54f * u; val gap = 12f * u; val rightEdge = max(sx, sw - sx)
+        val clockW = if (showClock) min(360f * u, max(0f, sw - 2f * sx)) else 0f
+        val clockRect = if (showClock) safeBox(sx, sy, sx + clockW, min(sh - sy, sy + 142f * u)) else RectSpec.EMPTY
+        val safeClockR = if (clockRightX.isFinite() && clockRightX > sx) min(rightEdge, clockRightX) else sx
+        val minLeft = if (showClock && !clockRect.isEmpty) min(rightEdge, max(clockRect.right, safeClockR) + 14f * u) else sx
+        val availW = max(0f, rightEdge - minLeft); val btnBottom = min(sh - sy, sy + btnH)
+        val n = actionWidths.size; val rawW = FloatArray(n); var sumW = 0f
+        for (i in 0 until n) { rawW[i] = if (actionWidths[i].isFinite()) actionWidths[i].coerceAtLeast(btnH) else btnH; sumW += rawW[i] }
+        val totalNeed = sumW + gap * (n - 1).coerceAtLeast(0)
+        val scale = if (availW <= 0f || totalNeed <= 0f) 0f else if (totalNeed > availW) availW / totalNeed else 1f
+        val effGap = gap * scale; val rects = arrayOfNulls<RectSpec>(n); var cursorRight = rightEdge
+        for (i in n - 1 downTo 0) {
+            if (scale <= 0f) { rects[i] = RectSpec.EMPTY; continue }
+            val left = max(minLeft, cursorRight - rawW[i] * scale)
+            rects[i] = safeBox(left, sy, cursorRight, btnBottom)
+            cursorRight = max(minLeft, left - effGap)
         }
-        return TopBarLayoutSpec(clockRect, sy + 90f * u, sy + 132f * u, btnH, sy, gap, rects.map { it ?: RectSpec.EMPTY }, u)
+        return TopBarLayoutSpec(clockRect, sy + 90f * u, sy + 132f * u, btnH, sy, effGap, rects.map { it ?: RectSpec.EMPTY }, u)
     }
 
     fun computeTopTooltipRect(w: Int, h: Int, anchorRect: RectSpec, tooltipW: Float, clockRightX: Float): RectSpec {
         if (w <= 0 || h <= 0 || anchorRect.isEmpty) return RectSpec.EMPTY
         val u = scaleUnit(h); val sx = safeMarginX(w, u); val sy = safeMarginY(h, u)
-        val safeTipW = (if (tooltipW.isFinite()) tooltipW else 0f).coerceIn(0f, max(0f, w - 2f * sx))
-        val minLeft = if (clockRightX.isFinite() && clockRightX + 16f * u + safeTipW <= w - sx) max(sx, clockRightX + 16f * u) else sx
+        val minLeft = if (clockRightX.isFinite() && clockRightX > sx) max(sx, clockRightX + 16f * u) else sx
+        val maxAvailW = (w - sx - minLeft).coerceAtLeast(0f)
+        if (maxAvailW <= 0f) return RectSpec.EMPTY
+        val safeTipW = (if (tooltipW.isFinite()) tooltipW else 0f).coerceIn(0f, maxAvailW)
+        if (safeTipW <= 0f) return RectSpec.EMPTY
         val left = (anchorRect.centerX - safeTipW * 0.5f).coerceIn(minLeft, max(minLeft, w - sx - safeTipW))
-        val top = anchorRect.bottom + 14f * u
+        val top = (anchorRect.bottom + 14f * u).coerceAtLeast(sy)
         return safeBox(left, top, left + safeTipW, min(h - sy, top + 34f * u))
     }
 
@@ -399,14 +400,12 @@ object UiDesignSpec {
         val cardW = min(500f * u, max(0f, sw - 2f * sx)); val top = sy + 162f * u
         val cardRect = safeBox(sx, top, sx + cardW, min(sh - sy, top + 76f * u))
         if (cardRect.isEmpty) return NowPlayingLayoutSpec(RectSpec.EMPTY, RectSpec.EMPTY, RectSpec.EMPTY, RectSpec.EMPTY, u)
-        val btnSz = min(44f * u, max(0f, (cardW - 36f * u) * 0.35f))
+        val btnSz = min(44f * u, min(max(0f, (cardW - 36f * u) * 0.35f), cardRect.height))
         val btnTop = cardRect.top + (cardRect.height - btnSz) * 0.5f
-        val nextLeft = max(sx, cardRect.right - 16f * u - btnSz)
-        val playLeft = max(sx, nextLeft - 10f * u - btnSz)
+        val nextLeft = max(sx, cardRect.right - 16f * u - btnSz); val playLeft = max(sx, nextLeft - 10f * u - btnSz)
         return NowPlayingLayoutSpec(
             cardRect, safeBox(sx, cardRect.top, max(sx, playLeft - 8f * u), cardRect.bottom),
-            safeBox(playLeft, btnTop, playLeft + btnSz, btnTop + btnSz),
-            safeBox(nextLeft, btnTop, nextLeft + btnSz, btnTop + btnSz), u
+            safeBox(playLeft, btnTop, playLeft + btnSz, btnTop + btnSz), safeBox(nextLeft, btnTop, nextLeft + btnSz, btnTop + btnSz), u
         )
     }
 
@@ -550,12 +549,12 @@ object UiDesignSpec {
 
     fun clampDialogContentWidthPx(screenW: Int, desiredPx: Int, padHPx: Int): Int {
         if (screenW <= 0) return desiredPx.coerceAtLeast(0)
-        val maxContentW = ((screenW * 0.82f).toInt() - padHPx.coerceAtLeast(0) * 2).coerceAtLeast(1)
+        val maxContentW = ((screenW.toDouble() * 0.82).toLong() - padHPx.coerceAtLeast(0).toLong() * 2L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
         return desiredPx.coerceIn(1, maxContentW)
     }
 
     fun clampDialogMaxHeightPx(screenH: Int): Int =
-        if (screenH <= 0) 0 else (screenH * 0.80f).toInt().coerceAtLeast(1)
+        if (screenH <= 0) 0 else (screenH.toDouble() * 0.80).toLong().coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
 
     // Private Pure Helpers
     private fun safeBox(l: Float, t: Float, r: Float, b: Float): RectSpec =

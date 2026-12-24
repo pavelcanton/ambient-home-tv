@@ -1,20 +1,26 @@
 package com.will.ambienthome.data
 
 import android.content.Context
-import android.os.SystemClock
 import com.will.ambienthome.model.APP_VERSION
 import com.will.ambienthome.model.DailyWallpaperMeta
+import com.will.ambienthome.model.HttpDeadlineSupport
 import com.will.ambienthome.model.MiniJson
-import java.io.ByteArrayOutputStream
+import com.will.ambienthome.model.WallpaperWeatherHelpers
 import java.io.File
-import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.SyncFailedException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
+import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * Поставщик «Фото дня» (Bing RU HPImageArchive + резервный Wikimedia Commons POTD).
@@ -30,95 +36,205 @@ object OnlineWallpaperProvider {
     internal const val MAX_HTTP_JSON_BYTES = 262_144
     private const val CONNECT_TIMEOUT_MS = 6000
     private const val READ_TIMEOUT_MS = 8000
+    internal const val JSON_TOTAL_TIMEOUT_MS = 12_000L
+    private const val IMAGE_TOTAL_TIMEOUT_MS = 25_000L
+    private const val BATCH_BUDGET_MS = 25_000L
+    private const val MAX_CONSECUTIVE_FAILURES = 2
+    private const val MAX_DOWNLOAD_ATTEMPTS = 4
+    private const val MAX_PARSED_METAS = 32
+    private const val MAX_ZERO_READS = HttpDeadlineSupport.MAX_ZERO_READS
+    private const val MIN_VALID_JPEG_BYTES = 8_000L
     private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
+    internal const val USER_AGENT = "AmbientHome/$APP_VERSION (https://github.com/pavelcanton/ambient-home-tv; AndroidTV)"
+    private val ALLOWED_IMAGE_HOSTS = setOf("www.bing.com", "th.bing.com", "bing.com", "upload.wikimedia.org", "thumb.wikimedia.org")
+    private val ALLOWED_API_HOSTS = setOf("www.bing.com", "commons.wikimedia.org")
     private const val BING_API = "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=7&mkt=ru-RU"
-    private const val WIKI_API =
-        "https://commons.wikimedia.org/w/api.php?action=query&generator=images&titles=Template:Potd&gimlimit=4&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1920&format=json"
+    internal const val WIKI_API =
+        "https://commons.wikimedia.org/w/api.php?action=query&generator=images&titles=Template:Potd&gimlimit=4&prop=imageinfo&iiprop=url%7Cextmetadata&iiextmetadatafilter=Artist%7CLicenseShortName%7CCredit%7CAttribution&iiurlwidth=1920&format=json"
 
-    data class CachedWallpaper(
-        val file: File,
-        val caption: String
-    )
-
-    private data class ThrottleState(
-        val hasLastSuccess: Boolean = false,
-        val lastSuccessElapsedMs: Long = 0L,
-        val hasLastFailure: Boolean = false,
-        val lastFailureElapsedMs: Long = 0L
-    )
-
-    private data class DownloadBatch(
-        val attempted: Int,
-        val downloaded: Int,
-        val captionUpdates: Map<String, String>
-    )
-
-    private val refreshLock = Any()
+    data class CachedWallpaper(val file: File, val caption: String)
+    internal class DailyScanSnapshot(val items: List<CachedWallpaper>, val signature: String)
+    internal enum class RefreshOutcome { UPDATED, UP_TO_DATE, SKIPPED_THROTTLED, FAILED, CANCELLED }
+    private class SnapFile(val file: File, val len: Long, val mtime: Long)
+    private class ThrottleState(val hasLastSuccess: Boolean = false, val lastSuccessElapsedMs: Long = 0L, val hasLastFailure: Boolean = false, val lastFailureElapsedMs: Long = 0L)
+    private class DownloadBatch(val attempted: Int, val downloaded: Int, val readyCount: Int, val captionUpdates: Map<String, String>)
+    private val refreshLock = ReentrantLock()
     private val cacheIoLock = Any()
+    private val tmpRng = SecureRandom()
+    @Volatile private var throttle = ThrottleState()
+    @Volatile internal var elapsedClockMs: () -> Long = { safeElapsedMs() }
 
-    @Volatile
-    private var throttle = ThrottleState()
+    fun listCached(ctx: Context): List<CachedWallpaper> = scanDailySnapshot(ctx).items
 
-    internal var elapsedClockMs: () -> Long = { safeElapsedMs() }
+    internal fun listCachedInDir(dir: File): List<CachedWallpaper> = scanDailySnapshotInDir(dir).items
 
-    fun listCached(ctx: Context): List<CachedWallpaper> = listCachedInDir(cacheDir(ctx))
+    internal fun scanDailySnapshot(ctx: Context): DailyScanSnapshot = scanDailySnapshotInDir(cacheDir(ctx))
 
-    internal fun listCachedInDir(dir: File): List<CachedWallpaper> = synchronized(cacheIoLock) {
-        val files = dir.listFiles { f ->
-            f.isFile && f.extension.lowercase(Locale.ROOT) == "jpg" && f.length() > 8_000L
-        } ?: return@synchronized emptyList()
-        val captions = readCaptionsLocked(dir)
-        val sorted = files.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
-        sorted.take(MAX_CACHED_IMAGES).map { f ->
-            CachedWallpaper(f, captions[f.name].orEmpty())
+    internal fun scanDailySnapshotInDir(dir: File): DailyScanSnapshot = synchronized(cacheIoLock) {
+        if (!WallpaperWeatherHelpers.isSafeNonSymlinkDir(dir)) return@synchronized DailyScanSnapshot(emptyList(), "daily:0")
+        val raw = dir.listFiles() ?: return@synchronized DailyScanSnapshot(emptyList(), "daily:0")
+        val snaps = ArrayList<SnapFile>(raw.size)
+        for (f in raw) {
+            if (f.extension.lowercase(Locale.ROOT) != "jpg") continue
+            if (!WallpaperWeatherHelpers.hasValidJpegFileHeader(f, MIN_VALID_JPEG_BYTES + 1L, MAX_IMAGE_BYTES.toLong())) continue
+            snaps.add(SnapFile(f, f.length(), f.lastModified()))
         }
+        if (snaps.isEmpty()) return@synchronized DailyScanSnapshot(emptyList(), "daily:0")
+        val top = snaps.sortedWith(compareByDescending<SnapFile> { it.mtime }.thenByDescending { it.file.name }).take(MAX_CACHED_IMAGES)
+        val captions = readCaptionsLocked(dir)
+        val items = ArrayList<CachedWallpaper>(top.size)
+        val sigParts = ArrayList<String>(top.size)
+        for (s in top) {
+            val cap = captions[s.file.name].orEmpty()
+            items.add(CachedWallpaper(s.file, cap))
+            val capHash = java.lang.Long.toUnsignedString(WallpaperWeatherHelpers.fnv64String(cap), 16)
+            sigParts.add("${s.file.name}:${s.len}:${s.mtime}:$capHash")
+        }
+        DailyScanSnapshot(items, "daily:" + sigParts.joinToString("|"))
     }
 
-    fun cacheSignature(ctx: Context): String {
-        val items = listCached(ctx)
-        if (items.isEmpty()) return "daily:0"
-        return "daily:" + items.joinToString("|") { "${it.file.name}:${it.file.length()}" }
-    }
+    fun cacheSignature(ctx: Context): String = scanDailySnapshot(ctx).signature
 
     fun refreshIfDue(ctx: Context, force: Boolean = false): Boolean =
-        refreshInDir(cacheDir(ctx), force, ::fetchDailyMetas, ::downloadJpeg)
+        refreshIfDueDetailed(ctx, force) == RefreshOutcome.UPDATED
+
+    internal fun refreshIfDueDetailed(ctx: Context, force: Boolean = false): RefreshOutcome =
+        runBudgetedRefreshDetailed(cacheDir(ctx), force, BATCH_BUDGET_MS, null, null, null, useDefaultFallback = true)
+
+    internal fun nextRefreshDelayMs(hasCache: Boolean, nowElapsedMs: Long = elapsedClockMs()): Long {
+        val st = throttle
+        if (st.hasLastFailure && (!st.hasLastSuccess || st.lastFailureElapsedMs >= st.lastSuccessElapsedMs)) {
+            val failEl = nowElapsedMs - st.lastFailureElapsedMs
+            if (failEl in 0L until FAILURE_BACKOFF_MS) return (FAILURE_BACKOFF_MS - failEl).coerceIn(1_000L, FAILURE_BACKOFF_MS)
+            if (hasCache && st.hasLastSuccess) {
+                val succEl = nowElapsedMs - st.lastSuccessElapsedMs
+                if (succEl in 0L until REFRESH_INTERVAL_MS) return (REFRESH_INTERVAL_MS - succEl).coerceIn(1_000L, REFRESH_INTERVAL_MS)
+            }
+            return FAILURE_BACKOFF_MS
+        }
+        if (hasCache && st.hasLastSuccess) {
+            val succEl = nowElapsedMs - st.lastSuccessElapsedMs
+            return if (succEl in 0L until REFRESH_INTERVAL_MS) (REFRESH_INTERVAL_MS - succEl).coerceIn(1_000L, REFRESH_INTERVAL_MS) else FAILURE_BACKOFF_MS
+        }
+        return REFRESH_INTERVAL_MS
+    }
+
+    internal fun refreshInDir(dir: File, force: Boolean = false, fetchMetas: () -> List<DailyWallpaperMeta>, downloader: (String, File) -> Boolean): Boolean =
+        refreshInDir(dir, force, fetchMetas, downloader, null)
 
     internal fun refreshInDir(
-        dir: File,
-        force: Boolean = false,
-        fetchMetas: () -> List<DailyWallpaperMeta>,
-        downloader: (String, File) -> Boolean
-    ): Boolean = synchronized(refreshLock) {
-        val checkNow = elapsedClockMs()
-        val hasCache = listCachedInDir(dir).isNotEmpty()
-        if (!shouldAttemptRefresh(checkNow, hasCache, force)) {
-            return@synchronized false
+        dir: File, force: Boolean, fetchMetas: () -> List<DailyWallpaperMeta>,
+        downloader: (String, File) -> Boolean, fetchFallbackMetas: (() -> List<DailyWallpaperMeta>)?
+    ): Boolean = refreshInDirBudgeted(
+        dir, force, BATCH_BUDGET_MS, { fetchMetas() }, { u, f, _ -> downloader(u, f) }, fetchFallbackMetas?.let { fb -> { fb() } }
+    )
+
+    internal fun refreshInDirBudgeted(
+        dir: File, force: Boolean, totalBudgetMs: Long,
+        fetchMetas: (Long) -> List<DailyWallpaperMeta>,
+        downloader: (String, File, Long) -> Boolean,
+        fetchFallbackMetas: ((Long) -> List<DailyWallpaperMeta>)?
+    ): Boolean = runBudgetedRefreshDetailed(dir, force, totalBudgetMs, fetchMetas, downloader, fetchFallbackMetas, useDefaultFallback = false) == RefreshOutcome.UPDATED
+
+    private fun remBudgetMs(deadlineNs: Long): Long = (deadlineNs - System.nanoTime()) / 1_000_000L
+
+    private fun runBudgetedRefreshDetailed(
+        dir: File, force: Boolean, totalBudgetMs: Long,
+        fetchMetas: ((Long) -> List<DailyWallpaperMeta>)?,
+        downloader: ((String, File, Long) -> Boolean)?,
+        fetchFallbackMetas: ((Long) -> List<DailyWallpaperMeta>)?,
+        useDefaultFallback: Boolean
+    ): RefreshOutcome {
+        if (Thread.currentThread().isInterrupted || totalBudgetMs <= 0L) return RefreshOutcome.CANCELLED
+        try { refreshLock.lockInterruptibly() } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt(); return RefreshOutcome.CANCELLED
         }
-        val metas = fetchMetas()
-        if (metas.isEmpty()) {
-            recordAttemptResult(elapsedClockMs(), success = false)
-            return@synchronized false
+        try {
+            if (Thread.currentThread().isInterrupted) return RefreshOutcome.CANCELLED
+            if (!WallpaperWeatherHelpers.isSafeNonSymlinkDir(dir)) return RefreshOutcome.FAILED
+            val hasCache = listCachedInDir(dir).isNotEmpty()
+            if (!shouldAttemptRefresh(elapsedClockMs(), hasCache, force)) return RefreshOutcome.SKIPPED_THROTTLED
+            val overallDeadlineNs = HttpDeadlineSupport.computeDeadlineNs(totalBudgetMs)
+
+            val primaryMetaRem = minOf(JSON_TOTAL_TIMEOUT_MS, remBudgetMs(overallDeadlineNs))
+            val metas = if (primaryMetaRem > 0L) {
+                if (fetchMetas != null) fetchMetas(primaryMetaRem) else fetchBingMetas(primaryMetaRem)
+            } else emptyList()
+            if (Thread.currentThread().isInterrupted) return RefreshOutcome.CANCELLED
+
+            val primaryBatch = if (metas.isNotEmpty() && remBudgetMs(overallDeadlineNs) > 0L) {
+                downloadMissing(dir, metas, overallDeadlineNs, downloader)
+            } else DownloadBatch(0, 0, 0, emptyMap())
+
+            var batch = primaryBatch
+            val primaryCacheHit = metas.isNotEmpty() && primaryBatch.attempted == 0 && primaryBatch.readyCount > 0
+            var fallbackCacheHit = false
+
+            if (!Thread.currentThread().isInterrupted &&
+                (metas.isEmpty() || (batch.downloaded == 0 && batch.readyCount == 0)) &&
+                (useDefaultFallback || fetchFallbackMetas != null) && remBudgetMs(overallDeadlineNs) > 0L
+            ) {
+                val fbMetaRem = minOf(JSON_TOTAL_TIMEOUT_MS, remBudgetMs(overallDeadlineNs))
+                val fbMetas = if (fbMetaRem > 0L) {
+                    if (fetchFallbackMetas != null) fetchFallbackMetas(fbMetaRem) else fetchWikimediaMetas(fbMetaRem)
+                } else emptyList()
+                if (!Thread.currentThread().isInterrupted && fbMetas.isNotEmpty() && remBudgetMs(overallDeadlineNs) > 0L) {
+                    val fbBatch = downloadMissing(dir, fbMetas, overallDeadlineNs, downloader)
+                    fallbackCacheHit = fbBatch.attempted == 0 && fbBatch.readyCount > 0
+                    val mergedCaps = LinkedHashMap(batch.captionUpdates).apply { putAll(fbBatch.captionUpdates) }
+                    batch = DownloadBatch(batch.attempted + fbBatch.attempted, batch.downloaded + fbBatch.downloaded, fbBatch.readyCount, mergedCaps)
+                }
+            }
+
+            if (Thread.currentThread().isInterrupted) {
+                if (batch.downloaded > 0) finalizeCommittedCache(dir, batch)
+                return RefreshOutcome.CANCELLED
+            }
+            if (metas.isEmpty() && batch.attempted == 0 && batch.readyCount == 0) {
+                recordAttemptResult(elapsedClockMs(), success = false)
+                return RefreshOutcome.FAILED
+            }
+            val captionsChanged = if (batch.downloaded > 0 || batch.captionUpdates.isNotEmpty()) finalizeCommittedCache(dir, batch) else false
+            if (Thread.currentThread().isInterrupted) return RefreshOutcome.CANCELLED
+            val succeeded = batch.downloaded > 0 || (batch.readyCount > 0 && (primaryCacheHit || fallbackCacheHit))
+            recordAttemptResult(elapsedClockMs(), success = succeeded)
+            return when {
+                batch.downloaded > 0 || captionsChanged -> RefreshOutcome.UPDATED
+                succeeded -> RefreshOutcome.UP_TO_DATE
+                else -> RefreshOutcome.FAILED
+            }
+        } finally {
+            refreshLock.unlock()
         }
-        val batch = downloadMissing(dir, metas, downloader)
-        synchronized(cacheIoLock) {
-            val captions = readCaptionsLocked(dir).toMutableMap()
-            captions.putAll(batch.captionUpdates)
-            pruneOldCache(dir, captions)
-            writeCaptionsLocked(dir, captions)
+    }
+
+    private fun finalizeCommittedCache(dir: File, batch: DownloadBatch): Boolean {
+        val wasInterrupted = Thread.interrupted()
+        return try {
+            synchronized(cacheIoLock) {
+                if (!WallpaperWeatherHelpers.isSafeNonSymlinkDir(dir)) return@synchronized false
+                val prev = readCaptionsLocked(dir)
+                val captions = prev.toMutableMap()
+                captions.putAll(batch.captionUpdates)
+                pruneOldCache(dir, captions)
+                val changed = captions != prev
+                if (batch.downloaded > 0 || changed) writeCaptionsLocked(dir, captions)
+                changed
+            }
+        } finally {
+            if (wasInterrupted) Thread.currentThread().interrupt()
         }
-        val succeeded = batch.downloaded > 0 || (batch.attempted == 0 && listCachedInDir(dir).isNotEmpty())
-        recordAttemptResult(elapsedClockMs(), success = succeeded)
-        batch.downloaded > 0
     }
 
     fun parseBingJson(json: String): List<DailyWallpaperMeta> {
         val root = MiniJson.parseObject(json) ?: return emptyList()
         val images = root["images"] as? List<*> ?: return emptyList()
-        val out = ArrayList<DailyWallpaperMeta>(images.size)
+        val out = ArrayList<DailyWallpaperMeta>(minOf(images.size, MAX_PARSED_METAS))
         for (raw in images) {
+            if (out.size >= MAX_PARSED_METAS) break
             val obj = raw as? Map<*, *> ?: continue
             val rawRelUrl = obj["url"] as? String ?: continue
-            if (hasUrlControlChar(rawRelUrl)) continue
+            if (WallpaperWeatherHelpers.hasUrlControlChar(rawRelUrl)) continue
             val relUrl = rawRelUrl.trim { it == ' ' }
             if (relUrl.isEmpty() || relUrl.startsWith("//")) continue
             val fullUrl = when {
@@ -128,17 +244,7 @@ object OnlineWallpaperProvider {
             }
             if (!isAllowedImageHost(fullUrl)) continue
             val dateKey = (obj["startdate"] as? String)?.trim().orEmpty().ifEmpty { "img${out.size}" }
-            val title = LauncherStore.sanitizeTextField((obj["title"] as? String).orEmpty(), 120)
-            val copyright = LauncherStore.sanitizeTextField((obj["copyright"] as? String)?.substringBefore(" (").orEmpty(), 120)
-            val caption = LauncherStore.sanitizeTextField(
-                when {
-                    title.isNotEmpty() && copyright.isNotEmpty() && !copyright.contains(title, ignoreCase = true) ->
-                        "$title · $copyright"
-                    copyright.isNotEmpty() -> copyright
-                    else -> title
-                },
-                120
-            )
+            val caption = WallpaperWeatherHelpers.formatBingCaption((obj["title"] as? String).orEmpty(), (obj["copyright"] as? String).orEmpty(), 120)
             out.add(DailyWallpaperMeta(fullUrl, caption, dateKey))
         }
         return out
@@ -150,180 +256,126 @@ object OnlineWallpaperProvider {
         val pages = query["pages"] as? Map<*, *> ?: return emptyList()
         val out = ArrayList<DailyWallpaperMeta>()
         for ((id, rawPage) in pages) {
+            if (out.size >= MAX_PARSED_METAS) break
             val page = rawPage as? Map<*, *> ?: continue
             val infos = page["imageinfo"] as? List<*> ?: continue
             val info = infos.firstOrNull() as? Map<*, *> ?: continue
-            val rawUrl = (info["thumburl"] as? String) ?: (info["url"] as? String) ?: continue
-            if (hasUrlControlChar(rawUrl)) continue
-            val url = rawUrl.trim { it == ' ' }
-            if (!isAllowedImageHost(url)) continue
-            val pathLower = try {
-                URI(url).path?.lowercase(Locale.ROOT).orEmpty()
-            } catch (_: Throwable) {
-                ""
-            }
-            if (!pathLower.endsWith(".jpg") && !pathLower.endsWith(".jpeg")) continue
+            val url = pickValidWikimediaJpegUrl(info) ?: continue
             val rawTitle = (page["title"] as? String)?.removePrefix("File:")?.substringBeforeLast('.').orEmpty()
-            val title = LauncherStore.sanitizeTextField(rawTitle, 120)
-            out.add(DailyWallpaperMeta(url, title, "wiki_$id"))
+            val ext = info["extmetadata"] as? Map<*, *>
+            val artist = extPlain(ext, "Artist", 48).ifEmpty { extPlain(ext, "Attribution", 48) }.ifEmpty { extPlain(ext, "Credit", 48) }
+            val caption = WallpaperWeatherHelpers.formatAttributedCaption(rawTitle, artist, extPlain(ext, "LicenseShortName", 32), 120)
+            out.add(DailyWallpaperMeta(url, caption, "wiki_$id"))
         }
         return out
     }
 
-    internal fun isAllowedImageHost(urlStr: String): Boolean {
-        if (urlStr.isEmpty() || urlStr.any {
-                it.code <= 0x20 || it.code == 0x7F || it.code in 0x80..0x9F || it == '\\'
-            }
-        ) {
-            return false
+    private fun extPlain(ext: Map<*, *>?, key: String, maxLen: Int): String =
+        WallpaperWeatherHelpers.stripHtmlToPlainText(((ext?.get(key) as? Map<*, *>)?.get("value") as? String).orEmpty(), maxLen)
+
+    private fun pickValidWikimediaJpegUrl(info: Map<*, *>): String? {
+        val candidates = arrayOf(info["thumburl"] as? String, info["url"] as? String)
+        for (rawUrl in candidates) {
+            if (rawUrl == null || WallpaperWeatherHelpers.hasUrlControlChar(rawUrl)) continue
+            val url = rawUrl.trim { it == ' ' }
+            if (!isAllowedImageHost(url)) continue
+            val pathLower = try { URI(url).path?.lowercase(Locale.ROOT).orEmpty() } catch (_: Throwable) { "" }
+            if (pathLower.endsWith(".jpg") || pathLower.endsWith(".jpeg")) return url
         }
-        val schemeEnd = urlStr.indexOf("://")
-        if (schemeEnd <= 0) return false
-        val afterScheme = urlStr.substring(schemeEnd + 3)
-        val authEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) afterScheme.length else it }
-        val rawAuthority = afterScheme.substring(0, authEnd)
-        if (rawAuthority.isEmpty() || rawAuthority.contains('@') || rawAuthority.endsWith(':') || rawAuthority.contains(":/")) {
-            return false
-        }
-        val uri = try {
-            URI(urlStr)
-        } catch (_: Throwable) {
-            return false
-        }
-        val parsed = try {
-            URL(urlStr)
-        } catch (_: Throwable) {
-            return false
-        }
-        if (!uri.scheme.equals("https", ignoreCase = true) || !parsed.protocol.equals("https", ignoreCase = true)) {
-            return false
-        }
-        if (parsed.userInfo != null || uri.rawUserInfo != null) return false
-        val uriHost = uri.host ?: return false
-        val urlHost = parsed.host ?: return false
-        if (!uriHost.equals(urlHost, ignoreCase = true)) return false
-        if (uri.port != parsed.port) return false
-        if (parsed.port != -1 && parsed.port != 443) return false
-        val rawHost = urlHost.lowercase(Locale.ROOT)
-        val host = if (rawHost.endsWith('.')) rawHost.dropLast(1) else rawHost
-        if (!isValidDnsHost(host)) return false
-        return host == "bing.com" || host.endsWith(".bing.com") || host == "upload.wikimedia.org"
+        return null
     }
 
-    private fun hasUrlControlChar(raw: String): Boolean =
-        raw.any { it.code < 0x20 || it.code == 0x7F || it.code in 0x80..0x9F }
-
-    private fun isValidDnsHost(host: String): Boolean {
-        if (host.isEmpty() || host.length > 253) return false
-        if (host.startsWith('.') || host.endsWith('.') || host.contains("..")) return false
-        val labels = host.split('.')
-        for (lbl in labels) {
-            if (lbl.isEmpty() || lbl.length > 63) return false
-            if (lbl.first() == '-' || lbl.last() == '-') return false
-            for (ch in lbl) {
-                val ok = ch in 'a'..'z' || ch in '0'..'9' || ch == '-'
-                if (!ok) return false
-            }
-        }
-        return true
-    }
+    internal fun isAllowedImageHost(urlStr: String): Boolean = isAllowedHttpUrl(urlStr, ALLOWED_IMAGE_HOSTS, requireHttps = true)
+    internal fun isAllowedHttpUrl(urlStr: String, allowedHosts: Set<String>, requireHttps: Boolean): Boolean = WallpaperWeatherHelpers.isAllowedHttpUrl(urlStr, allowedHosts, requireHttps)
 
     internal fun shouldAttemptRefresh(nowElapsedMs: Long, hasCache: Boolean, force: Boolean): Boolean {
         if (force) return true
         val st = throttle
-        if (hasCache && st.hasLastSuccess && (nowElapsedMs - st.lastSuccessElapsedMs) in 0L until REFRESH_INTERVAL_MS) {
-            return false
-        }
-        if (st.hasLastFailure && (nowElapsedMs - st.lastFailureElapsedMs) in 0L until FAILURE_BACKOFF_MS) {
-            return false
-        }
-        return true
+        if (hasCache && st.hasLastSuccess && (nowElapsedMs - st.lastSuccessElapsedMs) in 0L until REFRESH_INTERVAL_MS) return false
+        return !(st.hasLastFailure && (nowElapsedMs - st.lastFailureElapsedMs) in 0L until FAILURE_BACKOFF_MS)
     }
 
     internal fun recordAttemptResult(nowElapsedMs: Long, success: Boolean) {
-        val prev = throttle
-        throttle = if (success) {
-            ThrottleState(
-                hasLastSuccess = true,
-                lastSuccessElapsedMs = nowElapsedMs,
-                hasLastFailure = false,
-                lastFailureElapsedMs = 0L
-            )
-        } else {
-            prev.copy(
-                hasLastFailure = true,
-                lastFailureElapsedMs = nowElapsedMs
-            )
-        }
+        val cur = throttle
+        throttle = if (success) ThrottleState(hasLastSuccess = true, lastSuccessElapsedMs = nowElapsedMs)
+        else ThrottleState(cur.hasLastSuccess, cur.lastSuccessElapsedMs, hasLastFailure = true, lastFailureElapsedMs = nowElapsedMs)
     }
 
-    internal fun resetRefreshThrottleForTest() {
-        throttle = ThrottleState()
-    }
+    internal fun resetRefreshThrottleForTest() { throttle = ThrottleState() }
 
-    internal fun readBoundedUtf8(input: InputStream, maxBytes: Int = MAX_HTTP_JSON_BYTES): String? {
-        val out = ByteArrayOutputStream(minOf(maxBytes, 8192))
-        val buf = ByteArray(8192)
-        var total = 0
-        input.use { stream ->
-            while (true) {
-                val n = stream.read(buf)
-                if (n < 0) break
-                if (n == 0) continue
-                total += n
-                if (total > maxBytes) return null
-                out.write(buf, 0, n)
-            }
-        }
-        return out.toByteArray().toString(Charsets.UTF_8)
-    }
+    internal fun readBoundedUtf8(input: InputStream, maxBytes: Int = MAX_HTTP_JSON_BYTES, totalTimeoutMs: Long = JSON_TOTAL_TIMEOUT_MS): String? =
+        WallpaperWeatherHelpers.readBoundedUtf8(input, maxBytes, totalTimeoutMs)
 
-    internal fun streamWithMagicCheck(input: InputStream, tmp: File): Boolean {
+    internal fun streamWithMagicCheck(
+        input: InputStream, tmp: File, expectedContentLength: Long = -1L, totalTimeoutMs: Long = IMAGE_TOTAL_TIMEOUT_MS
+    ): Boolean = input.use { stream ->
+        if (totalTimeoutMs <= 0L || expectedContentLength == 0L || expectedContentLength > MAX_IMAGE_BYTES.toLong()) return false
+        val tmpPath = try { tmp.toPath() } catch (_: Exception) { return false }
+        if (WallpaperWeatherHelpers.hasDotDotSegment(tmpPath) || WallpaperWeatherHelpers.isSymlinkOrJunction(tmpPath)) return false
+        val deadlineNs = HttpDeadlineSupport.computeDeadlineNs(totalTimeoutMs)
         val buf = ByteArray(16384)
-        val magic = ByteArray(3)
-        var magicLen = 0
-        var headerChecked = false
-        var total = 0
-        input.use { stream ->
-            FileOutputStream(tmp).use { out ->
+        val validator = WallpaperWeatherHelpers.StreamingJpegValidator()
+        var total = 0; var zeroReads = 0; var created = false; var ok = false
+        try {
+            FileChannel.open(tmpPath, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { ch ->
+                created = true
                 while (true) {
+                    if (Thread.currentThread().isInterrupted || (deadlineNs - System.nanoTime()) <= 0L) return false
                     val n = stream.read(buf)
                     if (n < 0) break
-                    if (n == 0) continue
-                    if (!headerChecked) {
-                        val take = minOf(3 - magicLen, n)
-                        System.arraycopy(buf, 0, magic, magicLen, take)
-                        magicLen += take
-                        if (magicLen == 3) {
-                            if (magic[0] != 0xFF.toByte() || magic[1] != 0xD8.toByte() || magic[2] != 0xFF.toByte()) {
-                                return false
-                            }
-                            headerChecked = true
-                        }
-                    }
-                    total += n
-                    if (total > MAX_IMAGE_BYTES) return false
-                    out.write(buf, 0, n)
+                    if (n == 0) { if (++zeroReads > MAX_ZERO_READS) return false; continue }
+                    zeroReads = 0
+                    if (!validator.feed(buf, 0, n)) return false
+                    total += n; if (total > MAX_IMAGE_BYTES) return false
+                    val bb = ByteBuffer.wrap(buf, 0, n)
+                    while (bb.hasRemaining()) ch.write(bb)
                 }
-                out.flush()
-                try {
-                    out.fd.sync()
-                } catch (_: SyncFailedException) {
-                }
+                try { ch.force(true) } catch (_: SyncFailedException) {}
             }
+            ok = total > MIN_VALID_JPEG_BYTES && (expectedContentLength <= 0L || total.toLong() == expectedContentLength) && validator.isCompleteValid()
+            ok
+        } catch (_: FileAlreadyExistsException) {
+            false
+        } finally {
+            if (created && !ok) try { Files.deleteIfExists(tmpPath) } catch (_: Throwable) {}
         }
-        return headerChecked && total > 8_000
     }
 
-    internal fun saveStreamAsJpeg(input: InputStream, target: File): Boolean {
-        val parent = target.parentFile
-        if (parent != null && !parent.exists()) parent.mkdirs()
-        val tmp = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
-        var moved = false
-        return try {
-            if (!streamWithMagicCheck(input, tmp)) return false
+    internal fun saveStreamAsJpeg(
+        input: InputStream, target: File, expectedContentLength: Long = -1L, totalTimeoutMs: Long = IMAGE_TOTAL_TIMEOUT_MS
+    ): Boolean = input.use { stream ->
+        val parent = target.parentFile ?: return false
+        val pPath = try { parent.toPath() } catch (_: Exception) { return false }
+        val tPath = try { target.toPath() } catch (_: Exception) { return false }
+        if (WallpaperWeatherHelpers.hasDotDotSegment(tPath) || WallpaperWeatherHelpers.hasDotDotSegment(pPath) ||
+            WallpaperWeatherHelpers.hasSymlinkAncestor(pPath) || WallpaperWeatherHelpers.isSymlinkOrJunction(tPath)
+        ) return false
+        if (Files.exists(pPath, LinkOption.NOFOLLOW_LINKS)) {
+            if (!WallpaperWeatherHelpers.isSafeNonSymlinkDir(parent)) return false
+        } else {
+            parent.mkdirs()
+            if (!WallpaperWeatherHelpers.isSafeNonSymlinkDir(parent)) return false
+        }
+        val parentCanon = try { parent.canonicalFile } catch (_: Exception) { return false }
+        val targetCanon = try { target.canonicalFile } catch (_: Exception) { return false }
+        if (targetCanon.parentFile != parentCanon) return false
+        var tmp: File? = null
+        for (attempt in 0 until 4) {
+            val nonce = java.lang.Long.toUnsignedString(tmpRng.nextLong(), 16)
+            val cand = File(parent, ".${target.name}.${System.nanoTime()}.$nonce.tmp")
+            if (!Files.exists(cand.toPath(), LinkOption.NOFOLLOW_LINKS)) { tmp = cand; break }
+        }
+        val tmpFile = tmp ?: return false
+        var created = false; var moved = false
+        try {
+            if (!streamWithMagicCheck(stream, tmpFile, expectedContentLength, totalTimeoutMs)) return false
+            created = true
             synchronized(cacheIoLock) {
-                atomicMoveReplace(tmp, target)
+                if (WallpaperWeatherHelpers.hasSymlinkAncestor(pPath) || !WallpaperWeatherHelpers.isSafeNonSymlinkDir(parent) ||
+                    WallpaperWeatherHelpers.isSymlinkOrJunction(tPath) ||
+                    (try { target.canonicalFile.parentFile != parent.canonicalFile } catch (_: Exception) { true })
+                ) return false
+                atomicMoveReplace(tmpFile, target)
                 moved = true
             }
             true
@@ -331,130 +383,175 @@ object OnlineWallpaperProvider {
             safeLogWarn(TAG, "OnlineWallpaper save failed", t)
             false
         } finally {
-            if (!moved) {
-                try {
-                    tmp.delete()
-                } catch (_: Throwable) {
-                }
-            }
+            if (created && !moved) try { Files.deleteIfExists(tmpFile.toPath()) } catch (_: Throwable) {}
         }
     }
 
     internal fun pruneOldCache(dir: File, captions: MutableMap<String, String>) {
+        if (!WallpaperWeatherHelpers.isSafeNonSymlinkDir(dir)) return
         val allFiles = dir.listFiles() ?: return
-        val jpgs = ArrayList<File>()
+        val validJpgs = ArrayList<Pair<File, Long>>()
         for (f in allFiles) {
-            if (!f.isFile) continue
+            if (!WallpaperWeatherHelpers.isSafeRegularFile(f)) continue
+            val p = try { f.toPath() } catch (_: Exception) { continue }
             val ext = f.extension.lowercase(Locale.ROOT)
             if (ext == "tmp") {
-                try {
-                    f.delete()
-                } catch (_: Throwable) {
-                }
+                try { Files.deleteIfExists(p) } catch (_: Throwable) {}
             } else if (ext == "jpg") {
-                jpgs.add(f)
+                if (f.length() <= MIN_VALID_JPEG_BYTES ||
+                    !WallpaperWeatherHelpers.hasValidJpegFileHeader(f, MIN_VALID_JPEG_BYTES + 1L, MAX_IMAGE_BYTES.toLong())
+                ) {
+                    captions.remove(f.name)
+                    try { Files.deleteIfExists(p) } catch (_: Throwable) {}
+                } else {
+                    validJpgs.add(f to f.lastModified())
+                }
             }
         }
-        val sorted = jpgs.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+        val sorted = validJpgs.sortedWith(compareByDescending<Pair<File, Long>> { it.second }.thenByDescending { it.first.name })
         for (i in MAX_CACHED_IMAGES until sorted.size) {
-            captions.remove(sorted[i].name)
-            sorted[i].delete()
+            val victim = sorted[i].first
+            captions.remove(victim.name)
+            try { if (WallpaperWeatherHelpers.isSafeRegularFile(victim)) Files.deleteIfExists(victim.toPath()) } catch (_: Throwable) {}
         }
+        val kept = sorted.take(MAX_CACHED_IMAGES).mapTo(HashSet(MAX_CACHED_IMAGES)) { it.first.name }
+        captions.keys.retainAll(kept)
     }
 
-    internal fun readCaptionsInDir(dir: File): Map<String, String> = synchronized(cacheIoLock) {
-        readCaptionsLocked(dir)
-    }
+    internal fun readCaptionsInDir(dir: File): Map<String, String> = synchronized(cacheIoLock) { readCaptionsLocked(dir) }
 
-    internal fun writeCaptionsInDir(dir: File, captions: Map<String, String>) = synchronized(cacheIoLock) {
-        writeCaptionsLocked(dir, captions)
-    }
+    internal fun writeCaptionsInDir(dir: File, captions: Map<String, String>) = synchronized(cacheIoLock) { writeCaptionsLocked(dir, captions) }
 
     private fun downloadMissing(
-        dir: File,
-        metas: List<DailyWallpaperMeta>,
-        downloader: (String, File) -> Boolean
+        dir: File, metas: List<DailyWallpaperMeta>, overallDeadlineNs: Long, downloader: ((String, File, Long) -> Boolean)?
     ): DownloadBatch {
-        var attempted = 0
-        var downloaded = 0
+        if (!WallpaperWeatherHelpers.isSafeNonSymlinkDir(dir)) return DownloadBatch(0, 0, 0, emptyMap())
+        var attempted = 0; var downloaded = 0; var consecutiveFailures = 0; var maxExistingMtime = 0L
+        for (f in dir.listFiles().orEmpty()) {
+            if (f.extension.equals("jpg", ignoreCase = true) &&
+                WallpaperWeatherHelpers.hasValidJpegFileHeader(f, MIN_VALID_JPEG_BYTES + 1L, MAX_IMAGE_BYTES.toLong())
+            ) {
+                val lm = f.lastModified(); if (lm > maxExistingMtime) maxExistingMtime = lm
+            }
+        }
         val captionUpdates = LinkedHashMap<String, String>()
-        for (meta in metas.take(MAX_CACHED_IMAGES)) {
+        val seenNames = HashSet<String>()
+        val ready = ArrayList<File>(MAX_CACHED_IMAGES)
+        for (meta in metas) {
+            if (ready.size >= MAX_CACHED_IMAGES || Thread.currentThread().isInterrupted) break
             val safeName = "daily_${sanitizeDateKey(meta.dateKey)}.jpg"
+            if (!seenNames.add(safeName)) continue
             val target = File(dir, safeName)
-            if (!target.exists() || target.length() <= 8_000L) {
+            val hadValid = WallpaperWeatherHelpers.hasValidJpegFileHeader(target, MIN_VALID_JPEG_BYTES + 1L, MAX_IMAGE_BYTES.toLong())
+            var itemReady = hadValid
+            if (!hadValid) {
+                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES || attempted >= MAX_DOWNLOAD_ATTEMPTS) break
+                val remMs = (overallDeadlineNs - System.nanoTime()) / 1_000_000L
+                if (remMs <= 0L) break
                 attempted++
-                if (downloader(meta.url, target)) downloaded++
+                val dlOk = if (downloader != null) downloader(meta.url, target, remMs) else downloadJpeg(meta.url, target, remMs)
+                val wasInt = Thread.interrupted()
+                val verified = try {
+                    dlOk && WallpaperWeatherHelpers.hasValidJpegFileHeader(target, MIN_VALID_JPEG_BYTES + 1L, MAX_IMAGE_BYTES.toLong())
+                } finally {
+                    if (wasInt) Thread.currentThread().interrupt()
+                }
+                if (verified) { downloaded++; consecutiveFailures = 0; itemReady = true } else consecutiveFailures++
             }
-            if (target.exists() && target.length() > 8_000L && meta.caption.isNotBlank()) {
-                captionUpdates[safeName] = LauncherStore.sanitizeTextField(meta.caption, 120)
+            if (itemReady) {
+                ready.add(target)
+                if (!captionUpdates.containsKey(safeName)) {
+                    val cleanCap = LauncherStore.sanitizeTextField(meta.caption, 120)
+                    if (cleanCap.isNotEmpty()) captionUpdates[safeName] = cleanCap
+                }
             }
+            if (Thread.currentThread().isInterrupted) break
         }
-        return DownloadBatch(attempted, downloaded, captionUpdates)
+        if (downloaded > 0 && ready.isNotEmpty()) {
+            val wasInt = Thread.interrupted()
+            try {
+                synchronized(cacheIoLock) {
+                    if (WallpaperWeatherHelpers.isSafeNonSymlinkDir(dir)) {
+                        val baseNow = maxOf(System.currentTimeMillis(), maxExistingMtime + 1_000L)
+                        for (i in ready.indices) {
+                            try { if (WallpaperWeatherHelpers.isSafeRegularFile(ready[i])) ready[i].setLastModified(baseNow + (ready.size - 1 - i) * 1_000L) } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            } finally { if (wasInt) Thread.currentThread().interrupt() }
+        }
+        return DownloadBatch(attempted, downloaded, ready.size, captionUpdates)
     }
 
-    private fun fetchDailyMetas(): List<DailyWallpaperMeta> {
-        val bingBody = httpGetString(BING_API)
-        if (bingBody != null) {
-            val parsed = parseBingJson(bingBody)
-            if (parsed.isNotEmpty()) return parsed
+    private fun fetchBingMetas(totalTimeoutMs: Long = JSON_TOTAL_TIMEOUT_MS): List<DailyWallpaperMeta> =
+        httpGetStringFrom(BING_API, totalTimeoutMs = minOf(JSON_TOTAL_TIMEOUT_MS, totalTimeoutMs))?.let(::parseBingJson).orEmpty()
+
+    private fun fetchWikimediaMetas(totalTimeoutMs: Long = JSON_TOTAL_TIMEOUT_MS): List<DailyWallpaperMeta> =
+        httpGetStringFrom(WIKI_API, totalTimeoutMs = minOf(JSON_TOTAL_TIMEOUT_MS, totalTimeoutMs))?.let(::parseWikimediaJson).orEmpty()
+
+    private fun openHttpConnection(urlStr: String, budgetMs: Long): HttpURLConnection {
+        val capMs = budgetMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = minOf(CONNECT_TIMEOUT_MS, capMs)
+            readTimeout = minOf(READ_TIMEOUT_MS, capMs)
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", USER_AGENT)
         }
-        val wikiBody = httpGetString(WIKI_API)
-        if (wikiBody != null) {
-            return parseWikimediaJson(wikiBody)
-        }
-        return emptyList()
     }
 
-    private fun httpGetString(urlStr: String): String? {
-        var conn: HttpURLConnection? = null
+    internal fun httpGetStringFrom(
+        urlStr: String, allowedHosts: Set<String> = ALLOWED_API_HOSTS, requireHttps: Boolean = true, totalTimeoutMs: Long = JSON_TOTAL_TIMEOUT_MS
+    ): String? {
+        if (totalTimeoutMs <= 0L || Thread.currentThread().isInterrupted || !isAllowedHttpUrl(urlStr, allowedHosts, requireHttps)) return null
         return try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "AmbientHome/$APP_VERSION (AndroidTV)")
+            val conn = openHttpConnection(urlStr, totalTimeoutMs)
+            WallpaperWeatherHelpers.HttpDeadlineGuard(conn, totalTimeoutMs).use { guard ->
+                val rc = conn.responseCode
+                if (Thread.currentThread().isInterrupted || guard.isTimedOut() || rc != 200) {
+                    if (rc != 200) safeLogWarn(TAG, "OnlineWallpaper GET HTTP $rc: $urlStr")
+                    return null
+                }
+                if (!isAllowedHttpUrl(conn.url.toString(), allowedHosts, requireHttps)) return null
+                val remMs = guard.remainingMs(); if (remMs <= 0L) return null
+                readBoundedUtf8(guard.wrapStream(conn.inputStream), MAX_HTTP_JSON_BYTES, remMs)
             }
-            if (conn.responseCode != 200) return null
-            readBoundedUtf8(conn.inputStream, MAX_HTTP_JSON_BYTES)
         } catch (t: Throwable) {
-            safeLogWarn(TAG, "OnlineWallpaper GET failed: $urlStr", t)
-            null
-        } finally {
-            conn?.disconnect()
+            safeLogWarn(TAG, "OnlineWallpaper GET failed: $urlStr", t); null
         }
     }
 
-    private fun downloadJpeg(urlStr: String, target: File): Boolean {
-        if (!isAllowedImageHost(urlStr)) return false
-        var conn: HttpURLConnection? = null
+    private fun downloadJpeg(urlStr: String, target: File, totalTimeoutMs: Long = IMAGE_TOTAL_TIMEOUT_MS): Boolean =
+        downloadJpegFrom(urlStr, target, ALLOWED_IMAGE_HOSTS, requireHttps = true, totalTimeoutMs = totalTimeoutMs)
+
+    internal fun downloadJpegFrom(
+        urlStr: String, target: File, allowedHosts: Set<String> = ALLOWED_IMAGE_HOSTS, requireHttps: Boolean = true, totalTimeoutMs: Long = IMAGE_TOTAL_TIMEOUT_MS
+    ): Boolean {
+        val budgetMs = minOf(IMAGE_TOTAL_TIMEOUT_MS, totalTimeoutMs)
+        if (budgetMs <= 0L || Thread.currentThread().isInterrupted || !isAllowedHttpUrl(urlStr, allowedHosts, requireHttps)) return false
         return try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "AmbientHome/$APP_VERSION (AndroidTV)")
+            val conn = openHttpConnection(urlStr, budgetMs)
+            WallpaperWeatherHelpers.HttpDeadlineGuard(conn, budgetMs).use { guard ->
+                val rc = conn.responseCode
+                if (Thread.currentThread().isInterrupted || guard.isTimedOut() || rc != 200) {
+                    if (rc != 200) safeLogWarn(TAG, "OnlineWallpaper download HTTP $rc")
+                    return false
+                }
+                if (!isAllowedHttpUrl(conn.url.toString(), allowedHosts, requireHttps)) return false
+                val cl = conn.contentLengthLong; if (cl > MAX_IMAGE_BYTES.toLong()) return false
+                val remMs = guard.remainingMs(); if (remMs <= 0L) return false
+                saveStreamAsJpeg(guard.wrapStream(conn.inputStream), target, expectedContentLength = cl, totalTimeoutMs = remMs)
             }
-            if (conn.responseCode != 200) return false
-            if (!isAllowedImageHost(conn.url.toString())) return false
-            saveStreamAsJpeg(conn.inputStream, target)
         } catch (t: Throwable) {
-            safeLogWarn(TAG, "OnlineWallpaper download failed", t)
-            false
-        } finally {
-            conn?.disconnect()
+            safeLogWarn(TAG, "OnlineWallpaper download failed", t); false
         }
     }
 
     private fun readCaptionsLocked(dir: File): Map<String, String> {
+        if (!WallpaperWeatherHelpers.isSafeNonSymlinkDir(dir)) return emptyMap()
         val f = File(dir, "captions.json")
-        if (!f.isFile) return emptyMap()
-        val raw = try {
-            readBoundedUtf8(Files.newInputStream(f.toPath()), MAX_HTTP_JSON_BYTES)
-        } catch (_: Throwable) {
-            null
-        } ?: return emptyMap()
+        val bytes = WallpaperWeatherHelpers.readBoundedFileBytes(f, 2L, MAX_HTTP_JSON_BYTES) ?: return emptyMap()
+        val raw = com.will.ambienthome.model.WebRemoteProtocol.decodeUtf8Strict(bytes) ?: return emptyMap()
         val map = MiniJson.parseObject(raw) ?: return emptyMap()
         val out = LinkedHashMap<String, String>()
         for ((k, v) in map) {
@@ -467,13 +564,16 @@ object OnlineWallpaperProvider {
     }
 
     private fun writeCaptionsLocked(dir: File, captions: Map<String, String>) {
+        if (!WallpaperWeatherHelpers.isSafeNonSymlinkDir(dir)) return
         try {
+            val target = File(dir, "captions.json")
+            if (WallpaperWeatherHelpers.isSymlinkOrJunction(target.toPath())) return
             val sanitized = LinkedHashMap<String, String>(captions.size)
             for ((k, v) in captions) {
                 val clean = LauncherStore.sanitizeTextField(v, 120)
                 if (clean.isNotEmpty()) sanitized[k] = clean
             }
-            atomicWriteUtf8(File(dir, "captions.json"), MiniJson.stringify(sanitized))
+            atomicWriteUtf8(target, MiniJson.stringify(sanitized))
         } catch (t: Throwable) {
             safeLogWarn(TAG, "writeCaptions failed", t)
         }
@@ -484,10 +584,4 @@ object OnlineWallpaperProvider {
     private fun sanitizeDateKey(raw: String): String =
         raw.filter { it in '0'..'9' || it in 'a'..'z' || it in 'A'..'Z' || it == '_' }
             .take(24).ifEmpty { "0" }
-
-    internal fun safeElapsedMs(): Long = try {
-        SystemClock.elapsedRealtime()
-    } catch (_: Throwable) {
-        System.nanoTime() / 1_000_000L
-    }
 }

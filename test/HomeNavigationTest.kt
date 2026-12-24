@@ -37,6 +37,7 @@ object HomeNavigationTest {
         testPerSourceWallpaperIndicesPreserved()
         testExtremeIntOverflow64BitOracleMatrix()
         testCorruptStateNormalizationChevronDiagonalMediaAndHomeMatrix()
+        testWave42B1NavigationAndModelSpecs()
 
         println("HomeNavigationTest: passed=$passed failed=$failed")
         if (failed > 0) {
@@ -981,5 +982,36 @@ object HomeNavigationTest {
         }
         checkEq("48-state onHomePressed matrix covered exactly 48 states", 48, count48)
         check("Exhaustive 48-state onHomePressed is strictly idempotent & invariant-clean", home48Ok, detail)
+    }
+
+    private fun testWave42B1NavigationAndModelSpecs() {
+        // [BUG-077] HomeNavigation.move(GRID, dy < -1) honors dy magnitude from page > 0 top row
+        val page1Top = HomeNavigation.NavState(mode = HomeMode.GRID, row = HomeNavigation.ROW_CONTENT, focusIndex = 18, gridPage = 1)
+        val jump2 = HomeNavigation.move(page1Top, dx = 0, dy = -2, appCount = 30)
+        checkEq("[BUG-077] GRID focus=18 dy=-2 jumps 2 rows -> focusIndex=6", 6, jump2.state.focusIndex)
+        checkEq("[BUG-077] GRID focus=18 dy=-2 updates gridPage=0", 0, jump2.state.gridPage)
+        val page0Top = HomeNavigation.NavState(mode = HomeMode.GRID, row = HomeNavigation.ROW_CONTENT, focusIndex = 0, gridPage = 0)
+        checkEq("[BUG-077] GRID focus=0 dy=-2 moves to ROW_TOP", HomeNavigation.ROW_TOP, HomeNavigation.move(page0Top, dx = 0, dy = -2, appCount = 30).state.row)
+
+        // [BUG-077] scrollDockChevron accepts optional topCount & clamps topFocus
+        val chev6 = HomeNavigation::class.java.declaredMethods.firstOrNull { it.name == "scrollDockChevron" && it.parameterCount == 6 }
+        check("[BUG-077] scrollDockChevron accepts 6th topCount parameter", chev6 != null)
+        if (chev6 != null) {
+            val stTop = HomeNavigation.NavState(mode = HomeMode.DOCK, row = HomeNavigation.ROW_CONTENT, topFocus = 6, focusIndex = 2)
+            val res = chev6.invoke(HomeNavigation, stTop, 1, 2.0f, 14, 9, 2) as HomeNavigation.MoveResult
+            checkEq("[BUG-077] scrollDockChevron clamps topFocus to topCount-1", 1, res.state.topFocus)
+        }
+
+        // [BUG-077] NowPlayingState does not duplicate appLabel when title & artist are blank
+        val npBlank = NowPlayingState("com.spotify.tv", "Spotify", "", "", true)
+        checkEq("[BUG-077] NowPlayingState blank title/artist displayTitle == Spotify", "Spotify", npBlank.displayTitle)
+        checkEq("[BUG-077] NowPlayingState blank title/artist displaySubtitle == empty (no duplicate)", "", npBlank.displaySubtitle)
+        val npWithTitle = NowPlayingState("com.spotify.tv", "Spotify", "Track 1", "", true)
+        checkEq("[BUG-077] NowPlayingState title-only keeps appLabel in subtitle", "Spotify", npWithTitle.displaySubtitle)
+
+        // [ARCH-006] Dead QuickControlState fields (nightActive, wifiSsid) removed
+        val qcFields = QuickControlState::class.java.declaredFields.map { it.name }.toSet()
+        check("[ARCH-006] QuickControlState removes dead nightActive field", "nightActive" !in qcFields, "fields=$qcFields")
+        check("[ARCH-006] QuickControlState removes dead wifiSsid field", "wifiSsid" !in qcFields, "fields=$qcFields")
     }
 }

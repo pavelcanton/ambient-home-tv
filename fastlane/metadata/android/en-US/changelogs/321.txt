@@ -1,0 +1,4 @@
+Ambient Home 3.2.1
+- Major security, concurrency, and reliability hardening release (262 verified fixes)
+- Fixed Web Remote /api/status poll race clobbering active settings edits
+- Hardened atomic backups, HTTP timeouts, SSRF guards, exact-alarm fallback, and Apache-2.0/CC BY 4.0 notices

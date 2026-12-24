@@ -2,7 +2,6 @@ package com.will.ambienthome.ui
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
@@ -10,14 +9,14 @@ import com.will.ambienthome.model.MiniQr
 
 /**
  * Zero-Bitmap Canvas View для отображения QR-кода LAN-адреса Web-пульта.
- * 0% idle GPU, 0 аллокаций Bitmap, строгая граница ui ⇸ data (использует только model.MiniQr).
+ * 0% idle GPU, 0 аллокаций Bitmap, тёплый alabaster-фон и RLE-объединение модулей.
  */
 class QrCodeView(ctx: Context) : View(ctx) {
 
     private var matrix: MiniQr.Matrix? = null
     private val bgRect = RectF()
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = 0xFFF2F5FA.toInt()
         style = Paint.Style.FILL
     }
     private val modulePaint = Paint().apply {
@@ -27,7 +26,7 @@ class QrCodeView(ctx: Context) : View(ctx) {
     }
 
     fun setPayload(text: String): Boolean {
-        val encoded = MiniQr.encodeOrNull(text)
+        val encoded = if (text.isBlank()) null else MiniQr.encodeOrNull(text)
         matrix = encoded
         invalidate()
         return encoded != null
@@ -49,10 +48,11 @@ class QrCodeView(ctx: Context) : View(ctx) {
         if (avail <= 0) return
 
         val totalModules = m.size + QUIET_ZONE_MODULES * 2
-        val cell = (avail / totalModules).coerceAtLeast(1)
+        val cell = computeCellPx(m.size, avail)
+        if (cell <= 0f) return
         val qrPx = cell * totalModules
-        val originX = paddingLeft + (innerW - qrPx) / 2f
-        val originY = paddingTop + (innerH - qrPx) / 2f
+        val originX = paddingLeft + (innerW - qrPx) * 0.5f
+        val originY = paddingTop + (innerH - qrPx) * 0.5f
         val radius = (CORNER_RADIUS_DP * resources.displayMetrics.density).coerceAtMost(qrPx * 0.08f)
 
         bgRect.set(originX, originY, originX + qrPx, originY + qrPx)
@@ -63,11 +63,15 @@ class QrCodeView(ctx: Context) : View(ctx) {
         for (y in 0 until m.size) {
             val top = modOriginY + y * cell
             val bottom = top + cell
-            for (x in 0 until m.size) {
-                if (m.get(x, y)) {
-                    val left = modOriginX + x * cell
-                    canvas.drawRect(left, top, left + cell, bottom, modulePaint)
+            var x = 0
+            while (x < m.size) {
+                if (!m.get(x, y)) {
+                    x++
+                    continue
                 }
+                val runStart = x
+                while (x < m.size && m.get(x, y)) x++
+                canvas.drawRect(modOriginX + runStart * cell, top, modOriginX + x * cell, bottom, modulePaint)
             }
         }
     }
@@ -76,5 +80,12 @@ class QrCodeView(ctx: Context) : View(ctx) {
         const val QUIET_ZONE_MODULES: Int = 4
         private const val DEFAULT_DP = 152
         private const val CORNER_RADIUS_DP = 10f
+
+        internal fun computeCellPx(matrixSize: Int, availPx: Int): Float {
+            if (matrixSize <= 0 || availPx <= 0) return 0f
+            val totalModules = matrixSize + QUIET_ZONE_MODULES * 2
+            return if (availPx >= totalModules) (availPx / totalModules).toFloat()
+            else availPx.toFloat() / totalModules.toFloat()
+        }
     }
 }

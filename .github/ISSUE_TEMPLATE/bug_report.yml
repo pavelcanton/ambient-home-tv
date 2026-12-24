@@ -11,8 +11,8 @@ body:
     id: version
     attributes:
       label: Ambient Home Version
-      description: Shown at the top of Ambient Home Settings (e.g. 3.0.0, versionCode 18).
-      placeholder: "3.0.0"
+      description: Shown at the top of Ambient Home Settings (e.g. 3.2.1, versionCode 321).
+      placeholder: "3.2.1"
     validations:
       required: true
   - type: input

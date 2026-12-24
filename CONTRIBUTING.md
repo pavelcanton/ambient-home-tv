@@ -36,7 +36,7 @@ All pull requests are checked against our strict **Deslop & Zero-Bloat** enginee
 
 ## Localization Contributions (English & Other Languages)
 
-Ambient Home 3.0.0 is currently **Russian-first (`ru`)**, with UI strings defined directly in Kotlin files and `res/raw/web_remote.html`. Community pull requests that cleanly extract UI strings into `res/values/strings.xml` (English default) + `res/values-ru/strings.xml` (Russian) without breaking our `< 600` line file budget or adding dependencies are **very welcome**!
+Ambient Home 3.2.x is currently **Russian-first (`ru`)**, with UI strings defined directly in Kotlin files and `res/raw/web_remote.html`. Community pull requests that cleanly extract UI strings into `res/values/strings.xml` (English default) + `res/values-ru/strings.xml` (Russian) without breaking our `< 600` line file budget or adding dependencies are **very welcome**!
 
 Please open an issue or draft PR first if you plan a large i18n refactor so we can coordinate string keys cleanly.
 

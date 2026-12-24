@@ -9,3 +9,6 @@ service ambient_remote_bridge /system/bin/sh /data/adb/ambient_remote_bridge.sh
     user root
     group root
     seclabel u:r:su:s0
+    restart_period 5
+    rlimit data 134217728 134217728
+    setenv SCUDO_OPTIONS "hard_rss_limit_mb=128"

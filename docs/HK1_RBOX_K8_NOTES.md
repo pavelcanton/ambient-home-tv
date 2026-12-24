@@ -1,8 +1,8 @@
 # Battle-Tested Field Notes: HK1 RBOX K8 (Rockchip RK3528, Android 13)
 
-Ambient Home 3.0.0 was developed and soak-tested 24/7 on an **HK1 RBOX K8** Android TV box:
+Ambient Home 3.2.0 was developed and soak-tested 24/7 on an **HK1 RBOX K8** Android TV box:
 
-| Hardware / OS | Measured Baseline with Ambient Home 3.0.0 |
+| Hardware / OS | Measured Baseline with Ambient Home 3.2.0 |
 | --- | --- |
 | **SoC / CPU** | Rockchip RK3528 (`4x ARM Cortex-A53`, `interactive` governor) |
 | **GPU** | ARM Mali-450 MP (`simple_ondemand`, `0%` idle GPU load on Home & Ambient) |
@@ -53,53 +53,55 @@ done
 
 ## 4. Cap `logd` Ring Buffers (`256K` Floor)
 
-On always-on living-room TV boxes, multi-megabyte log buffers waste RAM and churn memory pages. Android 13 enforces a clean `256K` floor:
+On always-on living-room TV boxes, multi-megabyte log buffers waste RAM and churn memory pages. Android 13 enforces a clean `256K` floor — guard `setprop` with `getprop` in boot scripts to avoid redundant persistent eMMC writes on every reboot:
 
-```bash
-setprop persist.logd.size 256K
-setprop persist.logd.size.main 256K
-setprop persist.logd.size.system 256K
-setprop persist.logd.size.crash 256K
+```sh
+for p in persist.logd.size persist.logd.size.main persist.logd.size.system persist.logd.size.crash; do
+    [ "$(getprop "$p" 2>/dev/null)" = "256K" ] || setprop "$p" 256K
+done
 ```
 
 ## 5. On-Box LAN Firewall for ADB (`:5555`) & LAN Web Remote (`:8765`)
 
-If you keep ADB over Wi-Fi (`5555`) or Ambient Home's LAN Web Remote (`8765`) active on a rooted TV box, restrict both ports strictly to your local subnet using a dedicated `iptables` / `ip6tables` chain.
+If you keep ADB over Wi-Fi (`5555`) or Ambient Home's LAN Web Remote (`8765`) active on a rooted TV box, restrict both ports strictly to your active RFC1918 local subnet using the dedicated `hk1_lan_in` `iptables` / `ip6tables` chain.
 
 Key safety rules verified on RK3528:
-- **Anti-lockout order:** Always allow `eth0` and `lo` first, insert subnet `RETURN` rules before appending `DROP`, and verify allow rules with `-C` before linking into `INPUT`.
+- **Anti-lockout order:** Always allow `eth+` (built-in `eth0` and USB Ethernet adapters) and `lo` first, insert validated RFC1918 subnet `RETURN` rules before appending interface-agnostic `DROP`, and verify allow rules with `-C` before linking into `INPUT` (both IPv4 and IPv6).
 - **No martian `127.0.0.1` on `wlan0`:** Permit loopback strictly on `-i lo` (never `-i wlan0 -s 127.0.0.1/32`).
 
 ```sh
-LAN_SUBNET="<LAN_SUBNET>"   # e.g. 192.168.1.0/24
+LAN_SUBNET="<LAN_SUBNET>"   # validated RFC1918 CIDR from wlan0, e.g. 192.168.1.0/24
 
-iptables -w -N tv_lan_in 2>/dev/null || true
-iptables -w -C tv_lan_in -i eth0 -j RETURN 2>/dev/null || iptables -w -I tv_lan_in 1 -i eth0 -j RETURN
-iptables -w -C tv_lan_in -i lo -j RETURN 2>/dev/null || iptables -w -I tv_lan_in 1 -i lo -j RETURN
-iptables -w -C tv_lan_in -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 5555 -j RETURN 2>/dev/null || \
-    iptables -w -I tv_lan_in 1 -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 5555 -j RETURN
-iptables -w -C tv_lan_in -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 8765 -j RETURN 2>/dev/null || \
-    iptables -w -I tv_lan_in 1 -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 8765 -j RETURN
+iptables -w 5 -N hk1_lan_in 2>/dev/null || true
+iptables -w 5 -C hk1_lan_in -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 8765 -j RETURN 2>/dev/null || \
+    iptables -w 5 -I hk1_lan_in 1 -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 8765 -j RETURN
+iptables -w 5 -C hk1_lan_in -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 5555 -j RETURN 2>/dev/null || \
+    iptables -w 5 -I hk1_lan_in 1 -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 5555 -j RETURN
+iptables -w 5 -C hk1_lan_in -i lo -j RETURN 2>/dev/null || iptables -w 5 -I hk1_lan_in 1 -i lo -j RETURN
+iptables -w 5 -C hk1_lan_in -i eth+ -j RETURN 2>/dev/null || iptables -w 5 -I hk1_lan_in 1 -i eth+ -j RETURN
 
-# Append DROP rules only after all ALLOW rules are confirmed
-if iptables -w -C tv_lan_in -i eth0 -j RETURN 2>/dev/null && \
-   iptables -w -C tv_lan_in -i lo -j RETURN 2>/dev/null && \
-   iptables -w -C tv_lan_in -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 5555 -j RETURN 2>/dev/null && \
-   iptables -w -C tv_lan_in -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 8765 -j RETURN 2>/dev/null; then
-    iptables -w -C tv_lan_in -i wlan0 -p tcp --dport 5555 -j DROP 2>/dev/null || \
-        iptables -w -A tv_lan_in -i wlan0 -p tcp --dport 5555 -j DROP
-    iptables -w -C tv_lan_in -i wlan0 -p tcp --dport 8765 -j DROP 2>/dev/null || \
-        iptables -w -A tv_lan_in -i wlan0 -p tcp --dport 8765 -j DROP
-    iptables -w -C INPUT -j tv_lan_in 2>/dev/null || iptables -w -I INPUT 1 -j tv_lan_in
+# Append interface-agnostic DROP rules only after all ALLOW rules are confirmed
+if iptables -w 5 -C hk1_lan_in -i eth+ -j RETURN 2>/dev/null && \
+   iptables -w 5 -C hk1_lan_in -i lo -j RETURN 2>/dev/null && \
+   iptables -w 5 -C hk1_lan_in -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 5555 -j RETURN 2>/dev/null && \
+   iptables -w 5 -C hk1_lan_in -i wlan0 -s "$LAN_SUBNET" -p tcp --dport 8765 -j RETURN 2>/dev/null; then
+    iptables -w 5 -C hk1_lan_in -p tcp --dport 5555 -j DROP 2>/dev/null || \
+        iptables -w 5 -A hk1_lan_in -p tcp --dport 5555 -j DROP
+    iptables -w 5 -C hk1_lan_in -p tcp --dport 8765 -j DROP 2>/dev/null || \
+        iptables -w 5 -A hk1_lan_in -p tcp --dport 8765 -j DROP
+    iptables -w 5 -C INPUT -j hk1_lan_in 2>/dev/null || iptables -w 5 -I INPUT 1 -j hk1_lan_in
 fi
 
-# Block IPv6 inbound access to 5555/8765 on wlan0 (keep lo and eth0 open)
-ip6tables -w -N tv_lan_in 2>/dev/null || true
-ip6tables -w -C tv_lan_in -i eth0 -j RETURN 2>/dev/null || ip6tables -w -I tv_lan_in 1 -i eth0 -j RETURN
-ip6tables -w -C tv_lan_in -i lo -j RETURN 2>/dev/null || ip6tables -w -I tv_lan_in 1 -i lo -j RETURN
-ip6tables -w -C tv_lan_in -p tcp --dport 5555 -j DROP 2>/dev/null || ip6tables -w -A tv_lan_in -p tcp --dport 5555 -j DROP
-ip6tables -w -C tv_lan_in -p tcp --dport 8765 -j DROP 2>/dev/null || ip6tables -w -A tv_lan_in -p tcp --dport 8765 -j DROP
-ip6tables -w -C INPUT -j tv_lan_in 2>/dev/null || ip6tables -w -I INPUT 1 -j tv_lan_in
+# Block IPv6 inbound access to 5555/8765 (keep eth+ and lo open; fail open if ALLOW check fails)
+ip6tables -w 5 -N hk1_lan_in 2>/dev/null || true
+ip6tables -w 5 -C hk1_lan_in -i lo -j RETURN 2>/dev/null || ip6tables -w 5 -I hk1_lan_in 1 -i lo -j RETURN
+ip6tables -w 5 -C hk1_lan_in -i eth+ -j RETURN 2>/dev/null || ip6tables -w 5 -I hk1_lan_in 1 -i eth+ -j RETURN
+if ip6tables -w 5 -C hk1_lan_in -i eth+ -j RETURN 2>/dev/null && \
+   ip6tables -w 5 -C hk1_lan_in -i lo -j RETURN 2>/dev/null; then
+    ip6tables -w 5 -C hk1_lan_in -p tcp --dport 5555 -j DROP 2>/dev/null || ip6tables -w 5 -A hk1_lan_in -p tcp --dport 5555 -j DROP
+    ip6tables -w 5 -C hk1_lan_in -p tcp --dport 8765 -j DROP 2>/dev/null || ip6tables -w 5 -A hk1_lan_in -p tcp --dport 8765 -j DROP
+    ip6tables -w 5 -C INPUT -j hk1_lan_in 2>/dev/null || ip6tables -w 5 -I INPUT 1 -j hk1_lan_in
+fi
 ```
 
 ## 6. Flash-Safe FOSS Media Stack Hygiene (4 GB RAM Boxes)

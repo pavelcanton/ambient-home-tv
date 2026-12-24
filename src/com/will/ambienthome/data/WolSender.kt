@@ -2,6 +2,7 @@ package com.will.ambienthome.data
 
 import android.util.Log
 import com.will.ambienthome.model.CustomShortcuts
+import com.will.ambienthome.model.WebRemoteProtocol
 import com.will.ambienthome.model.WolTarget
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -22,14 +23,20 @@ object WolSender {
     )
 
     fun send(target: WolTarget, localIp: String = ""): WolResult =
-        send(target, localIp, CustomShortcuts.WOL_PORT)
+        send(target, localIp, CustomShortcuts.WOL_PORT, allowLoopback = false)
 
-    internal fun send(target: WolTarget, localIp: String = "", port: Int): WolResult {
+    internal fun send(
+        target: WolTarget,
+        localIp: String = "",
+        port: Int,
+        allowLoopback: Boolean = false
+    ): WolResult {
         if (port !in 1..65535) return WolResult(false, "Некорректный порт WOL")
-        val packetBytes = CustomShortcuts.buildMagicPacket(target.mac)
+        val normalizedMac = normalizeUnicastMac(target.mac)
             ?: return WolResult(false, "Не задан корректный MAC-адрес ПК")
-        val normalizedMac = CustomShortcuts.normalizeMac(target.mac) ?: target.mac
-        val destinations = resolveDestinations(target, localIp)
+        val packetBytes = CustomShortcuts.buildMagicPacket(normalizedMac)
+            ?: return WolResult(false, "Не задан корректный MAC-адрес ПК")
+        val destinations = resolveDestinations(target, localIp, allowLoopback = allowLoopback)
         if (destinations.isEmpty()) {
             return WolResult(false, "Некорректный адрес вещания WOL")
         }
@@ -39,7 +46,7 @@ object WolSender {
             DatagramSocket().use { socket ->
                 socket.broadcast = true
                 for (ip in destinations) {
-                    val rawBytes = parseAllowedIpv4Bytes(ip) ?: continue
+                    val rawBytes = parseAllowedIpv4Bytes(ip, allowLoopback) ?: continue
                     try {
                         val addr = InetAddress.getByAddress(rawBytes)
                         val dp = DatagramPacket(packetBytes, packetBytes.size, addr, port)
@@ -61,8 +68,17 @@ object WolSender {
         }
     }
 
-    internal fun parseAllowedIpv4Bytes(raw: String): ByteArray? {
-        if (raw.any { it.code < 0x20 || it.code == 0x7F }) return null
+    internal fun normalizeUnicastMac(raw: String): String? =
+        CustomShortcuts.normalizeMac(raw)
+
+    internal fun normalizeLanBroadcastIpOrNull(raw: String): String? =
+        CustomShortcuts.normalizeLanBroadcastIpOrNull(raw)
+
+    internal fun normalizeLanBroadcastIp(raw: String): String =
+        CustomShortcuts.normalizeLanBroadcastIp(raw)
+
+    internal fun parseAllowedIpv4Bytes(raw: String, allowLoopback: Boolean = false): ByteArray? {
+        if (WebRemoteProtocol.hasForbiddenTextChar(raw)) return null
         val trimmed = raw.trim { it == ' ' }
         if (trimmed.isEmpty()) return null
         val parts = trimmed.split('.')
@@ -76,69 +92,96 @@ object WolSender {
             if (n !in 0..255) return null
             bytes[i] = n.toByte()
         }
-        val isLimitedBroadcast =
-            (bytes[0].toInt() and 0xFF) == 255 &&
-                (bytes[1].toInt() and 0xFF) == 255 &&
-                (bytes[2].toInt() and 0xFF) == 255 &&
-                (bytes[3].toInt() and 0xFF) == 255
-        if (!isLimitedBroadcast && !LanWebRemoteServer.isAllowedLanBytes(bytes)) return null
+        val a = bytes[0].toInt() and 0xFF
+        val b = bytes[1].toInt() and 0xFF
+        val c = bytes[2].toInt() and 0xFF
+        val d = bytes[3].toInt() and 0xFF
+        if (!allowLoopback && a == 127) return null
+        val isLimitedBroadcast = a == 255 && b == 255 && c == 255 && d == 255
+        if (!isLimitedBroadcast && (!WebRemoteProtocol.isAllowedLanBytes(bytes) || isBaseLanNetworkZero(a, b, c, d))) return null
         return bytes
     }
+
+    private fun isBaseLanNetworkZero(a: Int, b: Int, c: Int, d: Int): Boolean =
+        c == 0 && d == 0 && ((a == 10 && b == 0) || (a == 172 && b == 16) || (a == 192 && b == 168) || (a == 169 && b == 254))
+
+    internal fun isEligibleLanBroadcastInterface(
+        name: String,
+        isUp: Boolean,
+        isLoopback: Boolean,
+        isPointToPoint: Boolean
+    ): Boolean = isUp && !isLoopback && !isPointToPoint && !SystemStatusHelper.isVpnInterfaceName(name)
 
     internal fun resolveDestinations(
         target: WolTarget,
         localIp: String,
-        interfaceBroadcasts: Collection<String> = discoverInterfaceBroadcasts()
+        interfaceBroadcasts: Collection<String>? = null,
+        allowLoopback: Boolean = false
     ): List<String> {
         val rawBcast = target.broadcastIp
-        if (rawBcast.any { it.code < 0x20 || it.code == 0x7F }) return emptyList()
+        if (WebRemoteProtocol.hasForbiddenTextChar(rawBcast)) return emptyList()
         val trimmedBcast = rawBcast.trim { it == ' ' }
         val isDefault = trimmedBcast.isEmpty() || trimmedBcast == WolTarget.DEFAULT_BROADCAST
+        if (!isDefault) {
+            return if (parseAllowedIpv4Bytes(trimmedBcast, allowLoopback) != null) listOf(trimmedBcast) else emptyList()
+        }
         val destinations = LinkedHashSet<String>()
-        if (isDefault) {
-            destinations.add(WolTarget.DEFAULT_BROADCAST)
-            CustomShortcuts.deriveSubnetBroadcast(localIp)
-                ?.takeIf { parseAllowedIpv4Bytes(it) != null }
-                ?.let { destinations.add(it) }
-            for (bcast in interfaceBroadcasts) {
-                val clean = bcast.trim { it == ' ' }
-                val bytes = parseAllowedIpv4Bytes(clean) ?: continue
-                if ((bytes[0].toInt() and 0xFF) != 127) {
-                    destinations.add(clean)
-                }
+        destinations.add(WolTarget.DEFAULT_BROADCAST)
+        val osBcasts = interfaceBroadcasts ?: discoverInterfaceBroadcasts()
+        var addedOsBcast = false
+        for (bcast in osBcasts) {
+            val clean = bcast.trim { it == ' ' }
+            if (clean == WolTarget.DEFAULT_BROADCAST) continue
+            val bytes = parseAllowedIpv4Bytes(clean, allowLoopback = false) ?: continue
+            if ((bytes[0].toInt() and 0xFF) != 127 && destinations.add(clean)) {
+                addedOsBcast = true
             }
-        } else {
-            if (parseAllowedIpv4Bytes(trimmedBcast) == null) return emptyList()
-            destinations.add(trimmedBcast)
-            CustomShortcuts.deriveSubnetBroadcast(localIp)
-                ?.takeIf { parseAllowedIpv4Bytes(it) != null }
-                ?.let { destinations.add(it) }
+        }
+        if (!addedOsBcast) {
+            deriveLanSubnetBroadcast(localIp, allowLoopback)?.let { destinations.add(it) }
         }
         return destinations.toList()
     }
 
-    private fun discoverInterfaceBroadcasts(): List<String> {
+    private fun deriveLanSubnetBroadcast(localIp: String, allowLoopback: Boolean): String? {
+        val raw = parseAllowedIpv4Bytes(localIp, allowLoopback) ?: return null
+        val a = raw[0].toInt() and 0xFF
+        val b = raw[1].toInt() and 0xFF
+        val c = raw[2].toInt() and 0xFF
+        val d = raw[3].toInt() and 0xFF
+        if (a !in 1..223 || (!allowLoopback && a == 127) || d !in 1..254 || isBaseLanNetworkZero(a, b, c, d)) return null
+        val derived = "$a.$b.$c.255"
+        return derived.takeIf { parseAllowedIpv4Bytes(it, allowLoopback) != null }
+    }
+
+    internal fun collectInterfaceBroadcasts(probes: List<() -> List<ByteArray?>>): List<String> {
         val out = LinkedHashSet<String>()
+        for (probe in probes) {
+            val addrs = try { probe() } catch (_: Throwable) { continue }
+            for (raw in addrs) {
+                if (raw != null && raw.size == 4 && WebRemoteProtocol.isAllowedLanBytes(raw) && (raw[0].toInt() and 0xFF) != 127) {
+                    out.add("${raw[0].toInt() and 0xFF}.${raw[1].toInt() and 0xFF}.${raw[2].toInt() and 0xFF}.${raw[3].toInt() and 0xFF}")
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    private fun discoverInterfaceBroadcasts(): List<String> {
+        val probes = ArrayList<() -> List<ByteArray?>>()
         try {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
             while (ifaces.hasMoreElements()) {
-                val ni = ifaces.nextElement() ?: continue
-                if (!ni.isUp || ni.isLoopback) continue
-                for (ia in ni.interfaceAddresses) {
-                    val b = ia.broadcast ?: continue
-                    val raw = b.address
-                    if (raw.size == 4 && LanWebRemoteServer.isAllowedLanBytes(raw) && (raw[0].toInt() and 0xFF) != 127) {
-                        out.add(
-                            "${raw[0].toInt() and 0xFF}.${raw[1].toInt() and 0xFF}." +
-                                "${raw[2].toInt() and 0xFF}.${raw[3].toInt() and 0xFF}"
-                        )
-                    }
+                val ni = try { ifaces.nextElement() } catch (_: Throwable) { null } ?: continue
+                probes.add {
+                    if (!isEligibleLanBroadcastInterface(ni.name.orEmpty(), ni.isUp, ni.isLoopback, ni.isPointToPoint)) emptyList()
+                    else ni.interfaceAddresses.map { it.broadcast?.address }
                 }
             }
         } catch (t: Throwable) {
             safeLogWarn("WoL interface broadcast scan failed", t)
         }
-        return out.toList()
+        return collectInterfaceBroadcasts(probes)
     }
 
     private fun safeLogWarn(msg: String, t: Throwable) {

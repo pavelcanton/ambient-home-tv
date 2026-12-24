@@ -1,5 +1,8 @@
 package com.will.ambienthome.model
 
+import java.nio.CharBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import kotlin.math.abs
 
 /**
@@ -11,8 +14,16 @@ object MiniQr {
     class Matrix(
         val version: Int,
         val size: Int,
-        private val modules: BooleanArray
+        modules: BooleanArray
     ) {
+        private val modules: BooleanArray = modules.copyOf()
+
+        init {
+            require(version in 1..40 && size == 17 + 4 * version && this.modules.size.toLong() == size.toLong() * size.toLong()) {
+                "Invalid QR matrix: version=$version size=$size modules=${this.modules.size}"
+            }
+        }
+
         fun get(x: Int, y: Int): Boolean =
             x in 0 until size && y in 0 until size && modules[y * size + x]
     }
@@ -30,7 +41,7 @@ object MiniQr {
     }
 
     fun encode(text: String): Matrix {
-        val payload = text.toByteArray(Charsets.UTF_8)
+        val payload = encodeUtf8Strict(text)
         val version = (1..4).firstOrNull { payload.size <= MAX_BYTE_CAPS[it] }
             ?: throw IllegalArgumentException("Payload exceeds QR v4-L capacity ($MAX_UTF8_BYTES bytes): ${payload.size}")
         val dataCw = buildDataCodewords(payload, DATA_CW_COUNTS[version])
@@ -61,6 +72,21 @@ object MiniQr {
         return Matrix(version = version, size = size, modules = bestModules)
     }
 
+    private fun encodeUtf8Strict(text: String): ByteArray {
+        if (text.length > MAX_UTF8_BYTES) {
+            throw IllegalArgumentException("Payload exceeds QR v4-L capacity ($MAX_UTF8_BYTES bytes)")
+        }
+        val enc = Charsets.UTF_8.newEncoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val bb = try {
+            enc.encode(CharBuffer.wrap(text))
+        } catch (e: CharacterCodingException) {
+            throw IllegalArgumentException("Invalid UTF-16 surrogate in QR payload", e)
+        }
+        return ByteArray(bb.remaining()).also { bb.get(it) }
+    }
+
     private fun buildDataCodewords(payload: ByteArray, dataCwCount: Int): ByteArray {
         val totalBits = dataCwCount * 8
         val bits = BooleanArray(totalBits)
@@ -86,6 +112,7 @@ object MiniQr {
     }
 
     internal fun computeReedSolomon(data: ByteArray, ecLen: Int): ByteArray {
+        require(ecLen in 1..255) { "Invalid Reed-Solomon ecLen: $ecLen" }
         val gen = rsGeneratorPoly(ecLen)
         val rem = IntArray(ecLen)
         for (b in data) {
@@ -98,6 +125,7 @@ object MiniQr {
     }
 
     internal fun rsGeneratorPoly(degree: Int): IntArray {
+        require(degree in 1..255) { "Invalid Reed-Solomon degree: $degree" }
         val res = IntArray(degree).apply { this[degree - 1] = 1 }
         var root = 1
         for (i in 0 until degree) {

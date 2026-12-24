@@ -1,33 +1,22 @@
 package com.will.ambienthome
 
+import android.Manifest
 import android.app.Activity
 import android.app.Dialog
-import android.os.Handler
-import android.os.SystemClock
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.*
 import android.widget.Toast
-import com.will.ambienthome.data.AudioDeviceObserver
-import com.will.ambienthome.data.LauncherStore
-import com.will.ambienthome.data.RootBridgeClient
-import com.will.ambienthome.data.SleepTimerController
-import com.will.ambienthome.data.SystemStatusHelper
-import com.will.ambienthome.data.WeatherClient
-import com.will.ambienthome.data.WolSender
-import com.will.ambienthome.model.BootAutoLaunch
-import com.will.ambienthome.model.LauncherState
-import com.will.ambienthome.model.NightMode
-import com.will.ambienthome.model.NightSchedule
-import com.will.ambienthome.model.QuickControlState
-import com.will.ambienthome.model.SystemStatus
-import com.will.ambienthome.model.UsbVolumeInfo
-import com.will.ambienthome.model.WeatherConfig
-import com.will.ambienthome.model.WeatherSnapshot
-import com.will.ambienthome.ui.FeatureDialogs
-import com.will.ambienthome.ui.TvDialogs
+import com.will.ambienthome.data.*
+import com.will.ambienthome.model.*
+import com.will.ambienthome.ui.*
+import java.io.File
+import java.util.Calendar
 
 /**
- * Координатор интерактивных фич главного экрана Ambient Home 3.0.2:
- * Quick Control Sheet, Погода (обновление раз в 45 мин при активном HOME + диалог),
- * Таймер сна, Web-пульт (URL+PIN), Wake-on-LAN и Wi-Fi-aware холодный автозапуск.
+ * Координатор интерактивных фич главного экрана Ambient Home 3.2.1:
+ * Quick Control Sheet, Погода (обновление раз в 45 мин / 15 мин backoff),
+ * Таймер сна, Web-пульт (URL+PIN + live refresh), Wake-on-LAN и холодный автозапуск.
  */
 internal class MainFeatureCoordinator(
     private val activity: Activity,
@@ -38,390 +27,562 @@ internal class MainFeatureCoordinator(
     private val host: Callbacks
 ) {
 
+    private companion object {
+        const val POST_RECONNECT_REFRESH_MS = 3_500L
+        const val WOL_COOLDOWN_MS = 1_500L
+    }
+
     enum class Action { QUICK_CONTROLS, WEATHER, SLEEP_PICKER, WOL }
-    enum class Event { AMBIENT_NOW, NEXT_WALLPAPER, WIDGETS_DIRTY, LAUNCH_PACKAGE }
+    enum class Event { AMBIENT_NOW, AUDIO_BLACKOUT, NEXT_WALLPAPER, WIDGETS_DIRTY, LAUNCH_PACKAGE, REFRESH_NETWORK }
 
     interface Callbacks {
         fun currentState(): LauncherState
         fun currentStatus(): SystemStatus
         fun isNightNow(): Boolean
         fun isBlackoutActive(): Boolean
+        fun currentDailyWallpaperFile(): File?
         fun onStateMutated(next: LauncherState, refreshApps: Boolean = false)
         fun showDialog(build: (() -> Unit) -> Dialog): Dialog?
         fun onEvent(event: Event, arg: String = "")
+        fun onOnlineDataNeeded() {}
     }
 
-    var weatherSnapshot: WeatherSnapshot? = null
-        private set
-    var bootBannerText: String = ""
-        private set
+    var weatherSnapshot: WeatherSnapshot? = null; private set
+    var bootBannerText: String = ""; private set
 
-    private val bootGen = GenerationGate()
-    private val weatherGuard = WeatherSyncGuard()
-    private val citySearchGen = GenerationGate()
+    private val bootGen = GenerationGate(); private val bootTracker = ColdBootLaunchTracker()
+    private val weatherGuard = WeatherSyncGuard(); private val citySearchGen = GenerationGate()
+    private val dialogProbeGen = GenerationGate(); private val wifiReconnectGen = GenerationGate()
+    private val ejectGate = CoalescedActionGate(); private val saveDailyGate = CoalescedActionGate()
+    private val wolGate = CoalescedActionGate(cooldownMs = WOL_COOLDOWN_MS)
 
-    private var bootPendingPkg: String = ""
-    private var bootPendingLabel: String = ""
-    private var bootWaitStartMs: Long = 0L
-    private var bootCountdownStartMs: Long = 0L
-    private var bootWaitingWifi: Boolean = false
-    private var resumed: Boolean = false
+    private var weatherSnapshotCfg: WeatherConfig? = null; private var lastWeatherFetchedElapsedMs: Long = 0L
+    private var lastWeatherFailureCfg: WeatherConfig? = null; private var lastWeatherFailureElapsedMs: Long = 0L
+    private var awaitingWebRemoteStatus: Boolean = false; private var awaitingNotifPermission: Boolean = false
+    private var autoStartNotifPrompted: Boolean = false
+    private var pendingWebRemoteStatus: LanWebRemoteService.ServerStatus? = null
+    private var ownedStatusListener: ((LanWebRemoteService.ServerStatus) -> Unit)? = null
+    private var ownedExactPermListener: ((Boolean) -> Unit)? = null; private var lastExactAlarmsGranted: Boolean? = null
+    private var activeWebRemoteDialog: Dialog? = null
+    private var bootPendingPkg: String = ""; private var bootPendingLabel: String = ""
+    private var bootWaitStartMs: Long = 0L; private var bootCountdownStartMs: Long = 0L
+    private var bootWaitingWifi: Boolean = false; private var resumed: Boolean = false
+
+    @Volatile internal var mainPoster: ((Runnable) -> Boolean)? = null; @Volatile internal var mainDelayedPoster: ((Runnable, Long) -> Boolean)? = null
+    @Volatile internal var mainCallbacksRemover: ((Runnable) -> Unit)? = null; @Volatile internal var elapsedClockMs: (() -> Long)? = null
+    @Volatile internal var uptimeClockMs: (() -> Long)? = null; @Volatile internal var bootIdReader: (() -> String)? = null
+    @Volatile internal var weatherFetcher: ((WeatherConfig, Boolean) -> WeatherClient.ForecastFetchResult)? = null
+    @Volatile internal var usbVolumesReader: ((Context) -> List<UsbVolumeInfo>)? = null
+    @Volatile internal var bridgeAvailabilityReader: ((Context) -> Boolean)? = null
+    @Volatile internal var pinEnsurer: (() -> String)? = null
+    @Volatile internal var wifiReconnector: ((Context) -> WifiActionResult)? = null
+    @Volatile internal var usbEjector: ((Context, String) -> RootBridgeClient.BridgeResult)? = null
+    @Volatile internal var storageSettingsOpener: ((Context) -> Boolean)? = null
+    @Volatile internal var wolSender: ((WolTarget, String) -> WolSender.WolResult)? = null
+    @Volatile internal var dailyWallpaperSaver: ((Context, File) -> File?)? = null
+    @Volatile internal var sdkIntProvider: (() -> Int)? = null; @Volatile internal var notifPermissionChecker: (() -> Boolean)? = null
+    @Volatile internal var notifPermissionRequester: ((Array<String>, Int) -> Unit)? = null
+    @Volatile internal var exactAlarmChecker: ((Context) -> Boolean)? = null; @Volatile internal var exactAlarmSettingsOpener: ((Context) -> Boolean)? = null
+    @Volatile internal var citySearcher: ((String) -> WeatherClient.CitySearchResult)? = null; @Volatile internal var webRemoteSync: ((Context, Boolean) -> Unit)? = null
+    @Volatile internal var webRemoteDialogUpdater: ((Dialog?, Boolean, String, String, String, String) -> Boolean)? = null
+    @Volatile internal var toastEmitter: ((String, Boolean) -> Unit)? = null; @Volatile internal var activityAliveCheck: (() -> Boolean)? = null
+    @Volatile internal var appContextProvider: (() -> Context)? = null; @Volatile internal var quickControlsDialogBuilder: ((QuickControlState, () -> Unit) -> Dialog)? = null
+    @Volatile internal var sleepPickerDialogBuilder: ((Boolean, () -> Unit) -> Dialog)? = null; @Volatile internal var webRemoteDialogBuilder: ((Boolean, String, String, String, String, () -> Unit) -> Dialog)? = null
 
     private val weatherRefreshTask = object : Runnable {
-        override fun run() {
-            if (!resumed) return
-            refreshWeatherIfDue(force = false)
-            mainHandler.postDelayed(this, WeatherClient.REFRESH_TTL_MS)
-        }
+        override fun run() { if (!resumed) return; refreshWeatherIfDue(force = false); scheduleNextWeatherRefresh() }
     }
+    private val postReconnectTask = Runnable { if (resumed && isActivityAlive()) host.onEvent(Event.REFRESH_NETWORK) }
 
     private val bootTickTask = object : Runnable {
         override fun run() {
-            if (!resumed || activity.isFinishing || activity.isDestroyed || bootPendingPkg.isEmpty()) return
-            if (host.isBlackoutActive()) {
-                cancelBootAutoLaunch()
-                return
-            }
-            val now = SystemClock.uptimeMillis()
+            if (!resumed || !isActivityAlive() || bootPendingPkg.isEmpty()) return
+            if (host.isBlackoutActive()) { cancelBootAutoLaunch(); return }
+            val now = nowUptimeMs()
             if (bootWaitingWifi) {
-                val online = host.currentStatus().isOnline
-                if (online || BootAutoLaunch.isWifiWaitTimedOut(now - bootWaitStartMs)) {
-                    bootWaitingWifi = false
-                    bootCountdownStartMs = now
+                if (host.currentStatus().isOnline || BootAutoLaunch.isWifiWaitTimedOut(now - bootWaitStartMs)) {
+                    bootWaitingWifi = false; bootCountdownStartMs = now
                 } else {
                     bootBannerText = BootAutoLaunch.bannerText(bootPendingLabel, 3, waitingWifi = true)
-                    host.onEvent(Event.WIDGETS_DIRTY)
-                    mainHandler.postDelayed(this, 600L)
-                    return
+                    host.onEvent(Event.WIDGETS_DIRTY); postMainDelayed(this, 600L); return
                 }
             }
             val rem = BootAutoLaunch.countdownRemainingSec(now - bootCountdownStartMs)
             if (rem <= 0) {
-                val pkg = bootPendingPkg
-                cancelBootAutoLaunch()
-                host.onEvent(Event.LAUNCH_PACKAGE, pkg)
-                return
+                val pkg = bootPendingPkg; cancelBootAutoLaunch(); host.onEvent(Event.LAUNCH_PACKAGE, pkg); return
             }
             bootBannerText = BootAutoLaunch.bannerText(bootPendingLabel, rem, waitingWifi = false)
-            host.onEvent(Event.WIDGETS_DIRTY)
-            mainHandler.postDelayed(this, 500L)
+            host.onEvent(Event.WIDGETS_DIRTY); postMainDelayed(this, 500L)
         }
     }
 
-    fun onResume() {
-        resumed = true
-        refreshWeatherIfDue(force = false)
-        mainHandler.removeCallbacks(weatherRefreshTask)
-        mainHandler.postDelayed(weatherRefreshTask, WeatherClient.REFRESH_TTL_MS)
+    fun onResume(forceWeather: Boolean = false) {
+        resumed = true; awaitingNotifPermission = false; attachExactPermListener()
+        val exactNow = try { checkExactAlarms(resolveAppContext()) } catch (_: Throwable) { true }
+        val prevExact = lastExactAlarmsGranted; lastExactAlarmsGranted = exactNow
+        if (prevExact == true && !exactNow && SleepTimerController.currentState().active) toast(SleepTimerController.exactAlarmDisclosure(false), long = true)
+        val pending = pendingWebRemoteStatus; pendingWebRemoteStatus = null
+        if (pending != null) {
+            onWebRemoteStatus(pending)
+        } else if (awaitingWebRemoteStatus) {
+            val err = LanWebRemoteService.lastStartError
+            if (LanWebRemoteService.isServerRunning || err.isNotEmpty()) {
+                onWebRemoteStatus(LanWebRemoteService.ServerStatus(LanWebRemoteService.isServerRunning, host.currentState().features.webRemote.port, err))
+            } else if (ownedStatusListener == null) attachOwnedStatusListener()
+        }
+        maybeRequestNotifPermission(explicitToggle = false); refreshWeatherIfDue(force = forceWeather); scheduleNextWeatherRefresh()
     }
 
+    internal fun onRequestPermissionsResult(requestCode: Int) { if (requestCode == REQ_NOTIF_PERM) awaitingNotifPermission = false }
+
     fun onPause() {
-        resumed = false
-        bootGen.invalidate()
-        citySearchGen.invalidate()
-        mainHandler.removeCallbacks(weatherRefreshTask)
-        mainHandler.removeCallbacks(bootTickTask)
-        bootPendingPkg = ""
-        bootBannerText = ""
+        resumed = false; detachExactPermListener()
+        if (!(awaitingNotifPermission && awaitingWebRemoteStatus)) { awaitingWebRemoteStatus = false; pendingWebRemoteStatus = null; detachOwnedStatusListener() }
+        if (bootPendingPkg.isEmpty()) bootTracker.onCheckAborted(); invalidateTransientState()
     }
 
     fun onDestroy() {
-        resumed = false
-        bootGen.invalidate()
-        weatherGuard.onDisabled()
-        citySearchGen.invalidate()
-        mainHandler.removeCallbacks(weatherRefreshTask)
-        mainHandler.removeCallbacks(bootTickTask)
-        bootPendingPkg = ""
-        bootBannerText = ""
+        resumed = false; awaitingNotifPermission = false; awaitingWebRemoteStatus = false; pendingWebRemoteStatus = null
+        activeWebRemoteDialog = null; detachOwnedStatusListener(); detachExactPermListener()
+        bootTracker.onCheckAborted(); weatherGuard.onDisabled(); invalidateTransientState()
     }
 
-    fun checkColdBootAutoLaunch(resolveLabel: (String) -> String) {
+    private fun invalidateTransientState() {
+        bootGen.invalidate(); citySearchGen.invalidate(); dialogProbeGen.invalidate(); wifiReconnectGen.invalidate()
+        ejectGate.invalidate(); saveDailyGate.invalidate(); wolGate.invalidate()
+        removeMainCallbacks(weatherRefreshTask); removeMainCallbacks(bootTickTask); removeMainCallbacks(postReconnectTask)
+        bootPendingPkg = ""; bootBannerText = ""
+    }
+
+    fun checkColdBootAutoLaunch(hasLoadedApps: Boolean = true, resolveLabel: (String) -> String) {
         val cfg = host.currentState().features.bootAutoLaunch
-        if (!cfg.enabled || cfg.packageName.isBlank()) return
-        val gen = bootGen.next()
-        ioRunner {
-            val bootId = SystemStatusHelper.readBootId()
-            if (!BootAutoLaunch.shouldTrigger(bootId, cfg)) return@ioRunner
-            mainHandler.post {
-                if (!resumed || activity.isFinishing || activity.isDestroyed || !bootGen.isCurrent(gen) || host.isBlackoutActive()) {
-                    return@post
-                }
-                val updated = store.updateFeatures { f ->
-                    f.copy(bootAutoLaunch = f.bootAutoLaunch.copy(lastHandledBootId = bootId))
-                }
-                host.onStateMutated(updated, refreshApps = false)
-                bootPendingPkg = cfg.packageName
-                bootPendingLabel = resolveLabel(cfg.packageName)
-                bootWaitStartMs = SystemClock.uptimeMillis()
-                bootWaitingWifi = !host.currentStatus().isOnline
-                bootCountdownStartMs = bootWaitStartMs
-                mainHandler.post(bootTickTask)
+        if (!bootTracker.shouldCheck(cfg.enabled, cfg.packageName, hasLoadedApps, resumed)) return
+        val token = bootTracker.beginCheck(); val gen = bootGen.next()
+        val submitted = try {
+            ioRunner {
+                try {
+                    val bootId = bootIdReader?.invoke() ?: SystemStatusHelper.readBootId()
+                    if (!BootAutoLaunch.shouldTrigger(bootId, cfg)) {
+                        if (!postMain { if (bootGen.isCurrent(gen)) bootTracker.onCheckNotDue(token) else bootTracker.onCheckAborted(token) }) {
+                            bootTracker.onCheckAborted(token)
+                        }
+                        return@ioRunner
+                    }
+                    val posted = postMain {
+                        val liveCfg = host.currentState().features.bootAutoLaunch
+                        val due = BootAutoLaunch.shouldTrigger(bootId, liveCfg)
+                        val canRun = isActivityAlive() && bootGen.isCurrent(gen) &&
+                            bootTracker.canStartCountdown(token, liveCfg.enabled, liveCfg.packageName, resumed, host.isBlackoutActive()) && due
+                        if (!canRun) {
+                            if (bootId.isNotEmpty() && liveCfg.lastHandledBootId == bootId) bootTracker.onCheckNotDue(token)
+                            else bootTracker.onCheckAborted(token)
+                            return@postMain
+                        }
+                        if (!bootTracker.onCountdownStarted(token)) return@postMain
+                        val (updated, stamped) = stampHandledBootId(bootId)
+                        host.onStateMutated(updated, refreshApps = false)
+                        val livePkg = updated.features.bootAutoLaunch.packageName
+                        if (!stamped || !updated.features.bootAutoLaunch.enabled || livePkg.isBlank()) return@postMain
+                        bootPendingPkg = livePkg; bootPendingLabel = resolveLabel(livePkg)
+                        bootWaitStartMs = nowUptimeMs(); bootWaitingWifi = !host.currentStatus().isOnline
+                        bootCountdownStartMs = bootWaitStartMs; postMain(bootTickTask)
+                    }
+                    if (!posted) bootTracker.onCheckAborted(token)
+                } catch (_: Throwable) { bootTracker.onCheckAborted(token) }
             }
+        } catch (_: Throwable) { false }
+        if (!submitted) bootTracker.onCheckAborted(token)
+    }
+
+    private fun stampHandledBootId(bootId: String): Pair<LauncherState, Boolean> {
+        var stamped = false
+        val next = store.updateFeatures { f ->
+            if (!BootAutoLaunch.shouldTrigger(bootId, f.bootAutoLaunch)) f
+            else { stamped = true; f.copy(bootAutoLaunch = f.bootAutoLaunch.copy(lastHandledBootId = bootId)) }
         }
+        return next to stamped
     }
 
     fun cancelBootAutoLaunch(): Boolean {
         if (bootPendingPkg.isEmpty()) return false
-        bootGen.invalidate()
-        bootPendingPkg = ""
-        bootBannerText = ""
-        mainHandler.removeCallbacks(bootTickTask)
+        bootTracker.onUserCancelled(); bootGen.invalidate()
+        bootPendingPkg = ""; bootBannerText = ""; removeMainCallbacks(bootTickTask)
         host.onEvent(Event.WIDGETS_DIRTY)
         return true
     }
 
-    fun perform(action: Action) {
-        when (action) {
-            Action.QUICK_CONTROLS -> openQuickControls()
-            Action.WEATHER -> openWeatherDialog()
-            Action.SLEEP_PICKER -> openSleepPicker()
-            Action.WOL -> triggerWol()
-        }
+    fun perform(action: Action) = when (action) {
+        Action.QUICK_CONTROLS -> openQuickControls()
+        Action.WEATHER -> openWeatherDialog()
+        Action.SLEEP_PICKER -> openSleepPicker()
+        Action.WOL -> triggerWol()
     }
 
-    fun refreshWeatherIfDue(force: Boolean) {
+    private fun scheduleNextWeatherRefresh() {
+        removeMainCallbacks(weatherRefreshTask)
         val cfg = host.currentState().features.weather
-        if (!cfg.isConfigured) {
-            weatherGuard.onDisabled()
-            if (weatherSnapshot != null) {
-                weatherSnapshot = null
-                host.onEvent(Event.WIDGETS_DIRTY)
-            }
-            return
-        }
+        if (!resumed || !cfg.isConfigured) return
+        val now = nowElapsedMs()
+        val fallback = computeNextWeatherRefreshDelayMs(WeatherClient.REFRESH_TTL_MS, if (weatherSnapshotCfg == cfg) lastWeatherFetchedElapsedMs else 0L, now)
+        postMainDelayed(weatherRefreshTask, resolveWeatherRefreshDelayMs(cfg, now, lastWeatherFailureElapsedMs, lastWeatherFailureCfg, fallback))
+    }
+
+    private fun clearDisabledWeatherState(notifyWidgets: Boolean) {
+        weatherGuard.onDisabled(); removeMainCallbacks(weatherRefreshTask)
+        val hadSnap = weatherSnapshot != null
+        weatherSnapshot = null; weatherSnapshotCfg = null
+        lastWeatherFetchedElapsedMs = 0L; lastWeatherFailureElapsedMs = 0L; lastWeatherFailureCfg = null
+        if (notifyWidgets && hadSnap) host.onEvent(Event.WIDGETS_DIRTY)
+    }
+
+    fun refreshWeatherIfDue(force: Boolean) = refreshWeatherIfDue(force, userInitiated = false)
+
+    fun refreshWeatherIfDue(force: Boolean, userInitiated: Boolean) {
+        val cfg = host.currentState().features.weather
+        if (!cfg.isConfigured) { clearDisabledWeatherState(notifyWidgets = true); return }
         val cached = WeatherClient.getCached(cfg)
         if (cached != null) {
-            if (weatherSnapshot != cached) {
-                weatherSnapshot = cached
-                host.onEvent(Event.WIDGETS_DIRTY)
+            if (weatherSnapshot != cached || weatherSnapshotCfg != cfg) { weatherSnapshot = cached; weatherSnapshotCfg = cfg; host.onEvent(Event.WIDGETS_DIRTY) }
+        } else {
+            val snapCfg = weatherSnapshotCfg
+            if (weatherGuard.shouldEvictCachedOnSwitch(weatherSnapshot?.cityName, cfg, false, snapCfg?.latitude ?: Double.NaN, snapCfg?.longitude ?: Double.NaN)) {
+                weatherSnapshot = null; weatherSnapshotCfg = null; host.onEvent(Event.WIDGETS_DIRTY)
             }
-        } else if (weatherGuard.shouldEvictCachedOnSwitch(weatherSnapshot?.cityName, cfg, hasCacheHit = false)) {
-            weatherSnapshot = null
-            host.onEvent(Event.WIDGETS_DIRTY)
         }
-        if (!force && !WeatherClient.isStale(cfg)) return
+        val nowMs = nowElapsedMs()
+        if (!force && (!WeatherClient.isStale(cfg, nowMs) || WeatherClient.isInFailureBackoff(cfg, nowMs))) return
+        if (userInitiated) toast("Обновление погоды…")
         val token = weatherGuard.beginFetch()
-        netRunner {
-            val fresh = WeatherClient.fetchForecast(cfg, force = force)
-            mainHandler.post {
-                if (activity.isFinishing || activity.isDestroyed) return@post
-                if (!weatherGuard.canApplyResult(token, cfg, host.currentState().features.weather)) return@post
-                if (fresh != null) {
-                    weatherSnapshot = fresh
-                    host.onEvent(Event.WIDGETS_DIRTY)
+        val submitted = try {
+            netRunner {
+                val res = weatherFetcher?.invoke(cfg, force) ?: WeatherClient.fetchForecastDetailed(cfg, force)
+                postMain {
+                    if (!isActivityAlive() || !weatherGuard.canApplyResult(token, cfg, host.currentState().features.weather)) return@postMain
+                    when {
+                        res.isFresh && res.snapshot != null -> {
+                            weatherSnapshot = res.snapshot; weatherSnapshotCfg = cfg
+                            lastWeatherFetchedElapsedMs = nowElapsedMs(); lastWeatherFailureElapsedMs = 0L; lastWeatherFailureCfg = null
+                            scheduleNextWeatherRefresh(); host.onEvent(Event.WIDGETS_DIRTY)
+                            if (userInitiated) toast("Погода обновлена")
+                        }
+                        res.failureReason == WeatherClient.ForecastFailureReason.NONE -> {
+                            if (res.snapshot != null && (weatherSnapshot != res.snapshot || weatherSnapshotCfg != cfg)) {
+                                weatherSnapshot = res.snapshot; weatherSnapshotCfg = cfg; host.onEvent(Event.WIDGETS_DIRTY)
+                            }
+                            if (userInitiated && res.snapshot != null) toast("Погода актуальна")
+                        }
+                        else -> {
+                            if (res.snapshot != null && weatherSnapshot == null) { weatherSnapshot = res.snapshot; weatherSnapshotCfg = cfg; host.onEvent(Event.WIDGETS_DIRTY) }
+                            if (res.failureReason != WeatherClient.ForecastFailureReason.BACKOFF) {
+                                lastWeatherFailureElapsedMs = nowElapsedMs(); lastWeatherFailureCfg = cfg
+                            }
+                            scheduleNextWeatherRefresh()
+                            if (res.failureReason != WeatherClient.ForecastFailureReason.CANCELLED &&
+                                res.failureReason != WeatherClient.ForecastFailureReason.NOT_CONFIGURED &&
+                                res.failureReason != WeatherClient.ForecastFailureReason.BACKOFF
+                            ) host.onOnlineDataNeeded()
+                            if (userInitiated) toast(res.errorMessageRu.ifEmpty { "Не удалось обновить погоду" })
+                        }
+                    }
                 }
             }
+        } catch (_: Throwable) { false }
+        if (!submitted) {
+            lastWeatherFailureElapsedMs = nowElapsedMs(); lastWeatherFailureCfg = cfg
+            scheduleNextWeatherRefresh(); host.onOnlineDataNeeded()
+            if (userInitiated) toast("Не удалось обновить погоду")
         }
     }
 
-    private fun triggerWol() {
-        val target = host.currentState().features.wol
-        val localIp = host.currentStatus().ip
+    internal fun triggerWol() {
+        val token = wolGate.tryBegin(nowElapsedMs()); if (token == 0L) return
+        val target = host.currentState().features.wol; val localIp = host.currentStatus().ip
+        val submitted = try {
+            netRunner {
+                val res = try { wolSender?.invoke(target, localIp) ?: WolSender.send(target, localIp) } catch (_: Throwable) { WolSender.WolResult(false, "Не удалось отправить WOL") }
+                if (!postMain { if (wolGate.finish(token, nowElapsedMs()) && resumed && isActivityAlive()) toast(res.message) }) wolGate.abort(token)
+            }
+        } catch (_: Throwable) { false }
+        if (!submitted) wolGate.abort(token)
+    }
+
+    internal fun openQuickControls() {
+        val gen = dialogProbeGen.next(); val appCtx = resolveAppContext()
+        val initialPin = host.currentState().features.webRemote.pin
         ioRunner {
-            val res = WolSender.send(target, localIp)
-            mainHandler.post { toast(res.message) }
-        }
-    }
-
-    private fun openQuickControls() {
-        val st = host.currentState()
-        val pin = st.features.webRemote.pin.ifBlank { LanWebRemoteService.ensurePinGenerated(store) }
-        val sleep = SleepTimerController.currentState()
-        val qc = QuickControlState(
-            nightActive = host.isNightNow(),
-            nightLabel = NightSchedule.describeStatus(st.features.night, host.isNightNow()),
-            sleepLabel = formatSleepLabel(sleep),
-            webRemoteEnabled = st.features.webRemote.enabled,
-            webRemoteUrl = formatWebRemoteUrl(host.currentStatus().ip, st.features.webRemote.port),
-            webRemotePin = pin,
-            usbVolumes = AudioDeviceObserver.listExternalUsbVolumes(activity.applicationContext)
-        )
-        host.showDialog { onDismiss ->
-            TvDialogs.showQuickControls(
-                ctx = activity,
-                state = qc,
-                onDismiss = onDismiss,
-                listener = object : TvDialogs.QuickControlsListener {
-                    override fun onAmbientNow() = host.onEvent(Event.AMBIENT_NOW)
-                    override fun onNextWallpaper() = host.onEvent(Event.NEXT_WALLPAPER)
-                    override fun onToggleNight() = toggleNightMode()
-                    override fun onOpenSleepTimer() = openSleepPicker()
-                    override fun onOpenWebRemote() = openWebRemoteDialog()
-                    override fun onReconnectWifi() = reconnectWifi()
-                    override fun onEjectUsb(vol: UsbVolumeInfo) = ejectUsb(vol)
+            val ensuredPin = if (isValidWebRemotePin(initialPin)) initialPin else (pinEnsurer?.invoke() ?: LanWebRemoteService.ensurePinGenerated(store))
+            val usbVolumes = usbVolumesReader?.invoke(appCtx) ?: AudioDeviceObserver.listExternalUsbVolumes(appCtx)
+            val exactOk = checkExactAlarms(appCtx)
+            postMain {
+                if (!resumed || !isActivityAlive() || !dialogProbeGen.isCurrent(gen)) return@postMain
+                lastExactAlarmsGranted = exactOk
+                val st = syncMergedPin(host.currentState(), ensuredPin); val sleep = SleepTimerController.currentState()
+                val qc = QuickControlState(
+                    nightLabel = NightSchedule.describeStatus(st.features.night, host.isNightNow()), sleepLabel = formatSleepLabel(sleep, exactOk),
+                    webRemoteEnabled = st.features.webRemote.enabled, webRemoteUrl = formatWebRemoteUrl(host.currentStatus().ip, st.features.webRemote.port),
+                    webRemotePin = mergeEnsuredPin(st.features.webRemote.pin, ensuredPin),
+                    usbVolumes = usbVolumes, wallpaperLocked = st.appearance.wallpaperLocked, canSaveDailyToCustom = host.currentDailyWallpaperFile() != null,
+                    webRemoteError = if (!LanWebRemoteService.isServerRunning) LanWebRemoteService.lastStartError else ""
+                )
+                host.showDialog { onDismiss ->
+                    quickControlsDialogBuilder?.invoke(qc, onDismiss) ?: TvDialogs.showQuickControls(
+                        ctx = activity, state = qc, onDismiss = onDismiss,
+                        listener = object : TvDialogs.QuickControlsListener {
+                            override fun onAmbientNow() = host.onEvent(Event.AMBIENT_NOW)
+                            override fun onAudioBlackout() = host.onEvent(Event.AUDIO_BLACKOUT)
+                            override fun onNextWallpaper() = host.onEvent(Event.NEXT_WALLPAPER)
+                            override fun onToggleWallpaperLock(): Boolean = toggleWallpaperLock()
+                            override fun onSaveDailyToCustom(onResult: (Boolean) -> Unit) = saveDailyWallpaper(onResult)
+                            override fun onToggleNight(): Boolean = toggleNightMode()
+                            override fun onOpenSleepTimer() = openSleepPicker()
+                            override fun onOpenWebRemote() = openWebRemoteDialog()
+                            override fun onReconnectWifi() = reconnectWifi()
+                            override fun onEjectUsb(vol: UsbVolumeInfo) = ejectUsb(vol)
+                        }
+                    )
                 }
-            )
+            }
         }
     }
 
     private fun openWeatherDialog() {
-        val snap = weatherSnapshot
-        if (snap == null) {
-            openCityPicker()
-            return
-        }
+        dialogProbeGen.invalidate()
+        val snap = weatherSnapshot ?: run { openCityPicker(); return }
         host.showDialog { onDismiss ->
-            FeatureDialogs.showWeatherForecast(
-                ctx = activity,
-                snap = snap,
-                onRefresh = { refreshWeatherIfDue(force = true) },
-                onChangeCity = { openCityPicker() },
-                onDismiss = onDismiss
-            )
+            WeatherForecastDialog.show(activity, snap, { refreshWeatherIfDue(force = true, userInitiated = true) }, { openCityPicker() }, onDismiss)
         }
     }
 
-    private fun openSleepPicker() {
-        val st = host.currentState()
-        val appCtx = activity.applicationContext
-        host.showDialog { onDismiss ->
-            FeatureDialogs.showSleepTimerPicker(
-                ctx = activity,
-                current = SleepTimerController.currentState(),
-                hdmiOffEnabled = st.features.sleepHdmiOff,
-                bridgeAvailable = RootBridgeClient.isAvailable(appCtx),
-                onPickMinutes = { mins ->
-                    SleepTimerController.startTimer(appCtx, mins)
-                    toast(if (mins > 0) "Таймер сна: $mins мин" else "Таймер сна выключен")
-                },
-                onToggleHdmiOff = {
-                    val next = store.updateFeatures { it.copy(sleepHdmiOff = !it.sleepHdmiOff) }
-                    host.onStateMutated(next)
-                    openSleepPicker()
-                },
-                onDismiss = onDismiss
-            )
+    internal fun openSleepPicker() {
+        val gen = dialogProbeGen.next(); val appCtx = resolveAppContext()
+        ioRunner {
+            val bridgeOk = bridgeAvailabilityReader?.invoke(appCtx) ?: RootBridgeClient.isAvailable(appCtx)
+            val exactOk = checkExactAlarms(appCtx)
+            postMain {
+                if (!resumed || !isActivityAlive() || !dialogProbeGen.isCurrent(gen)) return@postMain
+                lastExactAlarmsGranted = exactOk
+                val st = host.currentState(); val notice = SleepTimerController.exactAlarmDisclosure(exactOk)
+                host.showDialog { onDismiss ->
+                    sleepPickerDialogBuilder?.invoke(bridgeOk, onDismiss) ?: showSharedSleepPickerDialog(
+                        activity, appCtx, store, st.features.sleepHdmiOff, bridgeOk, exactOk, notice, onDismiss,
+                        { host.onStateMutated(it) }, { openSleepPicker() }, { openExactAlarmSettingsSafe() }, { toast(it) }, null
+                    )
+                }
+            }
         }
     }
 
     private fun openCityPicker() {
-        val cur = host.currentState().features.weather.cityName
+        dialogProbeGen.invalidate(); val cur = host.currentState().features.weather.cityName
         host.showDialog { onDismiss ->
             FeatureDialogs.showCityPicker(
-                ctx = activity,
-                presets = WeatherClient.RU_CITY_PRESETS,
-                currentCity = cur,
-                onPick = { city ->
-                    citySearchGen.invalidate()
-                    val next = store.updateFeatures { it.copy(weather = WeatherConfig(city.name, city.lat, city.lon)) }
-                    host.onStateMutated(next)
-                    refreshWeatherIfDue(force = true)
-                },
+                ctx = activity, presets = WeatherClient.RU_CITY_PRESETS, currentCity = cur,
+                onPick = { city -> citySearchGen.invalidate(); host.onStateMutated(store.updateFeatures { it.copy(weather = WeatherConfig(city.name, city.lat, city.lon)) }); refreshWeatherIfDue(force = true) },
                 onSearchPrompt = { openCitySearchInput() },
-                onDisable = {
-                    citySearchGen.invalidate()
-                    weatherGuard.onDisabled()
-                    weatherSnapshot = null
-                    val next = store.updateFeatures { it.copy(weather = WeatherConfig()) }
-                    host.onStateMutated(next)
-                },
+                onDisable = { citySearchGen.invalidate(); clearDisabledWeatherState(notifyWidgets = false); host.onStateMutated(store.updateFeatures { it.copy(weather = WeatherConfig()) }) },
                 onDismiss = onDismiss
             )
         }
     }
 
     private fun openCitySearchInput() {
+        dialogProbeGen.invalidate()
         host.showDialog { onDismiss ->
-            FeatureDialogs.showTextInput(
-                ctx = activity,
-                title = "Поиск города (Open-Meteo)",
-                hint = "Например: Москва или Казань",
-                initialValue = host.currentState().features.weather.cityName,
-                onSubmit = { raw ->
-                    val query = validateCitySearchQuery(raw)
-                    if (query == null) {
-                        toast("Введите минимум 2 символа")
-                        return@showTextInput
-                    }
-                    toast("Поиск города…")
-                    val searchToken = citySearchGen.next()
-                    netRunner {
-                        val found = WeatherClient.searchCity(query).firstOrNull()
-                        mainHandler.post {
-                            if (!resumed || activity.isFinishing || activity.isDestroyed || !citySearchGen.isCurrent(searchToken)) {
-                                return@post
-                            }
-                            if (found != null) {
-                                val next = store.updateFeatures {
-                                    it.copy(weather = WeatherConfig(found.name, found.lat, found.lon))
-                                }
-                                host.onStateMutated(next)
-                                refreshWeatherIfDue(force = true)
-                                toast("Выбран город: ${found.name}")
-                            } else {
-                                toast("Город не найден")
-                            }
-                        }
-                    }
-                },
-                onDismiss = onDismiss
-            )
+            FeatureDialogs.showTextInput(activity, "Поиск города", "Например: Москва или Казань", host.currentState().features.weather.cityName, { raw -> searchCityAsync(raw) }, onDismiss)
         }
     }
 
-    private fun openWebRemoteDialog() {
-        val st = host.currentState()
-        val pin = st.features.webRemote.pin.ifBlank { LanWebRemoteService.ensurePinGenerated(store) }
-        val url = formatWebRemoteUrl(host.currentStatus().ip, st.features.webRemote.port)
-        host.showDialog { onDismiss ->
-            FeatureDialogs.showWebRemoteInfo(
-                ctx = activity,
-                enabled = st.features.webRemote.enabled,
-                url = url,
-                pin = pin,
-                onToggleEnabled = {
-                    val next = store.updateFeatures { f ->
-                        f.copy(webRemote = f.webRemote.copy(enabled = !f.webRemote.enabled))
-                    }
-                    LanWebRemoteService.syncRunning(activity.applicationContext, next.features.webRemote.enabled)
-                    host.onStateMutated(next)
-                    toast(if (next.features.webRemote.enabled) "Web-пульт включён" else "Web-пульт выключен")
-                    openWebRemoteDialog()
-                },
-                onRotatePin = {
-                    val newPin = LauncherStore.generatePin()
-                    val next = store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(pin = newPin)) }
-                    host.onStateMutated(next)
-                    toast("Новый PIN: $newPin")
-                    openWebRemoteDialog()
-                },
-                onDismiss = onDismiss
-            )
-        }
-    }
-
-    private fun toggleNightMode() {
-        val next = store.updateFeatures { f ->
-            val target = if (host.isNightNow()) NightMode.OFF else NightMode.ON
-            f.copy(night = f.night.copy(mode = target))
-        }
-        host.onStateMutated(next)
-    }
-
-    private fun reconnectWifi() {
-        ioRunner {
-            val res = SystemStatusHelper.softReconnectWifi(activity.applicationContext)
-            mainHandler.post { toast(res.message) }
-        }
-    }
-
-    private fun ejectUsb(vol: UsbVolumeInfo) {
-        ioRunner {
-            val res = RootBridgeClient.sendEject(activity.applicationContext, vol.id)
-            mainHandler.post {
-                if (!resumed || activity.isFinishing || activity.isDestroyed) return@post
-                if (res.ok) toast("USB безопасно извлечён: ${vol.label}")
-                else AudioDeviceObserver.openStorageSettings(activity)
+    internal fun searchCityAsync(raw: String) {
+        val query = validateCitySearchQuery(raw) ?: run { toast("Введите минимум 2 символа"); return }
+        toast("Поиск города…"); val searchToken = citySearchGen.next()
+        netRunner {
+            val res = citySearcher?.invoke(query) ?: WeatherClient.searchCityDetailed(query)
+            postMain {
+                if (!resumed || !isActivityAlive() || !citySearchGen.isCurrent(searchToken)) return@postMain
+                applyCitySearchResult(query, res, store, { host.onStateMutated(it) }, { toast(it) }) { refreshWeatherIfDue(force = true) }
             }
         }
     }
 
-    private fun toast(msg: String) {
-        if (!resumed || activity.isFinishing || activity.isDestroyed) return
-        try {
-            Toast.makeText(activity.applicationContext, msg, Toast.LENGTH_SHORT).show()
-        } catch (_: Throwable) {
+    internal fun openWebRemoteDialog() {
+        val st = host.currentState()
+        if (isValidWebRemotePin(st.features.webRemote.pin)) { dialogProbeGen.invalidate(); showWebRemoteDialogWithPin(st, st.features.webRemote.pin); return }
+        val gen = dialogProbeGen.next()
+        ioRunner {
+            val ensuredPin = pinEnsurer?.invoke() ?: LanWebRemoteService.ensurePinGenerated(store)
+            postMain {
+                if (!resumed || !isActivityAlive() || !dialogProbeGen.isCurrent(gen)) return@postMain
+                val synced = syncMergedPin(host.currentState(), ensuredPin)
+                showWebRemoteDialogWithPin(synced, mergeEnsuredPin(synced.features.webRemote.pin, ensuredPin))
+            }
         }
     }
+
+    private fun showWebRemoteDialogWithPin(st: LauncherState, pin: String) {
+        val url = formatWebRemoteUrl(host.currentStatus().ip, st.features.webRemote.port)
+        val ssid = host.currentStatus().ssid; val startErr = if (!LanWebRemoteService.isServerRunning) LanWebRemoteService.lastStartError else ""
+        val shown = showTrackedDialog({ activeWebRemoteDialog }, { activeWebRemoteDialog = it }, { host.showDialog(it) }) { wrappedDismiss ->
+            webRemoteDialogBuilder?.invoke(st.features.webRemote.enabled, url, pin, ssid, startErr, wrappedDismiss) ?: FeatureDialogs.showWebRemoteInfo(
+                ctx = activity, enabled = st.features.webRemote.enabled, url = url, pin = pin, ssid = ssid, startError = startErr,
+                onToggleEnabled = { toggleWebRemoteFromDialog() },
+                onRotatePin = { val newPin = LauncherStore.generatePin(); host.onStateMutated(store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(pin = newPin)) }); toast("Новый PIN: $newPin"); openWebRemoteDialog() },
+                onDismiss = wrappedDismiss, onOpenWifiSettings = { AppRepository.openWifiSettings(activity) }
+            )
+        }
+        if (shown != null && st.features.webRemote.enabled && !LanWebRemoteService.isServerRunning && startErr.isEmpty() && ownedStatusListener == null) {
+            awaitingWebRemoteStatus = true; attachOwnedStatusListener()
+        }
+    }
+
+    internal fun toggleWebRemoteFromDialog() {
+        val next = store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = !f.webRemote.enabled)) }
+        if (next.features.webRemote.enabled) {
+            maybeRequestNotifPermission(explicitToggle = true, webRemoteEnabled = true)
+            awaitingWebRemoteStatus = true; pendingWebRemoteStatus = null; attachOwnedStatusListener()
+        } else {
+            awaitingWebRemoteStatus = false; awaitingNotifPermission = false; pendingWebRemoteStatus = null; detachOwnedStatusListener()
+        }
+        webRemoteSync?.invoke(resolveAppContext(), next.features.webRemote.enabled) ?: LanWebRemoteService.syncRunning(resolveAppContext(), next.features.webRemote.enabled)
+        host.onStateMutated(next)
+        toast(if (next.features.webRemote.enabled) "Запуск Web-пульта…" else "Web-пульт выключен")
+        openWebRemoteDialog()
+    }
+
+    internal fun maybeRequestNotifPermission(explicitToggle: Boolean, webRemoteEnabled: Boolean = host.currentState().features.webRemote.enabled) {
+        val sdk = sdkIntProvider?.invoke() ?: Build.VERSION.SDK_INT; if (sdk < 33) return
+        val granted = try { notifPermissionChecker?.invoke() ?: (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) } catch (_: Throwable) { true }
+        if (!shouldRequestNotifPermissionForWebRemote(sdk, webRemoteEnabled, granted, autoStartNotifPrompted, host.isBlackoutActive(), explicitToggle)) return
+        autoStartNotifPrompted = true; awaitingNotifPermission = true
+        val perms = arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+        try { notifPermissionRequester?.invoke(perms, REQ_NOTIF_PERM) ?: activity.requestPermissions(perms, REQ_NOTIF_PERM) }
+        catch (t: Throwable) { awaitingNotifPermission = false; logAppWarn("requestPermissions(POST_NOTIFICATIONS) failed", t) }
+    }
+
+    internal fun toggleNightMode(): Boolean {
+        val cal = Calendar.getInstance()
+        val hour = cal.get(Calendar.HOUR_OF_DAY); val minute = cal.get(Calendar.MINUTE)
+        var enabledNow = false
+        val next = store.updateFeatures { f ->
+            val target = if (NightSchedule.isNightActive(hour, minute, f.night)) NightMode.OFF else NightMode.ON
+            enabledNow = (target == NightMode.ON)
+            f.copy(night = f.night.copy(mode = target))
+        }
+        host.onStateMutated(next)
+        toast(if (enabledNow) "Ночной кино-режим включён" else "Ночной кино-режим выключен")
+        return enabledNow
+    }
+
+    private fun toggleWallpaperLock(): Boolean {
+        val next = store.updateAppearance { it.copy(wallpaperLocked = !it.wallpaperLocked) }
+        host.onStateMutated(next)
+        toast(if (next.appearance.wallpaperLocked) "Автосмена обоев на паузе" else "Автосмена обоев возобновлена")
+        return next.appearance.wallpaperLocked
+    }
+
+    internal fun saveDailyWallpaper(onResult: (Boolean) -> Unit = {}) {
+        val file = host.currentDailyWallpaperFile() ?: run { onResult(false); return }
+        val token = saveDailyGate.tryBegin(nowElapsedMs()); if (token == 0L) { onResult(false); return }
+        val appCtx = resolveAppContext()
+        val submitted = try {
+            ioRunner {
+                val saved = try { dailyWallpaperSaver?.invoke(appCtx, file) ?: WallpaperRepository.saveDailyToCustom(appCtx, file) } catch (_: Throwable) { null }
+                val posted = postMain {
+                    if (!saveDailyGate.finish(token, nowElapsedMs())) { onResult(false); return@postMain }
+                    if (resumed && isActivityAlive()) toast(if (saved != null) "Фото дня сохранено в «Свои обои»" else "Не удалось сохранить фото дня")
+                    onResult(saved != null)
+                }
+                if (!posted) saveDailyGate.abort(token)
+            }
+        } catch (_: Throwable) { false }
+        if (!submitted) { saveDailyGate.abort(token); onResult(false) }
+    }
+
+    internal fun reconnectWifi() {
+        toast("Переподключение Wi-Fi…"); val gen = wifiReconnectGen.next()
+        removeMainCallbacks(postReconnectTask); val appCtx = resolveAppContext()
+        ioRunner {
+            val res = wifiReconnector?.invoke(appCtx) ?: SystemStatusHelper.softReconnectWifi(appCtx)
+            postMain {
+                if (!resumed || !isActivityAlive() || !wifiReconnectGen.isCurrent(gen)) return@postMain
+                toast(res.message, long = true); removeMainCallbacks(postReconnectTask)
+                postMainDelayed(postReconnectTask, POST_RECONNECT_REFRESH_MS)
+            }
+        }
+    }
+
+    internal fun ejectUsb(vol: UsbVolumeInfo) {
+        val token = ejectGate.tryBegin(nowElapsedMs()); if (token == 0L) return
+        val appCtx = resolveAppContext()
+        val submitted = try {
+            ioRunner {
+                val res = try { usbEjector?.invoke(appCtx, vol.id) ?: RootBridgeClient.sendEject(appCtx, vol.id) } catch (_: Throwable) { RootBridgeClient.BridgeResult(false, "eject_failed") }
+                val posted = postMain {
+                    if (!ejectGate.finish(token, nowElapsedMs()) || !resumed || !isActivityAlive()) return@postMain
+                    if (res.ok) toast("USB безопасно извлечён: ${vol.label}")
+                    else if (!(storageSettingsOpener?.invoke(activity) ?: AudioDeviceObserver.openStorageSettings(activity))) toast("Не удалось открыть настройки хранилища")
+                }
+                if (!posted) ejectGate.abort(token)
+            }
+        } catch (_: Throwable) { false }
+        if (!submitted) ejectGate.abort(token)
+    }
+
+    internal fun onWebRemoteStatus(st: LanWebRemoteService.ServerStatus) {
+        if (!awaitingWebRemoteStatus || !isActivityAlive()) return
+        val cur = host.currentState().features.webRemote
+        if (isTransientStoppedWebRemoteStatus(cur.enabled, st)) return
+        val err = if (st.running) "" else st.error
+        val dlg = activeWebRemoteDialog
+        if (dlg != null) {
+            val rebound = webRemoteDialogUpdater?.invoke(dlg, cur.enabled, formatWebRemoteUrl(host.currentStatus().ip, cur.port), cur.pin, host.currentStatus().ssid, err)
+                ?: FeatureDialogs.updateWebRemoteInfo(dlg, cur.enabled, formatWebRemoteUrl(host.currentStatus().ip, cur.port), cur.pin, host.currentStatus().ssid, err)
+            if (!rebound && resumed && err.isNotEmpty()) openWebRemoteDialog()
+        }
+        if (!resumed) { pendingWebRemoteStatus = st; return }
+        awaitingWebRemoteStatus = false; pendingWebRemoteStatus = null; detachOwnedStatusListener()
+        if (st.running) toast("Web-пульт запущен (:${st.port})")
+        else if (st.error.isNotEmpty()) toast("Web-пульт: ${st.error}", long = true)
+    }
+
+    private fun attachOwnedStatusListener() { val l: (LanWebRemoteService.ServerStatus) -> Unit = { st -> postMain { onWebRemoteStatus(st) } }; ownedStatusListener = l; WebRemoteStatusSlot.attach(l) }
+    private fun detachOwnedStatusListener() { val old = ownedStatusListener ?: return; ownedStatusListener = null; WebRemoteStatusSlot.detach(old) }
+    private fun checkExactAlarms(appCtx: Context): Boolean = exactAlarmChecker?.invoke(appCtx) ?: SleepTimerController.canScheduleExactAlarms(appCtx)
+    private fun openExactAlarmSettingsSafe(): Boolean = exactAlarmSettingsOpener?.invoke(activity) ?: SleepTimerController.openExactAlarmSettings(activity)
+    private fun onExactAlarmPermChanged(granted: Boolean) {
+        if (!resumed || !isActivityAlive()) return
+        lastExactAlarmsGranted = granted
+        if (!granted && SleepTimerController.currentState().active) toast(SleepTimerController.exactAlarmDisclosure(false), long = true)
+        host.onEvent(Event.WIDGETS_DIRTY)
+    }
+    private fun attachExactPermListener() {
+        if (ownedExactPermListener != null) return
+        val l: (Boolean) -> Unit = { g -> postMain { onExactAlarmPermChanged(g) } }
+        ownedExactPermListener = l; ExactAlarmPermSlot.attach(l)
+    }
+    private fun detachExactPermListener() { val old = ownedExactPermListener ?: return; ownedExactPermListener = null; ExactAlarmPermSlot.detach(old) }
+
+    private fun syncMergedPin(st: LauncherState, ensuredPin: String): LauncherState {
+        val merged = mergeEnsuredPin(st.features.webRemote.pin, ensuredPin)
+        if (merged == st.features.webRemote.pin) return st
+        val updated = st.copy(features = st.features.copy(webRemote = st.features.webRemote.copy(pin = merged)))
+        host.onStateMutated(updated, refreshApps = false); return updated
+    }
+
+    internal fun showToast(msg: String, long: Boolean = false) = toast(msg, long)
+
+    private fun toast(msg: String, long: Boolean = false) {
+        if (!resumed || !isActivityAlive()) return
+        val custom = toastEmitter
+        if (custom != null) { custom(msg, long); return }
+        try { Toast.makeText(resolveAppContext(), msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show() } catch (_: Throwable) {}
+    }
+
+    private fun nowElapsedMs(): Long = elapsedClockMs?.invoke() ?: SystemClock.elapsedRealtime()
+    private fun nowUptimeMs(): Long = uptimeClockMs?.invoke() ?: SystemClock.uptimeMillis()
+    private fun isActivityAlive(): Boolean = activityAliveCheck?.invoke() ?: (!activity.isFinishing && !activity.isDestroyed)
+    private fun resolveAppContext(): Context = appContextProvider?.invoke() ?: activity.applicationContext
+    private fun postMain(block: () -> Unit): Boolean = postMain(Runnable { block() })
+    private fun postMain(r: Runnable): Boolean = mainPoster?.invoke(r) ?: try { mainHandler.post(r) } catch (_: Throwable) { false }
+    private fun postMainDelayed(r: Runnable, delayMs: Long) { mainDelayedPoster?.invoke(r, delayMs) ?: try { mainHandler.postDelayed(r, delayMs) } catch (_: Throwable) {} }
+    private fun removeMainCallbacks(r: Runnable) { mainCallbacksRemover?.invoke(r) ?: try { mainHandler.removeCallbacks(r) } catch (_: Throwable) {} }
 }

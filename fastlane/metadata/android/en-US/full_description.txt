@@ -1,0 +1,10 @@
+Ambient Home is a fast, lightweight, open-source home screen for Android TV and Google TV — zero ads, zero telemetry, zero bloat.
+
+Key features:
+- Clean Obsidian Glass app dock and 6x3 app grid with pinning, reordering, and hiding.
+- 5 built-in Full HD wallpapers, custom local/phone uploads, Photo of the Day, and Night Cinema Mode.
+- Burn-in-safe Ambient Clock screensaver (4 clock styles with gentle corner rotation).
+- Living-room Sleep Timer with smooth volume fade, media pause, and dark ambient blackout.
+- Built-in LAN Web Remote PWA (QR code + 6-digit PIN) for phone/PC control without extra apps.
+- Optional Weather forecast, Now Playing strip, Bluetooth audio indicator, and Wake-on-LAN tile.
+- Works completely unrooted (~25 MB RAM, 0% idle GPU) on Android 8.0+ (API 26+).

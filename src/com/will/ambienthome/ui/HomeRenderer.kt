@@ -2,13 +2,14 @@ package com.will.ambienthome.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.LightingColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import com.will.ambienthome.model.AppEntry
 import com.will.ambienthome.model.HomeMode
 import com.will.ambienthome.model.HomeNavigation
-import com.will.ambienthome.model.NowPlayingState
 import com.will.ambienthome.model.SleepTimerState
 import com.will.ambienthome.model.SystemStatus
 import com.will.ambienthome.model.TopAction
@@ -17,89 +18,11 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Reusable Home frame snapshot (allocated once in HomeCanvasView and mutated in-place before draw()).
- * Guarantees zero GC allocations per frame at 60fps on Mali-450.
- */
-internal class HomeRenderFrame {
-    var width: Int = 0
-        private set
-    var height: Int = 0
-        private set
-    var nav: HomeNavigation.NavState = HomeNavigation.NavState()
-        private set
-    var apps: List<AppEntry> = emptyList()
-        private set
-    var status: SystemStatus = SystemStatus()
-        private set
-    var showClock: Boolean = true
-        private set
-    var timeText: String = ""
-        private set
-    var dateText: String = ""
-        private set
-    var dockScroll: Float = 0f
-        private set
-    var focusScale: Float = 1f
-        private set
-    var chromeAlpha: Int = 255
-        private set
-    var showHint: Boolean = false
-        private set
-    var nightActive: Boolean = false
-        private set
-    var btConnected: Boolean = false
-        private set
-    var weather: WeatherSnapshot? = null
-        private set
-    var sleepTimer: SleepTimerState = SleepTimerState()
-        private set
-    var nowPlaying: NowPlayingState? = null
-        private set
-    var countdownBanner: String = ""
-        private set
-
-    internal fun updateCore(
-        width: Int, height: Int, nav: HomeNavigation.NavState, apps: List<AppEntry>,
-        status: SystemStatus, showClock: Boolean, timeText: String, dateText: String,
-        dockScroll: Float, focusScale: Float, chromeAlpha: Int, showHint: Boolean
-    ) {
-        this.width = width; this.height = height; this.nav = nav; this.apps = apps
-        this.status = status; this.showClock = showClock; this.timeText = timeText; this.dateText = dateText
-        this.dockScroll = dockScroll; this.focusScale = focusScale; this.chromeAlpha = chromeAlpha; this.showHint = showHint
-    }
-
-    internal fun updateWidgets(
-        nightActive: Boolean,
-        btConnected: Boolean,
-        weather: WeatherSnapshot?,
-        sleepTimer: SleepTimerState,
-        nowPlaying: NowPlayingState?,
-        countdownBanner: String
-    ) {
-        this.nightActive = nightActive
-        this.btConnected = btConnected
-        this.weather = weather
-        this.sleepTimer = sleepTimer
-        this.nowPlaying = nowPlaying
-        this.countdownBanner = countdownBanner
-    }
-}
-
-/**
  * Home screen layout, rendering, and hit-testing engine backed by UiDesignSpec.
  * Features Obsidian Glass panels, 1-quad pre-baked focus halo with elevation shadow & dark inner keyline,
  * optical lift, 2-pass Grid Z-order with focused label clearance, and 0 per-frame allocations.
  */
 internal class HomeRenderer {
-
-    sealed class HitTarget {
-        data class TopButton(val index: Int, val action: TopAction) : HitTarget()
-        data class MediaControl(val button: Int) : HitTarget()
-        data class DockChevron(val dir: Int) : HitTarget()
-        data class AppTile(val index: Int) : HitTarget()
-        data class GridPageDot(val page: Int) : HitTarget()
-        object None : HitTarget()
-    }
 
     private companion object {
         const val ALL_APPS_TITLE = "Все приложения"
@@ -112,6 +35,8 @@ internal class HomeRenderer {
     private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val nightTileFilter = LightingColorFilter(0xFFDCD6CC.toInt(), 0)
+    private val starPath = Path()
     private val tmpRect = RectF()
     private val tmpFm = Paint.FontMetrics()
 
@@ -125,14 +50,31 @@ internal class HomeRenderer {
     private var viewportH: Int = 1080
     private var cachedDockTitles: Array<String> = emptyArray()
     private var cachedDockPinned: BooleanArray = BooleanArray(0)
+    private var cachedGridPinned: BooleanArray = BooleanArray(0)
     private var cachedGridCountText: String = "0"
+    private var lastGridCountPage: Int = -1
+    private var lastGridCountTotal: Int = -1
     private var cachedGridLabels: Array<String> = emptyArray()
     private var cachedGridHeaderW: Float = 0f
+    private var lastGridHeaderU: Float = -1f
     private var cachedGridCountW: Float = 0f
     private var cachedGridHintW: Float = 0f
     private var cachedGridHintDraw: String = GRID_HINT_TEXT
     private var lastGridHintAvailW: Float = -1f
     private var lastGridHintU: Float = -1f
+    private var cachedGridEmptyDraw: String = GRID_EMPTY_TEXT
+    private var lastGridEmptyMaxW: Float = -1f
+    private var lastGridEmptyU: Float = -1f
+
+    private var cachedDockTitleRect: UiDesignSpec.RectSpec = UiDesignSpec.RectSpec.EMPTY
+    private var cachedDockHintRect: UiDesignSpec.RectSpec = UiDesignSpec.RectSpec.EMPTY
+    private var lastTitleDockLeft: Float = Float.NaN
+    private var lastTitleDockTop: Float = Float.NaN
+    private var lastTitleDockW: Float = -1f
+    private var lastTitlePillW: Int = -1
+    private var lastTitleAnchorCx: Float = Float.NaN
+    private var lastHintPillW: Int = -1
+    private var lastHintVisible: Boolean = false
 
     private var cachedDockLayout: UiDesignSpec.DockLayoutSpec = UiDesignSpec.computeDockLayout(1920, 1080, 0)
     private var lastDockW: Int = -1
@@ -151,11 +93,12 @@ internal class HomeRenderer {
         btConnected: Boolean,
         sleepTimer: SleepTimerState,
         apps: List<AppEntry>,
-        pinned: Set<String>
+        pinned: Set<String>,
+        dockApps: List<AppEntry> = apps
     ): Int {
         syncUnitForHeight(h)
         val topCount = syncTopMeta(status, weather, btConnected, sleepTimer)
-        syncApps(apps, pinned, w)
+        syncApps(apps, pinned, w, dockApps)
         return topCount
     }
 
@@ -169,38 +112,48 @@ internal class HomeRenderer {
         return topBar.syncVisibleActions(weather != null, btConnected, sleepTimer.active)
     }
 
-    fun syncApps(apps: List<AppEntry>, pinned: Set<String>, viewWidth: Int) {
+    fun syncApps(apps: List<AppEntry>, pinned: Set<String>, viewWidth: Int, dockApps: List<AppEntry> = apps) {
         val count = apps.size
+        val dockCount = dockApps.size
         cachedGridCountText = count.toString()
-        val maxDockTitleW = (viewWidth - 280f * u).coerceAtLeast(220f * u)
+        val dock = getDockLayout(viewWidth, viewportH, dockCount)
+        val viewportTitleCap = (viewWidth - 280f * u).coerceAtLeast(120f * u)
+        val maxDockTitleW = if (!dock.rect.isEmpty) {
+            min(viewportTitleCap, (dock.rect.width - 64f * u).coerceAtLeast(80f * u))
+        } else viewportTitleCap
         textPaint.typeface = tfMedium
         textPaint.textSize = 24f * u
-        cachedDockTitles = Array(count) { i ->
-            UiVectorIcons.ellipsize(apps[i].label, textPaint, maxDockTitleW)
+        cachedDockTitles = Array(dockCount) { i ->
+            UiVectorIcons.ellipsize(dockApps[i].label, textPaint, maxDockTitleW)
         }
-        cachedDockPinned = BooleanArray(count) { i -> apps[i].packageName in pinned }
+        cachedDockPinned = BooleanArray(dockCount) { i -> dockApps[i].packageName in pinned }
+        cachedGridPinned = BooleanArray(count) { i -> apps[i].packageName in pinned }
 
         val grid = getGridLayout(viewWidth, viewportH)
         val maxLabelW = (grid.cellW.coerceAtLeast(100f * u) - 22f * u).coerceAtLeast(56f * u)
         textPaint.typeface = tfMedium
         textPaint.textSize = 20f * u
         cachedGridLabels = Array(count) { i ->
-            val e = apps[i]
-            val raw = if (cachedDockPinned[i]) "★ ${e.label}" else e.label
-            UiVectorIcons.ellipsize(raw, textPaint, maxLabelW)
+            UiVectorIcons.ellipsize(apps[i].label, textPaint, maxLabelW)
         }
+        lastGridCountPage = -1
+        lastGridCountTotal = -1
         textPaint.typeface = tfMedium
         textPaint.textSize = 25f * u
         cachedGridHeaderW = textPaint.measureText(ALL_APPS_TITLE)
+        lastGridHeaderU = u
         textPaint.textSize = 17f * u
         cachedGridCountW = textPaint.measureText(cachedGridCountText)
         textPaint.typeface = tfLight
         textPaint.textSize = 17.5f * u
         cachedGridHintW = textPaint.measureText(GRID_HINT_TEXT)
         lastGridHintAvailW = -1f
+        lastGridHintU = -1f
     }
 
     fun topActionAt(index: Int): TopAction = topBar.actionAt(index)
+
+    fun topActionIndex(action: TopAction): Int = topBar.indexOfAction(action)
 
     fun maxDockVisible(viewWidth: Int, viewHeight: Int = viewportH): Int =
         UiDesignSpec.maxDockVisible(viewWidth, viewHeight.coerceAtLeast(1))
@@ -218,30 +171,30 @@ internal class HomeRenderer {
         widgets.draw(canvas, frame, u, clockRightX)
     }
 
-    fun hitTest(x: Float, y: Float, frame: HomeRenderFrame): HitTarget {
-        if (!x.isFinite() || !y.isFinite() || frame.width <= 0 || frame.height <= 0) return HitTarget.None
+    fun hitTest(x: Float, y: Float, frame: HomeRenderFrame): HomeHitTarget {
+        if (!x.isFinite() || !y.isFinite() || frame.width <= 0 || frame.height <= 0) return HomeHitTarget.None
         syncUnitForHeight(frame.height)
         topBar.hitTest(x, y, frame, u)?.let { return it }
         widgets.hitTestMedia(x, y, frame)?.let { return it }
         return if (frame.nav.mode == HomeMode.DOCK) {
-            val dock = getDockLayout(frame.width, frame.height, frame.apps.size)
+            val dock = getDockLayout(frame.width, frame.height, frame.dockApps.size)
             when (val code = UiDesignSpec.hitTestDock(dock, frame.dockScroll, x, y)) {
-                -2 -> HitTarget.DockChevron(-1)
-                -3 -> HitTarget.DockChevron(1)
-                in 0 until dock.totalItems -> HitTarget.AppTile(code)
-                else -> HitTarget.None
+                -2 -> HomeHitTarget.DockChevron(-1)
+                -3 -> HomeHitTarget.DockChevron(1)
+                in 0 until dock.totalItems -> HomeHitTarget.AppTile(code)
+                else -> HomeHitTarget.None
             }
         } else {
             val grid = getGridLayout(frame.width, frame.height)
             val cellIdx = UiDesignSpec.hitTestGridCell(grid, frame.nav.gridPage, frame.apps.size, x, y)
-            if (cellIdx >= 0) return HitTarget.AppTile(cellIdx)
+            if (cellIdx >= 0) return HomeHitTarget.AppTile(cellIdx)
             val dotPage = UiDesignSpec.hitTestGridDot(grid, frame.apps.size, x, y)
-            if (dotPage >= 0) HitTarget.GridPageDot(dotPage) else HitTarget.None
+            if (dotPage >= 0) HomeHitTarget.GridPageDot(dotPage) else HomeHitTarget.None
         }
     }
 
-    internal fun release(panelsOnly: Boolean = false) {
-        if (panelsOnly) surfaceCache.evictPanels(keepDock = false) else surfaceCache.release()
+    internal fun release(panelsOnly: Boolean = false, keepDock: Boolean = false) {
+        if (panelsOnly) surfaceCache.evictPanels(keepDock = keepDock) else surfaceCache.release()
     }
 
     private fun syncUnitForHeight(h: Int) {
@@ -249,6 +202,13 @@ internal class HomeRenderer {
         if (safeH != viewportH) {
             viewportH = safeH
             u = UiDesignSpec.scaleUnit(safeH)
+            lastGridCountPage = -1
+            lastGridCountTotal = -1
+            lastGridHeaderU = -1f
+            lastGridHintAvailW = -1f
+            lastGridHintU = -1f
+            lastGridEmptyMaxW = -1f
+            lastGridEmptyU = -1f
         }
     }
 
@@ -269,9 +229,9 @@ internal class HomeRenderer {
     }
 
     private fun drawDock(c: Canvas, frame: HomeRenderFrame) {
-        val dock = getDockLayout(frame.width, frame.height, frame.apps.size)
+        val dock = getDockLayout(frame.width, frame.height, frame.dockApps.size)
         if (dock.rect.isEmpty) return
-        val dockBg = surfaceCache.panel(true, dock.rect.width.roundToInt(), dock.rect.height.roundToInt(), u)
+        val dockBg = surfaceCache.dockPanel(dock.rect.width.roundToInt(), dock.rect.height.roundToInt(), u)
         drawAlphaBitmap(c, dockBg, dock.rect.left, dock.rect.top, frame.chromeAlpha)
         drawDockTiles(c, frame, dock)
         drawDockChevrons(c, dock, frame.dockScroll, frame.chromeAlpha)
@@ -279,6 +239,7 @@ internal class HomeRenderer {
     }
 
     private fun drawDockTiles(c: Canvas, frame: HomeRenderFrame, dock: UiDesignSpec.DockLayoutSpec) {
+        val dockApps = frame.dockApps
         val p = UiDesignSpec.focusProgressFromScale(frame.focusScale)
         val peakSizePx = (dock.iconSize * UiDesignSpec.FOCUS_SCALE_MAX).roundToInt().coerceAtLeast(8)
         for (pass in 0..1) {
@@ -291,13 +252,22 @@ internal class HomeRenderer {
 
                 val itemAlpha = (frame.chromeAlpha * edgeFade).roundToInt().coerceIn(0, 255)
                 val edgeScale = 0.88f + 0.12f * edgeFade
-                val isApp = i < frame.apps.size
-                val bmp = if (isApp) frame.apps[i].tileBitmap else surfaceCache.allAppsTile(isFocused)
-                val accentRgb = if (isApp) frame.apps[i].accentColor else AppEntry.DEFAULT_ACCENT
-                val liftY = if (isFocused) UiDesignSpec.focusLiftPx(p, u, isDock = true) else 0f
+                val isApp = i < dockApps.size
+                val bmp = if (isApp) dockApps[i].tileBitmap else surfaceCache.allAppsTile(isFocused)
+                val accentRgb = if (isApp) dockApps[i].accentColor else AppEntry.DEFAULT_ACCENT
+                val tileScale = when {
+                    isFocused -> frame.focusScale * frame.pressScale
+                    i == frame.prevFocusIndex && frame.prevFocusScale > 1.001f -> frame.prevFocusScale
+                    else -> 1f
+                }
+                val tileP = UiDesignSpec.focusProgressFromScale(tileScale)
+                val liftY = if (isFocused) UiDesignSpec.focusLiftPx(p, u, isDock = true)
+                else if (tileScale > 1.001f) UiDesignSpec.focusLiftPx(tileP, u, isDock = true)
+                else 0f
                 drawTileSurface(
                     c, bmp, cx - dock.halfIcon, dock.tileTop + liftY,
-                    dock.iconSize, peakSizePx, isFocused, frame.focusScale, edgeScale, accentRgb, itemAlpha
+                    dock.iconSize, peakSizePx, isFocused, tileScale, edgeScale, accentRgb, itemAlpha,
+                    dimmedNight = frame.nightActive && !isFocused && isApp
                 )
             }
         }
@@ -315,41 +285,60 @@ internal class HomeRenderer {
         }
     }
 
+    internal fun resolveDockTitle(idx: Int, dockApps: List<AppEntry>): String = when {
+        idx in cachedDockTitles.indices && idx in dockApps.indices -> cachedDockTitles[idx]
+        idx in dockApps.indices -> dockApps[idx].label
+        else -> ALL_APPS_TITLE
+    }
+
     private fun drawDockTitlePill(c: Canvas, dock: UiDesignSpec.DockLayoutSpec, frame: HomeRenderFrame) {
         val nav = frame.nav
         if (nav.row != HomeNavigation.ROW_CONTENT) return
+        val dockApps = frame.dockApps
         val idx = nav.focusIndex
-        val isApp = idx in frame.apps.indices && idx in cachedDockTitles.indices
-        val title = if (isApp) cachedDockTitles[idx] else ALL_APPS_TITLE
-        val accentRgb = if (isApp) frame.apps[idx].accentColor else AppEntry.DEFAULT_ACCENT
+        val isApp = idx in dockApps.indices
+        val title = resolveDockTitle(idx, dockApps)
+        val accentRgb = if (isApp) dockApps[idx].accentColor else AppEntry.DEFAULT_ACCENT
         val isPinned = isApp && idx in cachedDockPinned.indices && cachedDockPinned[idx]
         val pillH = (44f * u).roundToInt().coerceAtLeast(1)
-        val pillBmp = surfaceCache.titlePill(title, accentRgb, isPinned, pillH, u)
-        val pillW = pillBmp.width.toFloat()
-        val pillBottom = dock.rect.top - 16f * u
-        val pillLeft = dock.rect.centerX - pillW * 0.5f
-        val pillTop = pillBottom - pillBmp.height
-        val pillRight = pillLeft + pillW
-        drawAlphaBitmap(c, pillBmp, pillLeft, pillTop, frame.chromeAlpha)
-
-        if (isApp && frame.showHint) {
-            val hintH = (34f * u).roundToInt().coerceAtLeast(1)
-            val hintBmp = surfaceCache.hintPill(DOCK_HINT_TEXT, hintH, u)
-            val hintRight = dock.rect.right - 12f * u
-            val hintLeft = hintRight - hintBmp.width
-            if (hintLeft >= pillRight + 18f * u) {
-                val hintTop = (pillTop + pillBottom) * 0.5f - hintBmp.height * 0.5f
-                drawAlphaBitmap(c, hintBmp, hintLeft, hintTop, frame.chromeAlpha)
-            }
+        val maxPillW = dock.rect.width.roundToInt().coerceAtLeast(pillH)
+        val pillBmp = surfaceCache.titlePill(title, accentRgb, isPinned, pillH, u, maxPillW)
+        val anchorCx = UiDesignSpec.dockTileCenterX(dock, idx, frame.dockScroll)
+        val showHintNow = isApp && frame.showHint
+        val hintBmp = if (showHintNow) surfaceCache.hintPill(DOCK_HINT_TEXT, (34f * u).roundToInt().coerceAtLeast(1), u, maxPillW) else null
+        val hintW = hintBmp?.width ?: -1
+        if (lastTitleDockLeft != dock.rect.left || lastTitleDockTop != dock.rect.top ||
+            lastTitleDockW != dock.rect.width || lastTitlePillW != pillBmp.width ||
+            lastTitleAnchorCx != anchorCx || lastHintPillW != hintW || lastHintVisible != showHintNow
+        ) {
+            cachedDockTitleRect = UiDesignSpec.dockTitlePillRect(dock, pillBmp.width.toFloat(), anchorCx)
+            cachedDockHintRect = if (hintBmp != null && !cachedDockTitleRect.isEmpty) {
+                var hr = UiDesignSpec.dockHintPillRect(dock, hintBmp.width.toFloat(), cachedDockTitleRect)
+                if (hr.isEmpty) {
+                    val leftEdge = dock.rect.left + 12f * u
+                    if (leftEdge + hintBmp.width + 18f * u <= cachedDockTitleRect.left) {
+                        val hTop = cachedDockTitleRect.centerY - hintBmp.height * 0.5f
+                        hr = UiDesignSpec.RectSpec(leftEdge, hTop, leftEdge + hintBmp.width, hTop + hintBmp.height)
+                    }
+                }
+                hr
+            } else UiDesignSpec.RectSpec.EMPTY
+            lastTitleDockLeft = dock.rect.left; lastTitleDockTop = dock.rect.top
+            lastTitleDockW = dock.rect.width; lastTitlePillW = pillBmp.width
+            lastTitleAnchorCx = anchorCx; lastHintPillW = hintW; lastHintVisible = showHintNow
+        }
+        if (cachedDockTitleRect.isEmpty) return
+        drawAlphaBitmap(c, pillBmp, cachedDockTitleRect.left, cachedDockTitleRect.top, frame.chromeAlpha)
+        if (hintBmp != null && !cachedDockHintRect.isEmpty) {
+            drawAlphaBitmap(c, hintBmp, cachedDockHintRect.left, cachedDockHintRect.top, frame.chromeAlpha)
         }
     }
 
     private fun drawGrid(c: Canvas, frame: HomeRenderFrame) {
         val grid = getGridLayout(frame.width, frame.height)
         if (grid.panelRect.isEmpty) return
-        val gridBg = surfaceCache.panel(false, grid.panelRect.width.roundToInt(), grid.panelRect.height.roundToInt(), u)
-        drawAlphaBitmap(c, gridBg, grid.panelRect.left, grid.panelRect.top, frame.chromeAlpha)
-        drawGridHeader(c, grid, frame.chromeAlpha)
+        surfaceCache.drawGridPanel(c, grid.panelRect, u, frame.chromeAlpha)
+        drawGridHeader(c, grid, frame.apps.size, frame.nav.gridPage, frame.chromeAlpha)
         if (frame.apps.isEmpty()) {
             drawGridEmptyState(c, grid, frame.chromeAlpha)
             return
@@ -358,16 +347,34 @@ internal class HomeRenderer {
         drawGridPageDots(c, grid, frame.apps.size, frame.nav.gridPage, frame.chromeAlpha)
     }
 
-    private fun drawGridHeader(c: Canvas, grid: UiDesignSpec.GridLayoutSpec, alpha: Int) {
+    private fun drawGridHeader(c: Canvas, grid: UiDesignSpec.GridLayoutSpec, appCount: Int, currentPage: Int, alpha: Int) {
         val headerY = grid.headerBaselineY
         val titleX = grid.panelRect.left + 44f * u
         textPaint.typeface = tfMedium
         textPaint.textAlign = Paint.Align.LEFT
         textPaint.textSize = 25f * u
+        if (lastGridHeaderU != u) {
+            cachedGridHeaderW = textPaint.measureText(ALL_APPS_TITLE)
+            textPaint.typeface = tfLight
+            textPaint.textSize = 17.5f * u
+            cachedGridHintW = textPaint.measureText(GRID_HINT_TEXT)
+            textPaint.typeface = tfMedium
+            textPaint.textSize = 25f * u
+            lastGridHeaderU = u
+        }
         textPaint.color = UiVectorIcons.scaleAlpha(UiDesignSpec.GRID_HEADER_TEXT, alpha)
         c.drawText(ALL_APPS_TITLE, titleX, headerY, textPaint)
 
-        // Subtle count micro-capsule beside header
+        // Subtle count / page micro-capsule beside header
+        val pages = HomeNavigation.gridPageCount(appCount)
+        val safePage = currentPage.coerceIn(0, (pages - 1).coerceAtLeast(0))
+        if (lastGridCountPage != safePage || lastGridCountTotal != appCount) {
+            cachedGridCountText = if (pages > 1) "$appCount · ${safePage + 1}/$pages" else appCount.toString()
+            textPaint.textSize = 17f * u
+            cachedGridCountW = textPaint.measureText(cachedGridCountText)
+            lastGridCountPage = safePage
+            lastGridCountTotal = appCount
+        }
         val pillLeft = titleX + cachedGridHeaderW + 14f * u
         val pillH = 28f * u
         val pillW = (cachedGridCountW + 22f * u).coerceAtLeast(pillH)
@@ -379,7 +386,7 @@ internal class HomeRenderer {
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.color = UiVectorIcons.scaleAlpha(UiDesignSpec.GRID_HEADER_TEXT, alpha)
         textPaint.getFontMetrics(tmpFm)
-        c.drawText(cachedGridCountText, tmpRect.centerX(), pillCy - (tmpFm.ascent + tmpFm.descent) * 0.5f, textPaint)
+        c.drawText(cachedGridCountText, (tmpRect.left + tmpRect.right) * 0.5f, pillCy - (tmpFm.ascent + tmpFm.descent) * 0.5f, textPaint)
 
         val pillRight = pillLeft + pillW
         val hintRight = grid.panelRect.right - 44f * u
@@ -406,11 +413,19 @@ internal class HomeRenderer {
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.textSize = 25f * u
         textPaint.color = UiVectorIcons.scaleAlpha(UiDesignSpec.GRID_HEADER_TEXT, alpha)
-        c.drawText(GRID_EMPTY_TEXT, grid.panelRect.centerX, (grid.gridTop + grid.gridBottom) * 0.5f, textPaint)
+        val maxW = (grid.panelRect.width - 80f * u).coerceAtLeast(100f * u)
+        if (lastGridEmptyMaxW != maxW || lastGridEmptyU != u) {
+            cachedGridEmptyDraw = UiVectorIcons.ellipsize(GRID_EMPTY_TEXT, textPaint, maxW)
+            lastGridEmptyMaxW = maxW; lastGridEmptyU = u
+        }
+        c.drawText(cachedGridEmptyDraw, grid.panelRect.centerX, (grid.gridTop + grid.gridBottom) * 0.5f, textPaint)
     }
 
     private fun drawGridCells(c: Canvas, grid: UiDesignSpec.GridLayoutSpec, frame: HomeRenderFrame) {
-        val start = frame.nav.gridPage * HomeNavigation.GRID_PER_PAGE
+        val safePage = frame.nav.gridPage.coerceAtLeast(0)
+        val startLong = safePage.toLong() * HomeNavigation.GRID_PER_PAGE.toLong()
+        if (startLong >= frame.apps.size.toLong()) return
+        val start = startLong.toInt()
         val end = min(frame.apps.size, start + HomeNavigation.GRID_PER_PAGE)
         val halfIcon = grid.iconSize * 0.5f
         val p = UiDesignSpec.focusProgressFromScale(frame.focusScale)
@@ -424,12 +439,29 @@ internal class HomeRenderer {
                 val local = i - start
                 val cx = UiDesignSpec.gridTileCenterX(grid, local)
                 val cy = UiDesignSpec.gridTileCenterY(grid, local)
-                val liftY = if (focused) UiDesignSpec.focusLiftPx(p, u, isDock = false) else 0f
+                val tileScale = when {
+                    focused -> frame.focusScale * frame.pressScale
+                    i == frame.prevFocusIndex && frame.prevFocusScale > 1.001f -> frame.prevFocusScale
+                    else -> 1f
+                }
+                val tileP = UiDesignSpec.focusProgressFromScale(tileScale)
+                val liftY = if (focused) UiDesignSpec.focusLiftPx(p, u, isDock = false)
+                else if (tileScale > 1.001f) UiDesignSpec.focusLiftPx(tileP, u, isDock = false)
+                else 0f
                 val entry = frame.apps[i]
                 drawTileSurface(
                     c, entry.tileBitmap, cx - halfIcon, cy - halfIcon + liftY,
-                    grid.iconSize, peakSizePx, focused, frame.focusScale, 1f, entry.accentColor, frame.chromeAlpha
+                    grid.iconSize, peakSizePx, focused, tileScale, 1f, entry.accentColor, frame.chromeAlpha,
+                    dimmedNight = frame.nightActive && !focused
                 )
+                if (i in cachedGridPinned.indices && cachedGridPinned[i]) {
+                    val halfDraw = grid.iconSize * tileScale * 0.5f
+                    val badgeCx = cx + halfDraw - 10f * u
+                    val badgeCy = cy + liftY - halfDraw + 10f * u
+                    fillPaint.color = UiVectorIcons.scaleAlpha(0xD80A0F18.toInt(), frame.chromeAlpha)
+                    c.drawCircle(badgeCx, badgeCy, 10.5f * u, fillPaint)
+                    UiVectorIcons.drawStar(c, badgeCx, badgeCy, 6.2f * u, UiVectorIcons.scaleAlpha(UiDesignSpec.AMBIENT_PIN_GOLD, frame.chromeAlpha), fillPaint, starPath)
+                }
                 textPaint.typeface = if (focused) tfMedium else tfLight
                 textPaint.textAlign = Paint.Align.CENTER
                 textPaint.textSize = 20f * u
@@ -479,12 +511,13 @@ internal class HomeRenderer {
         size: Float,
         peakSizePx: Int,
         focused: Boolean,
-        focusScale: Float,
+        tileScale: Float,
         extraScale: Float,
         accentRgb: Int,
-        alpha: Int
+        alpha: Int,
+        dimmedNight: Boolean = false
     ) {
-        val drawSize = size * (if (focused) focusScale else 1f) * extraScale
+        val drawSize = size * tileScale * extraScale
         val offset = (size - drawSize) * 0.5f
         val l = x + offset
         val t = y + offset
@@ -498,10 +531,15 @@ internal class HomeRenderer {
             tilePaint.alpha = 255
         }
         tmpRect.set(l, t, l + drawSize, t + drawSize)
-        if (bmp != null) {
+        if (bmp != null && !bmp.isRecycled) {
             tilePaint.alpha = alpha
-            c.drawBitmap(bmp, null, tmpRect, tilePaint)
-            tilePaint.alpha = 255
+            if (dimmedNight) tilePaint.colorFilter = nightTileFilter
+            try {
+                c.drawBitmap(bmp, null, tmpRect, tilePaint)
+            } finally {
+                tilePaint.colorFilter = null
+                tilePaint.alpha = 255
+            }
         } else {
             val rad = drawSize * 0.23f
             fillPaint.color = UiVectorIcons.scaleAlpha(0xFF1F2937.toInt(), alpha)

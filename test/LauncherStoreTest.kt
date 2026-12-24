@@ -1,7 +1,11 @@
 package com.will.ambienthome.data
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import com.will.ambienthome.model.AmbientClockStyle
+import com.will.ambienthome.model.AppEntry
+import com.will.ambienthome.model.AppOrdering
 import com.will.ambienthome.model.AppearanceState
 import com.will.ambienthome.model.AppsLayoutState
 import com.will.ambienthome.model.BootAutoLaunchConfig
@@ -16,13 +20,24 @@ import com.will.ambienthome.model.WallpaperSource
 import com.will.ambienthome.model.WeatherConfig
 import com.will.ambienthome.model.WebRemoteConfig
 import com.will.ambienthome.model.WolTarget
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.channels.FileChannel
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
 import java.util.Random
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Hard independent test suite for LauncherStore & SettingsBackupCodec.
@@ -52,8 +67,44 @@ object LauncherStoreTest {
         check(name, expected == actual, "expected=$expected actual=$actual")
     }
 
+    private fun printTestFileSha256(fileName: String) {
+        val f = listOf(File("test/$fileName"), File("launcher/test/$fileName")).firstOrNull { it.isFile } ?: return
+        val dig = MessageDigest.getInstance("SHA-256").digest(f.readBytes())
+        val hex = dig.joinToString("") { "%02x".format(it) }
+        println("TEST_FILE=$fileName TEST_FILE_SHA256=$hex")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
+        val onlyId = args.firstOrNull { it.startsWith("--only=") }?.substringAfter("--only=")
+        if (onlyId != null) {
+            printTestFileSha256("LauncherStoreTest.kt")
+            when (onlyId) {
+                "BUG-060" -> testCc7Bug060BackupDurabilityAndMediaStore()
+                "BUG-061" -> testCc7Bug061DecodeLayoutDisjointness()
+                "BUG-062" -> testCc7Bug062SymlinkTrustedRootAndRelativeTarget()
+                "BUG-063" -> testCc7Bug063FutureSchemaFailFast()
+                "BUG-064" -> testCc7Bug064UnicodeGraphemeSafeTruncation()
+                "SEC-022" -> testCc7Sec022PrivateFilesDirUndoAndMigration()
+                "QW-FT-01" -> testCc7QwFt01DockPinnedOnly()
+                "CONCURRENCY-024" -> testCc7Concurrency024BackupLockAndAtomicImport()
+                "BUG-079" -> testCc7Bug079MediaStoreCorruptNotFound()
+                "BUG-080" -> testCc7Bug080RollbackConsumesUndoAndPeeksWebRemote()
+                "BUG-081" -> testCc7Bug081MediaStoreRelativePathAndMirrorVerification()
+                "BUG-082" -> testCc7Bug082SyncCommitDurability()
+                "BUG-083" -> testCc7Bug083BoundedZeroReadAndInterruptStream()
+                "BUG-084" -> testCc7Bug084PreserveLegacyUndoOnFailedMigrationAndNoop()
+                "CONCURRENCY-042" -> testCc7Concurrency042ReadStateNotBlockedByUndoFsync()
+                "CONCURRENCY-043" -> testCc7Concurrency043BackupIoLockExportImportSerialization()
+                else -> {
+                    System.err.println("Unknown --only ID for LauncherStoreTest: $onlyId")
+                    System.exit(2)
+                }
+            }
+            println("LauncherStoreTest[$onlyId]: passed=$passed failed=$failed")
+            if (failed > 0) System.exit(1)
+            return
+        }
         testFreshDefaultsAndNoSpuriousWrites()
         testLegacyMigrationGuardsAndNullLegacy()
         testOrphanRotateNowCleanup()
@@ -73,6 +124,29 @@ object LauncherStoreTest {
         testMultiInstanceWallpaperIndexCoherenceAndNoSilentSkip()
         testCorruptedSharedPrefsTypeMismatchNoCrashLoop()
         testPinPackageCtlWolBackupAndAtomicDiskIo()
+        testWave4StoreCacheBackupUndoAndClamps()
+        testWave5MutationKillsAndBackupRegressions()
+        testWave41aSec001Sec002Bug005AndUndoContracts()
+        testWave42aStoreAndBackupSpecRegressions()
+        testWave42b1Module2PoliciesAndSleepPersistence()
+        testWave5R2Mutant011FutureSchemaUpperBound()
+        testCc7Bug060BackupDurabilityAndMediaStore()
+        testCc7Bug061DecodeLayoutDisjointness()
+        testCc7Bug062SymlinkTrustedRootAndRelativeTarget()
+        testCc7Bug063FutureSchemaFailFast()
+        testCc7Bug064UnicodeGraphemeSafeTruncation()
+        testCc7Sec022PrivateFilesDirUndoAndMigration()
+        testCc7QwFt01DockPinnedOnly()
+        testCc7Concurrency024BackupLockAndAtomicImport()
+        testCc7Bug079MediaStoreCorruptNotFound()
+        testCc7Bug080RollbackConsumesUndoAndPeeksWebRemote()
+        testCc7Bug081MediaStoreRelativePathAndMirrorVerification()
+        testCc7Bug082SyncCommitDurability()
+        testCc7Bug083BoundedZeroReadAndInterruptStream()
+        testCc7Bug084PreserveLegacyUndoOnFailedMigrationAndNoop()
+        testCc7Concurrency042ReadStateNotBlockedByUndoFsync()
+        testCc7Concurrency043BackupIoLockExportImportSerialization()
+        testPrereqArch001ReadWebRemotePin()
 
         println("LauncherStoreTest: passed=$passed failed=$failed")
         if (failed > 0) {
@@ -126,6 +200,8 @@ object LauncherStoreTest {
             if (ch !in '0'..'9' && ch !in 'A'..'F') return ""
         }
         if (hexOnly == "000000000000" || hexOnly == "FFFFFFFFFFFF") return ""
+        val firstOctet = hexOnly.substring(0, 2).toInt(16)
+        if ((firstOctet and 0x01) != 0) return ""
         return (0 until 12 step 2).joinToString(":") { hexOnly.substring(it, it + 2) }
     }
 
@@ -133,14 +209,20 @@ object LauncherStoreTest {
         val t = raw.trim()
         val parts = t.split('.')
         if (parts.size != 4) return "255.255.255.255"
-        for (p in parts) {
+        val oct = IntArray(4)
+        for (i in 0 until 4) {
+            val p = parts[i]
             if (p.isEmpty() || p.length > 3) return "255.255.255.255"
             if (p.length > 1 && p[0] == '0') return "255.255.255.255"
             if (!p.all { it in '0'..'9' }) return "255.255.255.255"
             val n = p.toInt()
             if (n !in 0..255) return "255.255.255.255"
+            oct[i] = n
         }
-        return if (t == "0.0.0.0") "255.255.255.255" else t
+        if (oct[0] == 255 && oct[1] == 255 && oct[2] == 255 && oct[3] == 255) return "255.255.255.255"
+        val isLan = oct[0] == 10 || (oct[0] == 172 && oct[1] in 16..31) ||
+            (oct[0] == 192 && oct[1] == 168) || (oct[0] == 169 && oct[1] == 254)
+        return if (isLan) t else "255.255.255.255"
     }
 
     private fun refSanitizePin(raw: String): String {
@@ -157,16 +239,20 @@ object LauncherStoreTest {
             homeMode = raw.appearance.homeMode,
             wallpaperSource = raw.appearance.wallpaperSource,
             wallpaperIndices = fullWpIndices,
-            wallpaperIntervalMin = raw.appearance.wallpaperIntervalMin.coerceAtLeast(0),
+            wallpaperIntervalMin = raw.appearance.wallpaperIntervalMin.coerceIn(0, AppearanceState.MAX_WP_INTERVAL_MIN),
             dimPercent = raw.appearance.dimPercent.coerceIn(0, 70),
             showClock = raw.appearance.showClock,
-            ambientTimeoutMin = raw.appearance.ambientTimeoutMin.coerceAtLeast(0),
-            clockStyle = raw.appearance.clockStyle
+            ambientTimeoutMin = raw.appearance.ambientTimeoutMin.coerceIn(0, AppearanceState.MAX_AMBIENT_MIN),
+            clockStyle = raw.appearance.clockStyle,
+            wallpaperLocked = raw.appearance.wallpaperLocked
         )
+        val refHidden = raw.layout.hiddenPackages.map { it.trim() }
+            .filter { refIsValidPackage(it) && !it.equals("com.will.ambienthome", ignoreCase = true) }
+            .distinct().take(512).toSet()
         val ly = AppsLayoutState(
-            dockOrder = raw.layout.dockOrder.map { it.trim() }.filter { refIsValidPackage(it) }.distinct().take(512),
-            pinnedPackages = raw.layout.pinnedPackages.map { it.trim() }.filter { refIsValidPackage(it) }.distinct().take(512),
-            hiddenPackages = raw.layout.hiddenPackages.map { it.trim() }.filter { refIsValidPackage(it) }.distinct().take(512).toSet()
+            dockOrder = raw.layout.dockOrder.map { it.trim() }.filter { refIsValidPackage(it) && it !in refHidden }.distinct().take(512),
+            pinnedPackages = raw.layout.pinnedPackages.map { it.trim() }.filter { refIsValidPackage(it) && it !in refHidden }.distinct().take(512),
+            hiddenPackages = refHidden
         )
         val cleanCity = refStripControls(raw.features.weather.cityName).take(64)
         val lat = raw.features.weather.latitude
@@ -186,7 +272,7 @@ object LauncherStoreTest {
             sleepHdmiOff = raw.features.sleepHdmiOff,
             weather = if (validCoords) WeatherConfig(cleanCity, lat, lon) else WeatherConfig(),
             bootAutoLaunch = BootAutoLaunchConfig(
-                enabled = raw.features.bootAutoLaunch.enabled,
+                enabled = if (cleanBootPkg.isEmpty() || cleanBootPkg.equals("com.will.ambienthome", ignoreCase = true)) false else raw.features.bootAutoLaunch.enabled,
                 packageName = cleanBootPkg,
                 lastHandledBootId = cleanBootId
             ),
@@ -357,13 +443,13 @@ object LauncherStoreTest {
                 hiddenPackages = setOf("com.z", " com.m ", "", "com.a", "bad/slash.pkg")
             )
         }
-        checkEq("dockOrder sanitized & deduplicated in order", listOf("com.a", "com.b"), st1.layout.dockOrder)
+        checkEq("[BUG-031] dockOrder sanitized, deduplicated & disjoint from hidden", listOf("com.b"), st1.layout.dockOrder)
         checkEq("pinned sanitized & deduplicated in order", listOf("com.p2", "com.p1"), st1.layout.pinnedPackages)
         checkEq("hidden sanitized & non-empty", setOf("com.a", "com.m", "com.z"), st1.layout.hiddenPackages)
         checkEq("hidden_pkgs persisted sorted newline-delimited", "com.a\ncom.m\ncom.z", sp.getString("hidden_pkgs", null))
 
         val reloaded = LauncherStore(sp, legacySp = null).readState().layout
-        checkEq("round-trip dockOrder exact", listOf("com.a", "com.b"), reloaded.dockOrder)
+        checkEq("[BUG-031] round-trip dockOrder exact & disjoint from hidden", listOf("com.b"), reloaded.dockOrder)
         checkEq("round-trip pinned exact", listOf("com.p2", "com.p1"), reloaded.pinnedPackages)
         checkEq("round-trip hidden exact", setOf("com.a", "com.m", "com.z"), reloaded.hiddenPackages)
 
@@ -555,6 +641,7 @@ object LauncherStoreTest {
         val macPool = arrayOf(
             "",
             "aa:bb:cc:dd:ee:ff",
+            "02-23-45-67-89-ab",
             "01-23-45-67-89-ab",
             "deadbeef1234",
             "  10:20:30:40:50:60  ",
@@ -804,9 +891,8 @@ object LauncherStoreTest {
             "nightDimPercent": []
           },
           "sleep": {"hdmiOff": "yes"},
-          "weather": {"cityName": 12345, "latitude": "55.7", "longitude": "37.6"},
           "bootAutoLaunch": {"enabled": "true", "packageName": ["org.a"], "lastHandledBootId": "hijack"},
-          "wol": {"name": 42, "mac": 123456, "broadcastIp": ["192.168.1.255"]},
+          "wol": {"name": 42, "broadcastIp": ["192.168.1.255"]},
           "webRemote": {"enabled": 1, "port": "8888", "pin": "000000"}
         }
         """.trimIndent()
@@ -819,27 +905,29 @@ object LauncherStoreTest {
             checkEq("wrong-types preserves hiddenPackages", device.layout.hiddenPackages, wrongTypesDecoded.layout.hiddenPackages)
             checkEq("wrong-types preserves night", device.features.night, wrongTypesDecoded.features.night)
             checkEq("wrong-types preserves sleepHdmiOff", device.features.sleepHdmiOff, wrongTypesDecoded.features.sleepHdmiOff)
-            checkEq("wrong-types clears invalid weather", WeatherConfig(), wrongTypesDecoded.features.weather)
+            checkEq("wrong-types preserves weather", device.features.weather, wrongTypesDecoded.features.weather)
             checkEq("wrong-types preserves boot enabled & lastHandledBootId", device.features.bootAutoLaunch.lastHandledBootId, wrongTypesDecoded.features.bootAutoLaunch.lastHandledBootId)
             checkEq("wrong-types preserves device PIN", "618293", wrongTypesDecoded.features.webRemote.pin)
             checkEq("wrong-types preserves webRemote port", 8765, wrongTypesDecoded.features.webRemote.port)
         }
+        val wrongWeatherJson = """{"schemaVersion":3,"weather":{"cityName":12345,"latitude":"55.7","longitude":"37.6"}}"""
+        checkEq("wrong-type weather rejected instead of wiping fallback", null, SettingsBackupCodec.decode(wrongWeatherJson, fallback = device))
 
-        // 3. Section-level wrong types (e.g. appearance is string, layout is int, night is array)
+        // 3. Section-level wrong types MUST fail closed (V-09: never return no-op 200)
         val badSectionsJson = """{"schemaVersion":3,"appearance":"bad","layout":123,"night":[],"sleep":"no","weather":null,"bootAutoLaunch":42,"wol":true,"webRemote":"x"}"""
         val badSectionsDecoded = SettingsBackupCodec.decode(badSectionsJson, fallback = device)
-        check("section-level wrong types do not crash", badSectionsDecoded != null)
-        checkEq("section-level wrong types preserve device PIN", "618293", badSectionsDecoded?.features?.webRemote?.pin)
+        checkEq("section-level wrong types rejected cleanly", null, badSectionsDecoded)
 
-        // 4. Huge 10,000-item lists DoS + duplicate across pinned+hidden+order
+        // 4. Huge 10,000-item lists DoS across pinned+order+hidden (disjoint hidden preserves pinned/dock counts)
         val tenThousand = (1..10_000).map { "com.fuzz.app$it" }
+        val tenThousandHidden = (1..10_000).map { "com.fuzz.hid$it" }
         val hugePayload = MiniJson.stringify(
             mapOf(
                 "schemaVersion" to 3,
                 "layout" to mapOf(
                     "pinnedPackages" to tenThousand,
                     "dockOrder" to tenThousand,
-                    "hiddenPackages" to tenThousand
+                    "hiddenPackages" to tenThousandHidden
                 )
             )
         )
@@ -858,11 +946,11 @@ object LauncherStoreTest {
                 "layout" to mapOf(
                     "dockOrder" to listOf("com.good.one", "../../etc/passwd", "com.a\ncom.injected", "com.a\u0000b", "..\\windows\\sys", "com.good.one"),
                     "pinnedPackages" to listOf("com.good.one", "../secret", "com.x\r\ncom.y"),
-                    "hiddenPackages" to listOf("com.good.one", "/etc/shadow", "com.good.two")
+                    "hiddenPackages" to listOf("com.good.hidden", "/etc/shadow", "com.good.two")
                 ),
                 "weather" to mapOf("cityName" to "Evil\u0000\n" + "X".repeat(120), "latitude" to 55.0, "longitude" to 37.0),
                 "bootAutoLaunch" to mapOf("enabled" to true, "packageName" to "../../etc/passwd"),
-                "wol" to mapOf("name" to "PC\u0000\r\n" + "Z".repeat(80), "mac" to "00:00:00:00:00:00", "broadcastIp" to "+192.168.1.255"),
+                "wol" to mapOf("name" to "PC\u0000\r\n" + "Z".repeat(80), "mac" to "", "broadcastIp" to "+192.168.1.255"),
                 "webRemote" to mapOf("enabled" to true, "port" to 999999, "pin" to "111111")
             )
         )
@@ -871,19 +959,25 @@ object LauncherStoreTest {
         if (hostileDecoded != null) {
             checkEq("hostile dockOrder strips traversal/newline/NUL & dedups", listOf("com.good.one"), hostileDecoded.layout.dockOrder)
             checkEq("hostile pinned strips traversal/CRLF", listOf("com.good.one"), hostileDecoded.layout.pinnedPackages)
-            checkEq("hostile hidden strips /etc/shadow", setOf("com.good.one", "com.good.two"), hostileDecoded.layout.hiddenPackages)
+            checkEq("hostile hidden strips /etc/shadow", setOf("com.good.hidden", "com.good.two"), hostileDecoded.layout.hiddenPackages)
             check("hostile weather city has no CTL/NUL", hostileDecoded.features.weather.cityName.none { it.code < 0x20 || it.code == 0x7F })
             check("hostile weather city truncated <= 64", hostileDecoded.features.weather.cityName.length <= 64, "len=${hostileDecoded.features.weather.cityName.length}")
             checkEq("hostile bootAutoLaunch traversal rejected", "", hostileDecoded.features.bootAutoLaunch.packageName)
+            checkEq("[BUG-051] hostile bootAutoLaunch clears enabled when packageName empty", false, hostileDecoded.features.bootAutoLaunch.enabled)
             check("hostile wol name has no CTL/NUL", hostileDecoded.features.wol.name.none { it.code < 0x20 || it.code == 0x7F })
             check("hostile wol name truncated <= 32", hostileDecoded.features.wol.name.length <= 32, "len=${hostileDecoded.features.wol.name.length}")
-            checkEq("hostile all-zero MAC rejected", "", hostileDecoded.features.wol.mac)
+            checkEq("[BUG-029] empty wol.mac clears MAC cleanly", "", hostileDecoded.features.wol.mac)
             checkEq("hostile +broadcastIp falls back", "255.255.255.255", hostileDecoded.features.wol.broadcastIp)
             checkEq("hostile port clamped to 65535", 65535, hostileDecoded.features.webRemote.port)
             checkEq("hostile crafted PIN never overwrites device PIN", "618293", hostileDecoded.features.webRemote.pin)
         }
+        // [BUG-029][PROTO-024] Non-empty malformed / all-zero / broadcast / multicast MACs MUST fail closed
+        for (badMac in listOf("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF", "NOT-A-VALID-MAC", "01:00:5E:00:00:01", "AA:BB:CC:DD:EE:FF\n")) {
+            val badMacJson = MiniJson.stringify(mapOf("schemaVersion" to 3, "wol" to mapOf("mac" to badMac)))
+            checkEq("[BUG-029] malformed wol.mac '$badMac' rejected fail-closed", null, SettingsBackupCodec.decode(badMacJson, fallback = device))
+        }
 
-        // 6. Out-of-range weather coordinates in backup JSON
+        // 6. Out-of-range weather coordinates in backup JSON MUST be rejected instead of wiping weather (V-09)
         val badCoordPayloads = listOf(
             """{"schemaVersion":3,"weather":{"cityName":"North","latitude":90.0001,"longitude":0.0}}""",
             """{"schemaVersion":3,"weather":{"cityName":"South","latitude":-90.0001,"longitude":0.0}}""",
@@ -892,7 +986,7 @@ object LauncherStoreTest {
         )
         for ((idx, payload) in badCoordPayloads.withIndex()) {
             val d = SettingsBackupCodec.decode(payload, fallback = device)
-            checkEq("out-of-range weather coords #$idx cleared", WeatherConfig(), d?.features?.weather)
+            checkEq("out-of-range weather coords #$idx rejected", null, d)
         }
     }
 
@@ -1003,44 +1097,44 @@ object LauncherStoreTest {
         val threads = listOf(
             Thread {
                 try {
-                    startLatch.await()
+                    if (!startLatch.await(5, TimeUnit.SECONDS)) throw AssertionError("s1 start timeout")
                     for (i in 1..rounds) {
                         val p = i.toString().padStart(6, '0')
                         s1.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(pin = p)) }
                     }
                 } catch (t: Throwable) { errors.add(t) }
-            },
+            }.apply { isDaemon = true },
             Thread {
                 try {
-                    startLatch.await()
+                    if (!startLatch.await(5, TimeUnit.SECONDS)) throw AssertionError("s2 start timeout")
                     for (i in 1..rounds) {
                         s2.updateFeatures { f -> f.copy(weather = WeatherConfig("City$i", 55.0, 37.0)) }
                     }
                 } catch (t: Throwable) { errors.add(t) }
-            },
+            }.apply { isDaemon = true },
             Thread {
                 try {
-                    startLatch.await()
+                    if (!startLatch.await(5, TimeUnit.SECONDS)) throw AssertionError("s3 start timeout")
                     for (i in 1..rounds) {
                         s3.updateFeatures { f -> f.copy(wol = f.wol.copy(name = "PC-$i", mac = "AA:BB:CC:DD:EE:FF")) }
                     }
                 } catch (t: Throwable) { errors.add(t) }
-            },
+            }.apply { isDaemon = true },
             Thread {
                 try {
-                    startLatch.await()
+                    if (!startLatch.await(5, TimeUnit.SECONDS)) throw AssertionError("s4 start timeout")
                     for (i in 1..rounds) {
                         s4.updateFeatures { f -> f.copy(night = f.night.copy(startHour = i % 24)) }
                     }
                 } catch (t: Throwable) { errors.add(t) }
-            }
+            }.apply { isDaemon = true }
         )
         threads.forEach { it.start() }
         startLatch.countDown()
         threads.forEach { it.join(10_000L) }
 
         val finalState = LauncherStore(sp, legacySp = null).readState()
-        checkEq("concurrent store updates threw 0 errors", 0, errors.size)
+        check("concurrent store updates exited cleanly", errors.isEmpty() && threads.none { it.isAlive }, "errors=${errors.size}")
         checkEq("concurrent PIN last write preserved", rounds.toString().padStart(6, '0'), finalState.features.webRemote.pin)
         checkEq("concurrent weather last write preserved", "City$rounds", finalState.features.weather.cityName)
         checkEq("concurrent wol last write preserved", "PC-$rounds", finalState.features.wol.name)
@@ -1172,7 +1266,7 @@ object LauncherStoreTest {
         val threads = instances.mapIndexed { idx, inst ->
             Thread {
                 try {
-                    latch.await()
+                    if (!latch.await(5, TimeUnit.SECONDS)) throw AssertionError("wp stress latch timeout")
                     val src = WallpaperSource.entries[idx % WallpaperSource.entries.size]
                     for (r in 1..80) {
                         inst.recordWallpaperIndex(src, r % 9, persistImmediately = (r % 2 == 0))
@@ -1185,12 +1279,12 @@ object LauncherStoreTest {
                 } catch (t: Throwable) {
                     errs.add(t)
                 }
-            }
+            }.apply { isDaemon = true }
         }
         threads.forEach { it.start() }
         latch.countDown()
         threads.forEach { it.join(10_000L) }
-        checkEq("4-thread multi-instance wallpaper stress threw 0 errors", 0, errs.size)
+        check("4-thread multi-instance wallpaper stress exited with 0 errors", errs.isEmpty() && threads.none { it.isAlive }, "errs=${errs.size}")
         val fresh = LauncherStore(sp, legacySp = null)
         for (src in WallpaperSource.entries) {
             val expectedDisk = fresh.wallpaperIndexFor(src)
@@ -1312,9 +1406,11 @@ object LauncherStoreTest {
                 webRemote = WebRemoteConfig(true, 8765, "654321")
             )
         )
-        val wrongWolJson = """{"schemaVersion":3,"wol":{"name":42,"mac":12345,"broadcastIp":["10.0.0.255"]}}"""
-        val wrongWolDec = SettingsBackupCodec.decode(wrongWolJson, fallback = fallback)
-        checkEq("decodeWol preserves fallback on non-String JSON values", fallback.features.wol, wrongWolDec?.features?.wol)
+        val wrongWolNonMacJson = """{"schemaVersion":3,"wol":{"name":42,"broadcastIp":["10.0.0.255"]}}"""
+        val wrongWolDec = SettingsBackupCodec.decode(wrongWolNonMacJson, fallback = fallback)
+        checkEq("[BUG-075] decodeWol preserves name/mac and sanitizes non-String broadcastIp consistently", fallback.features.wol.copy(broadcastIp = WolTarget.DEFAULT_BROADCAST), wrongWolDec?.features?.wol)
+        val wrongWolMacJson = """{"schemaVersion":3,"wol":{"name":42,"mac":12345,"broadcastIp":["10.0.0.255"]}}"""
+        checkEq("[BUG-075] decodeWol fails closed on non-String wol.mac", null, SettingsBackupCodec.decode(wrongWolMacJson, fallback = fallback))
 
         val ctlEnumJson = """{
             "schemaVersion":3,
@@ -1385,10 +1481,13 @@ object LauncherStoreTest {
             overMax.writeText(baseJson + " ".repeat(SettingsBackupCodec.MAX_BACKUP_BYTES - baseJson.length + 1), Charsets.UTF_8)
             checkEq("importFromFiles rejects 262_145B file", false, SettingsBackupCodec.importFromFiles(listOf(overMax), fallback).success)
 
-            // Adjudication: corrupt primary MUST fail closed (DO NOT silently fall through to mirror!)
-            val corruptPrimary = File(tmpRoot, "corrupt_primary.json").apply { writeText("{corrupt_json_payload") }
-            val failClosed = SettingsBackupCodec.importFromFiles(listOf(corruptPrimary, mirror), fallback)
-            checkEq("corrupt primary fails closed without falling through to mirror", false, failClosed.success)
+            // V-10: newest corrupt candidate falls back to older valid candidate; newer valid mirror beats older primary
+            val corruptPrimary = File(tmpRoot, "corrupt_primary.json").apply {
+                writeText("{corrupt_json_payload")
+                setLastModified(mirror.lastModified() + 5_000L)
+            }
+            val fallbackToValid = SettingsBackupCodec.importFromFiles(listOf(corruptPrimary, mirror), fallback)
+            check("corrupt newer primary falls back to older valid mirror", fallbackToValid.success && fallbackToValid.state?.appearance?.dimPercent == 30)
 
             // Missing primary -> cleanly falls back to valid mirror
             val missingPrimary = File(tmpRoot, "does_not_exist.json")
@@ -1401,19 +1500,25 @@ object LauncherStoreTest {
             val writerDone = AtomicBoolean(false)
             val corruptReads = AtomicInteger(0)
             val validReads = AtomicInteger(0)
+            val readerErr = AtomicReference<Throwable?>(null)
+            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
             val readerThread = Thread {
-                while (!writerDone.get() || validReads.get() < 20) {
-                    if (raceFile.isFile) {
-                        val res = SettingsBackupCodec.importFromFiles(listOf(raceFile), LauncherState())
-                        if (res.success && res.state != null) {
-                            validReads.incrementAndGet()
-                        } else if (!res.message.contains("Ошибка чтения")) {
-                            corruptReads.incrementAndGet()
+                try {
+                    while ((!writerDone.get() || validReads.get() < 20) && System.nanoTime() < deadlineNs) {
+                        if (raceFile.isFile) {
+                            val res = SettingsBackupCodec.importFromFiles(listOf(raceFile), LauncherState())
+                            if (res.success && res.state != null) {
+                                validReads.incrementAndGet()
+                            } else if (!res.message.contains("Ошибка чтения")) {
+                                corruptReads.incrementAndGet()
+                            }
                         }
+                        if (writerDone.get() && validReads.get() >= 20) break
                     }
-                    if (writerDone.get() && validReads.get() >= 20) break
+                } catch (t: Throwable) {
+                    readerErr.compareAndSet(null, t)
                 }
-            }
+            }.apply { isDaemon = true }
             readerThread.start()
             for (i in 1..50) {
                 val st = fallback.copy(appearance = fallback.appearance.copy(dimPercent = i % 70))
@@ -1422,6 +1527,7 @@ object LauncherStoreTest {
             }
             writerDone.set(true)
             readerThread.join(10_000L)
+            check("[TEST-011] concurrent reader exited cleanly with 0 errors", !readerThread.isAlive && readerErr.get() == null, "alive=${readerThread.isAlive} err=${readerErr.get()}")
             checkEq("concurrent reader saw 0 truncated/corrupt JSON reads", 0, corruptReads.get())
             check("concurrent reader completed >=20 valid reads", validReads.get() >= 20, "reads=${validReads.get()}")
             val raceLeftovers = tmpRoot.listFiles().orEmpty().filter { it.name.endsWith(".tmp") }
@@ -1429,6 +1535,436 @@ object LauncherStoreTest {
         } finally {
             tmpRoot.deleteRecursively()
         }
+    }
+
+    private fun testWave4StoreCacheBackupUndoAndClamps() {
+        // V-18: Multi-instance RAM cache coherence on shared SharedPreferences
+        val sharedPrefs = FakeSharedPreferences()
+        val storeA = LauncherStore(sharedPrefs, null)
+        val storeB = LauncherStore(sharedPrefs, null)
+        storeA.recordWallpaperIndex(WallpaperSource.CUSTOM, 7, persistImmediately = false)
+        checkEq("storeB sees storeA RAM wallpaper index immediately (V-18)", 7, storeB.wallpaperIndexFor(WallpaperSource.CUSTOM))
+        storeB.flushWallpaperIndices()
+        val storeC = LauncherStore(sharedPrefs, null)
+        checkEq("storeC reads flushed wallpaper index", 7, storeC.wallpaperIndexFor(WallpaperSource.CUSTOM))
+
+        // T1-1.7 + V-09: wallpaperLocked persistence, upper clamps (0..1440, 0..240), self-hide filter
+        val updated = storeA.updateAppearance {
+            it.copy(wallpaperLocked = true, wallpaperIntervalMin = 99_999, ambientTimeoutMin = 9_999)
+        }
+        checkEq("wallpaperLocked persisted", true, updated.appearance.wallpaperLocked)
+        checkEq("wallpaperIntervalMin clamped to 1440", 1440, updated.appearance.wallpaperIntervalMin)
+        checkEq("ambientTimeoutMin clamped to 240", 240, updated.appearance.ambientTimeoutMin)
+        val layoutUpd = storeA.updateAppsLayout {
+            it.copy(hiddenPackages = setOf("com.will.ambienthome", "org.other.app"))
+        }
+        checkEq("self-package filtered from hiddenPackages (V-09)", setOf("org.other.app"), layoutUpd.layout.hiddenPackages)
+
+        // Backup codec: wallpaperLocked round-trip, BOM accept, empty/unknown v1 reject, newest mtime & pre_import_undo
+        val encoded = SettingsBackupCodec.encode(updated)
+        val decodedBom = SettingsBackupCodec.decode("\uFEFF" + encoded, fallback = LauncherState())
+        checkEq("BOM-prefixed backup decodes cleanly (V-48)", true, decodedBom?.appearance?.wallpaperLocked)
+        checkEq("empty sections backup rejected (V-09)", null, SettingsBackupCodec.decode("""{"schemaVersion":3}""", fallback = updated))
+        checkEq("unknown-only v1 backup rejected (V-09)", null, SettingsBackupCodec.decode("""{"schemaVersion":1,"bogus":{"a":1}}""", fallback = updated))
+        checkEq("section with only unknown keys rejected", null, SettingsBackupCodec.decode("""{"schemaVersion":3,"appearance":{"unknownKey":42}}""", fallback = updated))
+        val withWeather = updated.copy(features = updated.features.copy(weather = WeatherConfig("Москва", 55.75, 37.61)))
+        checkEq("weather section without cityName rejected instead of wiping", null, SettingsBackupCodec.decode("""{"schemaVersion":3,"weather":{"unknown":1}}""", fallback = withWeather))
+        val clearedWeather = SettingsBackupCodec.decode("""{"schemaVersion":3,"weather":{"cityName":"","latitude":null,"longitude":null}}""", fallback = withWeather)
+        checkEq("explicit blank cityName disables weather", false, clearedWeather?.features?.weather?.isConfigured)
+        check("formatBackupSummary includes mode & weather", SettingsBackupCodec.formatBackupSummary(updated).contains("Обои:"))
+
+        val tmp = Files.createTempDirectory("ambient_w4_backup_test").toFile()
+        try {
+            val older = File(tmp, "old.json").apply {
+                writeText(SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(dimPercent = 15))))
+                setLastModified(1_700_000_000_000L)
+            }
+            val newer = File(tmp, "new.json").apply {
+                writeText(SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(dimPercent = 45))))
+                setLastModified(1_700_000_060_000L)
+            }
+            val resNewest = SettingsBackupCodec.importFromFiles(listOf(older, newer), LauncherState())
+            checkEq("importFromFiles selects newest by lastModified DESC (V-10)", 45, resNewest.state?.appearance?.dimPercent)
+            checkEq("importFromFiles reports sourceFile", newer.name, resNewest.sourceFile?.name)
+
+            val undoFile = File(tmp, "pre_import_undo.json")
+            checkEq("savePreImportUndoToFile succeeds (T1-1.6)", true, SettingsBackupCodec.savePreImportUndoToFile(undoFile, updated))
+            val undoDecoded = SettingsBackupCodec.decode(undoFile.readText(Charsets.UTF_8), fallback = LauncherState())
+            checkEq("pre_import_undo.json preserves wallpaperLocked", true, undoDecoded?.appearance?.wallpaperLocked)
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testWave5MutationKillsAndBackupRegressions() {
+        // M08 & M09: direct SettingsBackupCodec.decode() upper clamps (1440 / 240)
+        val clamped = SettingsBackupCodec.decode(
+            """{"schemaVersion":3,"appearance":{"wallpaperIntervalMin":99999,"ambientTimeoutMin":9999}}""",
+            LauncherState()
+        )
+        checkEq("M08 decode clamps wallpaperIntervalMin upper 1440", 1440, clamped?.appearance?.wallpaperIntervalMin)
+        checkEq("M09 decode clamps ambientTimeoutMin upper 240", 240, clamped?.appearance?.ambientTimeoutMin)
+        val edgeClamp = SettingsBackupCodec.decode(
+            """{"schemaVersion":3,"appearance":{"wallpaperIntervalMin":1441,"ambientTimeoutMin":241}}""",
+            LauncherState()
+        )
+        checkEq("M08 decode clamps 1441 -> 1440", 1440, edgeClamp?.appearance?.wallpaperIntervalMin)
+        checkEq("M09 decode clamps 241 -> 240", 240, edgeClamp?.appearance?.ambientTimeoutMin)
+
+        // M10 & bootAutoLaunch self-package guard directly in SettingsBackupCodec.decode() + LauncherStore
+        val selfDec = SettingsBackupCodec.decode(
+            """{"schemaVersion":3,"layout":{"hiddenPackages":["com.will.ambienthome","COM.WILL.AMBIENTHOME","org.smarttube.stable"]},"bootAutoLaunch":{"enabled":true,"packageName":"com.will.ambienthome"}}""",
+            LauncherState()
+        )
+        checkEq("M10 decode strips self-package from hiddenPackages", setOf("org.smarttube.stable"), selfDec?.layout?.hiddenPackages)
+        checkEq("decode clears self-package in bootAutoLaunch.packageName", "", selfDec?.features?.bootAutoLaunch?.packageName)
+        checkEq("decode disables bootAutoLaunch for self-package", false, selfDec?.features?.bootAutoLaunch?.enabled)
+        val selfUpperDec = SettingsBackupCodec.decode(
+            """{"schemaVersion":3,"bootAutoLaunch":{"enabled":true,"packageName":"COM.WILL.AMBIENTHOME"}}""",
+            LauncherState()
+        )
+        checkEq("decode clears uppercase self-package bootAutoLaunch", "" to false, selfUpperDec?.features?.bootAutoLaunch?.let { it.packageName to it.enabled })
+
+        val sp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true))
+        val store = LauncherStore(sp, null)
+        val storeSelfBoot = store.updateFeatures {
+            it.copy(bootAutoLaunch = BootAutoLaunchConfig(enabled = true, packageName = "com.will.ambienthome", lastHandledBootId = "b1"))
+        }
+        checkEq("LauncherStore clears self-package bootAutoLaunch", "" to false, storeSelfBoot.features.bootAutoLaunch.packageName to storeSelfBoot.features.bootAutoLaunch.enabled)
+
+        // M11: sibling known key passes L210 hasKnownKey so decodeWeather() L360 cityName guard MUST reject & NOT wipe weather
+        val withWeather = LauncherState(features = FeatureState(weather = WeatherConfig("Москва", 55.75, 37.61)))
+        checkEq(
+            "M11 decode rejects weather:{} even with valid sibling appearance section",
+            null,
+            SettingsBackupCodec.decode("""{"schemaVersion":3,"appearance":{"showClock":true},"weather":{}}""", fallback = withWeather)
+        )
+        checkEq(
+            "M11 decode rejects weather without cityName even with lat/lon",
+            null,
+            SettingsBackupCodec.decode("""{"schemaVersion":3,"appearance":{"showClock":true},"weather":{"latitude":55.0,"longitude":37.0}}""", fallback = withWeather)
+        )
+
+        testWave5AtomicWriteSymlinkEscapeAndImportToctou()
+    }
+
+    private fun testWave5AtomicWriteSymlinkEscapeAndImportToctou() {
+        val tmp = Files.createTempDirectory("ambient_w5_sym_escape").toFile()
+        val origSym = isSymlinkPath
+        try {
+            val realDir = File(tmp, "real").apply { mkdirs() }
+            val subDir = File(realDir, "sub").apply { mkdirs() }
+
+            // M13: symlink parent directory refused by atomicWriteUtf8 & exportToFiles (real OS symlink if available + deterministic hook)
+            val osSymDir = File(tmp, "os_sym_parent")
+            val osSymCreated = try { Files.createSymbolicLink(osSymDir.toPath(), realDir.toPath()); true } catch (_: Throwable) { false }
+            if (osSymCreated) {
+                val resOs = SettingsBackupCodec.exportToFiles(File(osSymDir, "backup.json"), null, LauncherState())
+                checkEq("M13 real OS symlink parent refused by exportToFiles", false, resOs.success)
+                checkEq("M13 real OS symlink parent wrote 0 files", false, File(realDir, "backup.json").exists())
+            }
+            val fakeSymDir = File(tmp, "sym_parent").apply { mkdirs() }
+            isSymlinkPath = { p -> p == fakeSymDir.toPath() || origSym(p) }
+            val symExpRes = SettingsBackupCodec.exportToFiles(File(fakeSymDir, "backup.json"), null, LauncherState())
+            checkEq("M13 exportToFiles refuses symlink parent", false, symExpRes.success)
+            checkEq("M13 symlink parent leaves 0 written files", 0, fakeSymDir.listFiles().orEmpty().size)
+            var m13Reason = ""
+            try { atomicWriteUtf8(File(fakeSymDir, "direct.json"), "{}") } catch (e: FileSystemException) { m13Reason = e.reason.orEmpty() }
+            check("M13 atomicWriteUtf8 throws symlink directory FileSystemException", m13Reason.contains("symlink directory"), m13Reason)
+
+            // M14: canonical parent escape (.. / .) + normalized symlink guard in atomicWriteUtf8
+            isSymlinkPath = origSym
+            var m14DotDotReason = ""
+            try { atomicWriteUtf8(File(subDir, ".."), "{}") } catch (e: FileSystemException) { m14DotDotReason = e.reason.orEmpty() }
+            check("M14 atomicWriteUtf8 rejects '..' canonical parent escape", m14DotDotReason.contains("escapes parent"), m14DotDotReason)
+            var m14DotReason = ""
+            try { atomicWriteUtf8(File(subDir, "."), "{}") } catch (e: FileSystemException) { m14DotReason = e.reason.orEmpty() }
+            check("M14 atomicWriteUtf8 rejects '.' canonical parent escape", m14DotReason.contains("escapes parent"), m14DotReason)
+            val normCanon = File(subDir.canonicalFile, "escaped.json").toPath().normalize()
+            val nonCanonTarget = File(File(subDir, "."), "escaped.json")
+            isSymlinkPath = { p -> p == normCanon }
+            var m14NormSymReason = ""
+            try { atomicWriteUtf8(nonCanonTarget, "{}") } catch (e: FileSystemException) { m14NormSymReason = e.reason.orEmpty() }
+            check("M14 atomicWriteUtf8 rejects normalized symlink target", m14NormSymReason.contains("escapes parent"), m14NormSymReason)
+            isSymlinkPath = origSym
+
+            // BackupResult mirrored / notFound / rawJson flags & atomic applyImportedJson TOCTOU fix
+            val pFile = File(realDir, "p.json"); val mFile = File(subDir, "m.json")
+            checkEq("exportToFiles mirrored=false when mirror null", false, SettingsBackupCodec.exportToFiles(pFile, null, LauncherState()).mirrored)
+            checkEq("exportToFiles mirrored=true when mirror writable", true, SettingsBackupCodec.exportToFiles(pFile, mFile, LauncherState()).mirrored)
+            val nf = SettingsBackupCodec.importFromFiles(listOf(File(realDir, "missing.json")), LauncherState())
+            checkEq("importFromFiles missing sets notFound=true", true, !nf.success && nf.notFound)
+            val okImp = SettingsBackupCodec.importFromFiles(listOf(pFile), LauncherState())
+            check("importFromFiles populates rawJson for atomic apply", okImp.success && !okImp.rawJson.isNullOrBlank())
+
+            val sp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true))
+            val store = LauncherStore(sp, null)
+            store.updateFeatures { it.copy(weather = WeatherConfig("Казань", 55.79, 49.11), webRemote = WebRemoteConfig(true, 8765, "654321")) }
+            val partialJson = """{"schemaVersion":3,"appearance":{"dimPercent":35}}"""
+            val applied = SettingsBackupCodec.applyImportedJson(store, partialJson)
+            checkEq("applyImportedJson applied dimPercent=35", 35, applied?.appearance?.dimPercent)
+            checkEq("applyImportedJson preserves fresh weather", "Казань", applied?.features?.weather?.cityName)
+            checkEq("applyImportedJson preserves fresh PIN", "654321", applied?.features?.webRemote?.pin)
+            checkEq("applyImportedJson rejects invalid JSON -> null", null, SettingsBackupCodec.applyImportedJson(store, """{"schemaVersion":3}"""))
+        } finally {
+            isSymlinkPath = origSym
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testWave41aSec001Sec002Bug005AndUndoContracts() {
+        // [BUG-005] SettingsBackupCodec.encode emits strictly self-decodable JSON for unconfigured/BiDi WeatherConfig
+        for ((lbl, wCfg) in listOf(
+            "unconfigured non-blank city" to WeatherConfig("Москва", Double.NaN, Double.NaN),
+            "unconfigured BiDi city" to WeatherConfig("\u202E", Double.NaN, Double.NaN),
+            "configured BiDi-only city" to WeatherConfig("\u202E", 55.75, 37.61)
+        )) {
+            val st = LauncherState(features = FeatureState(weather = wCfg))
+            val enc = SettingsBackupCodec.encode(st)
+            val dec = SettingsBackupCodec.decode(enc, LauncherState())
+            check("[BUG-005] encode->decode round-trip succeeds ($lbl)", dec != null && !dec.features.weather.isConfigured && dec.features.weather.cityName.isEmpty(), "enc=$enc dec=$dec")
+        }
+
+        // [SEC-001][SEC-002] Unpredictable CREATE_NEW temp files, ancestor/tmp symlink checks, importFromFiles NOFOLLOW_LINKS
+        val tmp = Files.createTempDirectory("ambient_sec001_test").toFile()
+        val origSym = isSymlinkPath
+        try {
+            val outDir = File(tmp, "out").apply { mkdirs() }
+            val probeTarget = File(outDir, "probe_seq.json")
+            val checkedPaths = ArrayList<String>()
+            isSymlinkPath = { p -> checkedPaths.add(p.fileName?.toString().orEmpty()); origSym(p) }
+            atomicWriteUtf8(probeTarget, """{"schemaVersion":3,"appearance":{"dimPercent":25}}""")
+            check("[SEC-001][SEC-002] atomicWriteUtf8 invokes isSymlinkPath on temp file", checkedPaths.any { it.endsWith(".tmp") }, "checked=$checkedPaths")
+            isSymlinkPath = origSym
+
+            // Pre-create predictable .<name>.<1..200>.tmp traps and verify NONE are clobbered (unpredictable name + CREATE_NEW)
+            val predTarget = File(outDir, "predictable.json")
+            val traps = (1..200).map { i -> File(outDir, ".predictable.json.$i.tmp").apply { writeText("PREEXISTING_$i") } }
+            atomicWriteUtf8(predTarget, """{"schemaVersion":3,"appearance":{"dimPercent":42}}""")
+            val untouched = traps.all { it.isFile && it.readText().startsWith("PREEXISTING_") }
+            check("[SEC-001][SEC-002] atomicWriteUtf8 does not clobber predictable .<seq>.tmp files", untouched)
+
+            // Ancestor symlink refusal (deterministic via isSymlinkPath hook on grandparent dir)
+            val ancDir = File(tmp, "anc_sym").apply { mkdirs() }
+            val nestedSub = File(ancDir, "child").apply { mkdirs() }
+            val nestedTarget = File(nestedSub, "backup.json")
+            isSymlinkPath = { p -> p == ancDir.toPath() || origSym(p) }
+            var ancThrew = false
+            try { atomicWriteUtf8(nestedTarget, "{}") } catch (_: FileSystemException) { ancThrew = true }
+            check("[SEC-001][SEC-002] atomicWriteUtf8 refuses ancestor symlink directory", ancThrew && !nestedTarget.exists())
+            isSymlinkPath = origSym
+
+            // importFromFiles rejects symlink target & symlink ancestor via NOFOLLOW_LINKS + symlink seam
+            val validBackup = File(outDir, "ambient_home_backup.json").apply {
+                writeText(SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(dimPercent = 44))))
+            }
+            isSymlinkPath = { p -> p == validBackup.toPath() || origSym(p) }
+            checkEq("[SEC-001][SEC-002] importFromFiles refuses symlink target", false, SettingsBackupCodec.importFromFiles(listOf(validBackup), LauncherState()).success)
+            isSymlinkPath = { p -> p == outDir.toPath() || origSym(p) }
+            checkEq("[SEC-001][SEC-002] importFromFiles refuses symlink ancestor", false, SettingsBackupCodec.importFromFiles(listOf(validBackup), LauncherState()).success)
+            isSymlinkPath = origSym
+
+            // Verify source uses StandardOpenOption.CREATE_NEW and LinkOption.NOFOLLOW_LINKS
+            val codecFile = listOf(
+                File("src/com/will/ambienthome/data/SettingsBackupCodec.kt"),
+                File("launcher/src/com/will/ambienthome/data/SettingsBackupCodec.kt")
+            ).firstOrNull { it.isFile }
+            check("[SEC-001] SettingsBackupCodec.kt located", codecFile != null)
+            if (codecFile != null) {
+                val src = codecFile.readText(Charsets.UTF_8)
+                check("[SEC-001][SEC-002] SettingsBackupCodec uses CREATE_NEW + FileChannel/stream", src.contains("StandardOpenOption.CREATE_NEW") && (src.contains("FileChannel.open") || src.contains("Files.newOutputStream")))
+                check("[SEC-001][SEC-002] SettingsBackupCodec uses LinkOption.NOFOLLOW_LINKS", src.contains("LinkOption.NOFOLLOW_LINKS"))
+            }
+
+            // [FEAT-002] Verify pre_import_undo helper contract (hasPreImportUndoFile & restorePreImportUndoFromFile)
+            val hasM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull { it.name.startsWith("hasPreImportUndoFile") && it.parameterCount == 1 }
+            val restoreM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull { it.name.startsWith("restorePreImportUndoFromFile") && it.parameterCount == 2 }
+            check("[FEAT-002] SettingsBackupCodec exposes pre-import undo helpers", hasM != null && restoreM != null)
+            if (hasM != null && restoreM != null) {
+                hasM.isAccessible = true; restoreM.isAccessible = true
+                val undoFile = File(tmp, "pre_import_undo.json")
+                checkEq("[FEAT-002] hasPreImportUndoFile false when missing", false, hasM.invoke(SettingsBackupCodec, undoFile))
+                val sp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true))
+                val store = LauncherStore(sp, null)
+                store.replaceState {
+                    LauncherState(
+                        appearance = AppearanceState(dimPercent = 18),
+                        features = FeatureState(webRemote = WebRemoteConfig(true, 8765, "654321"))
+                    )
+                }
+                SettingsBackupCodec.savePreImportUndoToFile(undoFile, store.readState())
+                checkEq("[FEAT-002] hasPreImportUndoFile true when valid", true, hasM.invoke(SettingsBackupCodec, undoFile))
+                store.updateAppearance { it.copy(dimPercent = 60) }
+                store.updateFeatures { it.copy(webRemote = it.webRemote.copy(pin = "112233")) }
+                val res = restoreM.invoke(SettingsBackupCodec, undoFile, store) as SettingsBackupCodec.BackupResult
+                check("[FEAT-002] restorePreImportUndoFromFile restores dim=18 & preserves PIN", res.success && store.readState().appearance.dimPercent == 18 && store.readState().features.webRemote.pin == "112233")
+            }
+        } finally {
+            isSymlinkPath = origSym
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testWave42aStoreAndBackupSpecRegressions() {
+        // [BUG-019][BUG-022][BUG-036] Non-LAN wol.broadcastIp rejected/sanitized across LauncherStore & SettingsBackupCodec
+        val nonLanIps = listOf("8.8.8.8", "224.0.0.1", "127.0.0.1", "100.64.0.1", "100.64.0.255", "192.169.1.255", "0.0.0.0", "240.0.0.1", "1.1.1.1")
+        val validLanIps = listOf("192.168.1.255", "10.0.0.255", "172.16.255.255", "169.254.255.255", "255.255.255.255")
+        val baseStore = LauncherStore(FakeSharedPreferences(mutableMapOf("migrated_v2" to true)), legacySp = null)
+        val seededBase = baseStore.updateFeatures {
+            it.copy(wol = WolTarget("MyPC", "AA:BB:CC:DD:EE:FF", "192.168.1.255"))
+        }
+        for (badIp in nonLanIps) {
+            val st = baseStore.updateFeatures { it.copy(wol = WolTarget("MyPC", "AA:BB:CC:DD:EE:FF", badIp)) }
+            checkEq("[BUG-019][BUG-022][BUG-036] LauncherStore sanitizes non-LAN '$badIp'", "255.255.255.255", st.features.wol.broadcastIp)
+            check("[BUG-019][BUG-022][BUG-036] WolSender accepts persisted broadcastIp for '$badIp'", WolSender.resolveDestinations(st.features.wol, "", emptyList()).isNotEmpty())
+            val rawSp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true, "wol_mac" to "AA:BB:CC:DD:EE:FF", "wol_bcast" to badIp))
+            checkEq("[BUG-019][BUG-022][BUG-036] LauncherStore readState sanitizes legacy disk '$badIp'", "255.255.255.255", LauncherStore(rawSp, null).readState().features.wol.broadcastIp)
+            val dec = SettingsBackupCodec.decode("""{"schemaVersion":3,"wol":{"broadcastIp":"$badIp"}}""", fallback = seededBase)
+            checkEq("[BUG-019][BUG-022][BUG-036] SettingsBackupCodec sanitizes non-LAN '$badIp'", "255.255.255.255", dec?.features?.wol?.broadcastIp)
+        }
+        for (okIp in validLanIps) {
+            val st = baseStore.updateFeatures { it.copy(wol = WolTarget("MyPC", "AA:BB:CC:DD:EE:FF", okIp)) }
+            checkEq("[BUG-019][BUG-022][BUG-036] LauncherStore keeps LAN '$okIp'", okIp, st.features.wol.broadcastIp)
+            val dec = SettingsBackupCodec.decode("""{"schemaVersion":3,"wol":{"broadcastIp":"$okIp"}}""", fallback = seededBase)
+            checkEq("[BUG-019][BUG-022][BUG-036] SettingsBackupCodec keeps LAN '$okIp'", okIp, dec?.features?.wol?.broadcastIp)
+        }
+
+        // [BUG-029] applyImportedJson never wipes valid wol.mac on malformed non-empty MAC; blank clears
+        val macSp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true))
+        val macStore = LauncherStore(macSp, null)
+        macStore.updateFeatures { it.copy(wol = WolTarget("Box", "A4:BB:6D:12:34:56", "192.168.1.255")) }
+        val rejectedMac = SettingsBackupCodec.applyImportedJson(macStore, """{"schemaVersion":3,"wol":{"mac":"NOT-A-VALID-MAC"}}""")
+        checkEq("[BUG-029] applyImportedJson rejects malformed MAC", null, rejectedMac)
+        checkEq("[BUG-029] existing valid wol.mac preserved after rejected import", "A4:BB:6D:12:34:56", macStore.readState().features.wol.mac)
+        val clearedMac = SettingsBackupCodec.applyImportedJson(macStore, """{"schemaVersion":3,"wol":{"mac":"   "}}""")
+        checkEq("[BUG-029] blank wol.mac clears existing MAC", "", clearedMac?.features?.wol?.mac)
+
+        // [BUG-030] Forward-compat lenient fallback contract pinned + non-breaking advisory warnings helper
+        val lenientFallback = LauncherState(
+            appearance = AppearanceState(homeMode = HomeMode.GRID, wallpaperSource = WallpaperSource.GRADIENT, clockStyle = AmbientClockStyle.ANALOG, dimPercent = 33),
+            features = FeatureState(night = NightConfig(NightMode.ON, 21, 6, 65), wol = WolTarget("PC", "A4:BB:6D:12:34:56", "192.168.1.255"))
+        )
+        val unknownEnumPayload = """{"schemaVersion":3,"appearance":{"homeMode":"FUTURE_MODE","wallpaperSource":"FUTURE_SRC","dimPercent":"bad"},"night":{"mode":"FUTURE_NIGHT"},"wol":{"broadcastIp":"8.8.8.8"}}"""
+        val lenientDec = SettingsBackupCodec.decode(unknownEnumPayload, fallback = lenientFallback)
+        checkEq("[BUG-030] lenient fallback preserves base appearance/night unchanged", lenientFallback.appearance, lenientDec?.appearance)
+        checkEq("[BUG-030] lenient fallback preserves base night unchanged", lenientFallback.features.night, lenientDec?.features?.night)
+        val warnM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull { it.name.startsWith("collectImportWarnings") && it.parameterCount == 1 }?.apply { isAccessible = true }
+        check("[BUG-030] SettingsBackupCodec exposes collectImportWarnings", warnM != null)
+        if (warnM != null) {
+            @Suppress("UNCHECKED_CAST")
+            val warns = warnM.invoke(SettingsBackupCodec, unknownEnumPayload) as List<String>
+            check("[BUG-030] collectImportWarnings flags invalid enum/type/broadcastIp",
+                listOf("appearance.homeMode", "appearance.wallpaperSource", "appearance.dimPercent", "night.mode", "wol.broadcastIp").all { it in warns },
+                "warns=$warns")
+            @Suppress("UNCHECKED_CAST")
+            val cleanWarns = warnM.invoke(SettingsBackupCodec, SettingsBackupCodec.encode(lenientFallback)) as List<String>
+            checkEq("[BUG-030] clean backup emits 0 advisory warnings", emptyList<String>(), cleanWarns)
+        }
+
+        // [BUG-031] LauncherStore keeps pinnedPackages/dockOrder strictly disjoint from hiddenPackages + idempotent under concurrency
+        val disjStore = LauncherStore(FakeSharedPreferences(mutableMapOf("migrated_v2" to true)), null)
+        val d1 = disjStore.updateAppsLayout {
+            AppsLayoutState(
+                dockOrder = listOf("org.a.one", "org.b.two"),
+                pinnedPackages = listOf("org.a.one", "org.b.two"),
+                hiddenPackages = setOf("org.a.one")
+            )
+        }
+        checkEq("[BUG-031] hidden pkg removed from pinnedPackages", listOf("org.b.two"), d1.layout.pinnedPackages)
+        checkEq("[BUG-031] hidden pkg removed from dockOrder", listOf("org.b.two"), d1.layout.dockOrder)
+        val d2 = disjStore.updateAppsLayout { it.copy(hiddenPackages = it.hiddenPackages + "org.a.one") }
+        checkEq("[BUG-031] repeated hide is idempotent", d1.layout, d2.layout)
+        val raceLatch = CountDownLatch(1); val raceDone = CountDownLatch(2)
+        val raceViolations = AtomicInteger(0)
+        val raceErr = AtomicReference<Throwable?>(null)
+        val rT1 = Thread {
+            try {
+                if (!raceLatch.await(5, TimeUnit.SECONDS)) throw AssertionError("raceLatch t1 timeout")
+                repeat(50) {
+                    val st = disjStore.updateAppsLayout { it.copy(pinnedPackages = (it.pinnedPackages + "org.b.two").distinct()) }
+                    if (st.layout.pinnedPackages.any { it in st.layout.hiddenPackages }) raceViolations.incrementAndGet()
+                }
+            } catch (t: Throwable) { raceErr.compareAndSet(null, t) } finally { raceDone.countDown() }
+        }.apply { isDaemon = true; start() }
+        val rT2 = Thread {
+            try {
+                if (!raceLatch.await(5, TimeUnit.SECONDS)) throw AssertionError("raceLatch t2 timeout")
+                repeat(50) {
+                    val st = disjStore.updateAppsLayout { it.copy(hiddenPackages = it.hiddenPackages + "org.b.two") }
+                    if (st.layout.pinnedPackages.any { it in st.layout.hiddenPackages }) raceViolations.incrementAndGet()
+                }
+            } catch (t: Throwable) { raceErr.compareAndSet(null, t) } finally { raceDone.countDown() }
+        }.apply { isDaemon = true; start() }
+        raceLatch.countDown()
+        check("[BUG-031] concurrent pin+hide completed in time", raceDone.await(10, TimeUnit.SECONDS))
+        rT1.join(1_000L); rT2.join(1_000L)
+        check("[BUG-031] concurrent pin+hide threads exited cleanly", !rT1.isAlive && !rT2.isAlive && raceErr.get() == null, "err=${raceErr.get()}")
+        checkEq("[BUG-031] 0 pinned/hidden overlap violations under concurrent pin+hide", 0, raceViolations.get())
+
+        // [BUG-034] Failed SharedPreferences.apply() MUST NOT corrupt wpCache dirty/RAM state
+        val failSp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true))
+        val failStore = LauncherStore(failSp, null)
+        failStore.recordWallpaperIndex(WallpaperSource.BUILTIN, 2, persistImmediately = true)
+        failSp.failOnNextApply = true
+        var threwImm = false
+        try { failStore.recordWallpaperIndex(WallpaperSource.BUILTIN, 5, persistImmediately = true) } catch (_: RuntimeException) { threwImm = true }
+        checkEq("[BUG-034] immediate apply failure propagates", true, threwImm)
+        checkEq("[BUG-034] wpCache RAM remains 2 when immediate apply throws", 2, failStore.wallpaperIndexFor(WallpaperSource.BUILTIN))
+
+        failStore.recordWallpaperIndex(WallpaperSource.CUSTOM, 6, persistImmediately = false)
+        failSp.failOnNextApply = true
+        var threwFlush = false
+        try { failStore.flushWallpaperIndices() } catch (_: RuntimeException) { threwFlush = true }
+        checkEq("[BUG-034] flush apply failure propagates", true, threwFlush)
+        checkEq("[BUG-034] dirty RAM CUSTOM=6 retained after failed flush", 6, failStore.wallpaperIndexFor(WallpaperSource.CUSTOM))
+        failStore.flushWallpaperIndices()
+        checkEq("[BUG-034] retry flush persists CUSTOM=6 after prior failed apply", 6, failSp.getInt("wp_index_1", -1))
+
+        // [BUG-040] Legacy v2 wp_index migrates deterministically and never teleports on partial updateAppearance
+        val legSp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true, "wp_source" to WallpaperSource.BUILTIN.code, "wp_index" to 4))
+        val legStore = LauncherStore(legSp, null)
+        checkEq("[BUG-040] legacy v2 BUILTIN reads 4", 4, legStore.wallpaperIndexFor(WallpaperSource.BUILTIN))
+        val switched = legStore.updateAppearance { it.copy(wallpaperSource = WallpaperSource.CUSTOM, wallpaperIndices = emptyMap()) }
+        checkEq("[BUG-040] BUILTIN retains legacy index 4 after switching source", 4, switched.appearance.wallpaperIndexFor(WallpaperSource.BUILTIN))
+        checkEq("[BUG-040] CUSTOM does NOT inherit teleported legacy index 4", 0, switched.appearance.wallpaperIndexFor(WallpaperSource.CUSTOM))
+        val reloadedLeg = LauncherStore(legSp, null).readState()
+        checkEq("[BUG-040] reloaded BUILTIN still 4", 4, reloadedLeg.appearance.wallpaperIndexFor(WallpaperSource.BUILTIN))
+        checkEq("[BUG-040] reloaded CUSTOM still 0", 0, reloadedLeg.appearance.wallpaperIndexFor(WallpaperSource.CUSTOM))
+
+        // [BUG-051] Empty/invalid bootAutoLaunch.packageName forces enabled=false in codec & store
+        val bootEmpty = SettingsBackupCodec.decode("""{"schemaVersion":3,"bootAutoLaunch":{"enabled":true,"packageName":""}}""", fallback = seededBase)
+        checkEq("[BUG-051] codec empty boot pkg forces enabled=false", false, bootEmpty?.features?.bootAutoLaunch?.enabled)
+        val bootBad = SettingsBackupCodec.decode("""{"schemaVersion":3,"bootAutoLaunch":{"enabled":true,"packageName":"../bad"}}""", fallback = seededBase)
+        checkEq("[BUG-051] codec invalid boot pkg forces enabled=false", false, bootBad?.features?.bootAutoLaunch?.enabled)
+        checkEq("[BUG-051] codec invalid boot pkg clears packageName", "", bootBad?.features?.bootAutoLaunch?.packageName)
+        val bootStoreSt = baseStore.updateFeatures { it.copy(bootAutoLaunch = BootAutoLaunchConfig(enabled = true, packageName = "")) }
+        checkEq("[BUG-051] LauncherStore empty boot pkg forces enabled=false", false, bootStoreSt.features.bootAutoLaunch.enabled)
+    }
+
+    private fun testWave42b1Module2PoliciesAndSleepPersistence() {
+        // [TEST-010] Deterministic JVM coverage for SleepTimerController persistence + LauncherStore.replaceState + snooze overflow
+        val sp = FakeSharedPreferences()
+        SleepTimerController.persistDeadline(sp, 900_000L, "boot-test-1", 42L)
+        checkEq("[TEST-010] readPersistedDeadline matches same bootId", 900_000L to 42L, SleepTimerController.readPersistedDeadline(sp, "boot-test-1", 100_000L))
+        checkEq("[TEST-010] readPersistedDeadline rejects mismatched bootId", null, SleepTimerController.readPersistedDeadline(sp, "boot-other", 100_000L))
+        checkEq("[TEST-010] readPersistedDeadline rejects blank bootId", null, SleepTimerController.readPersistedDeadline(sp, "", 100_000L))
+        checkEq("[TEST-010] rehydrateFromPrefs preserves prefs on blank bootId", null, SleepTimerController.rehydrateFromPrefs(sp, "", 100_000L, alreadyArmed = false))
+        checkEq("[TEST-010] deadline still persisted after blank bootId rehydrate", 900_000L, sp.getLong("deadline_ms", 0L))
+        checkEq("[TEST-010] rehydrateFromPrefs restores matching active deadline", 900_000L to 42L, SleepTimerController.rehydrateFromPrefs(sp, "boot-test-1", 100_000L, alreadyArmed = false))
+        SleepTimerController.clearPersisted(sp)
+        checkEq("[TEST-010] clearPersisted removes deadline", null, SleepTimerController.readPersistedDeadline(sp, "boot-test-1", 100_000L))
+        checkEq("[TEST-010] computeSnoozeTargetMinutes clamps Int.MAX_VALUE safely", 240, SleepTimerController.computeSnoozeTargetMinutes(true, Int.MAX_VALUE, 15))
+
+        val storeSp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true))
+        val stStore = LauncherStore(storeSp, legacySp = null)
+        val replaced = stStore.replaceState { cur ->
+            cur.copy(
+                appearance = cur.appearance.copy(homeMode = HomeMode.GRID, dimPercent = 40),
+                features = cur.features.copy(weather = WeatherConfig("Самара", 53.20, 50.15))
+            )
+        }
+        checkEq("[TEST-010] replaceState persists homeMode=GRID", HomeMode.GRID, replaced.appearance.homeMode)
+        checkEq("[TEST-010] replaceState read-back matches weather city", "Самара", LauncherStore(storeSp, legacySp = null).readState().features.weather.cityName)
     }
 
     private class FakeSharedPreferences(
@@ -1550,6 +2086,1259 @@ object LauncherStoreTest {
             private fun applyChanges() {
                 commitBatch(clearAll, removals, updates)
             }
+        }
+    }
+
+    private fun testWave5R2Mutant011FutureSchemaUpperBound() {
+        val futureWithAppearance = """{"schemaVersion":99,"appearance":{"homeMode":"GRID"}}"""
+        checkEq("[R2-03][MUT-011] future schemaVersion=99 with valid appearance rejected", null, SettingsBackupCodec.decode(futureWithAppearance))
+        val futurePlusOneWithLayout = """{"schemaVersion":4,"layout":{"dockOrder":["org.smarttube.stable"]}}"""
+        checkEq("[R2-03][MUT-011] future schemaVersion=4 with valid layout rejected", null, SettingsBackupCodec.decode(futurePlusOneWithLayout))
+        val zeroVerWithAppearance = """{"schemaVersion":0,"appearance":{"homeMode":"GRID"}}"""
+        checkEq("[R2-03][MUT-011] schemaVersion=0 with valid appearance rejected", null, SettingsBackupCodec.decode(zeroVerWithAppearance))
+        val validCurrent = """{"schemaVersion":3,"appearance":{"homeMode":"GRID"}}"""
+        val decoded = SettingsBackupCodec.decode(validCurrent)
+        check("[R2-03][MUT-011] current schemaVersion=3 with valid appearance accepted", decoded != null && decoded.appearance.homeMode == HomeMode.GRID)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> unsafeAlloc(cls: Class<T>): T {
+        val unsafeCls = Class.forName("sun.misc.Unsafe")
+        val f = unsafeCls.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = f.get(null)
+        return unsafeCls.getMethod("allocateInstance", Class::class.java).invoke(unsafe, cls) as T
+    }
+
+    private class TestUndoContext : ContextWrapper(null) {
+        private var fDir: File? = null
+        private var extDir: File? = null
+        fun init(filesDir: File?, externalDir: File?): TestUndoContext {
+            fDir = filesDir
+            extDir = externalDir
+            return this
+        }
+        override fun getFilesDir(): File? = fDir
+        override fun getExternalFilesDir(type: String?): File? = extDir
+        override fun getApplicationContext(): Context = this
+    }
+
+    private fun readCodecSource(): String? = listOf(
+        File("src/com/will/ambienthome/data/SettingsBackupCodec.kt"),
+        File("launcher/src/com/will/ambienthome/data/SettingsBackupCodec.kt")
+    ).firstOrNull { it.isFile }?.readText(Charsets.UTF_8)
+
+    private fun testCc7Bug060BackupDurabilityAndMediaStore() {
+        val src = readCodecSource().orEmpty()
+        check("[BUG-060] SettingsBackupCodec uses FileChannel.open + force(true)", src.contains("FileChannel.open(") && src.contains(".force(true)"))
+        check("[BUG-060] SettingsBackupCodec MediaStore sets IS_PENDING and RELATIVE_PATH", src.contains("IS_PENDING") && src.contains("RELATIVE_PATH"))
+
+        // 1. Runtime mechanical verification of FileChannel.force(true) before atomicMoveReplace + failure rollback
+        val codecKtCls = Class.forName("com.will.ambienthome.data.SettingsBackupCodecKt")
+        val forceFld = codecKtCls.declaredFields.firstOrNull { it.name == "atomicWriteForce" }?.apply { isAccessible = true }
+        check("[BUG-060] atomicWriteForce @Volatile hook present", forceFld != null && java.lang.reflect.Modifier.isVolatile(forceFld.modifiers))
+        val tmp = Files.createTempDirectory("ambient_bug060_").toFile()
+        try {
+            if (forceFld != null) {
+                @Suppress("UNCHECKED_CAST")
+                val origForce = forceFld.get(null) as Function1<FileChannel, Unit>
+                try {
+                    val target = File(tmp, "durable.json")
+                    val payload = """{"schemaVersion":3,"appearance":{"dimPercent":41}}"""
+                    var forcedOpenChannel = false
+                    var forcedBeforeMove = false
+                    var forcedByteLen = -1L
+                    val probeHook: (FileChannel) -> Unit = { ch ->
+                        forcedOpenChannel = ch.isOpen
+                        forcedBeforeMove = !target.exists()
+                        forcedByteLen = ch.size()
+                        origForce.invoke(ch)
+                    }
+                    forceFld.set(null, probeHook)
+                    atomicWriteUtf8(target, payload)
+                    check("[BUG-060] force(true) invoked on open channel before atomicMoveReplace", forcedOpenChannel && forcedBeforeMove && forcedByteLen == payload.toByteArray(Charsets.UTF_8).size.toLong(), "open=$forcedOpenChannel beforeMove=$forcedBeforeMove len=$forcedByteLen")
+                    checkEq("[BUG-060] durable target content exact", payload, target.readText(Charsets.UTF_8))
+
+                    // Simulated power/I/O error during force(true) MUST preserve prior target & clean up .tmp
+                    val failHook: (FileChannel) -> Unit = { _ -> throw IOException("simulated fsync failure") }
+                    forceFld.set(null, failHook)
+                    var fsyncThrew = false
+                    try { atomicWriteUtf8(target, """{"schemaVersion":3,"appearance":{"dimPercent":99}}""") } catch (_: IOException) { fsyncThrew = true }
+                    checkEq("[BUG-060] fsync failure propagates IOException", true, fsyncThrew)
+                    checkEq("[BUG-060] prior target untouched after fsync failure", payload, target.readText(Charsets.UTF_8))
+                    checkEq("[BUG-060] zero leftover .tmp after fsync failure", 0, tmp.listFiles().orEmpty().count { it.name.endsWith(".tmp") })
+                } finally {
+                    forceFld.set(null, origForce)
+                }
+            }
+
+            // 2. MediaStore IS_PENDING=1 -> write -> IS_PENDING=0 + orphan delete on failure + prior preservation
+            val mirrorM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull { it.name.startsWith("mirrorToMediaStoreWithOps") && it.parameterCount == 7 }?.apply { isAccessible = true }
+            check("[BUG-060] SettingsBackupCodec exposes mirrorToMediaStoreWithOps", mirrorM != null)
+            if (mirrorM != null) {
+                val rows = LinkedHashMap<Long, MutableMap<String, Any>>()
+                val rowData = LinkedHashMap<Long, ByteArray>()
+                rows[10L] = mutableMapOf("displayName" to SettingsBackupCodec.BACKUP_FILENAME, "isPending" to 0)
+                rowData[10L] = """{"schemaVersion":3,"appearance":{"dimPercent":15}}""".toByteArray(Charsets.UTF_8)
+                var nextId = 20L
+                val events = ArrayList<String>()
+                var failWrite = false
+
+                val queryIds: () -> List<Long> = { rows.keys.toList() }
+                val insertPending: (Map<String, Any>) -> Long? = { cv ->
+                    val id = nextId++
+                    rows[id] = HashMap(cv)
+                    events.add("insert:$id:pending=${cv["isPending"]}:rel=${cv["relativePath"]}")
+                    id
+                }
+                val openOut: (Long) -> OutputStream? = { id ->
+                    if (failWrite) {
+                        object : OutputStream() {
+                            override fun write(b: Int) { throw IOException("disk full mid-write") }
+                            override fun write(b: ByteArray, off: Int, len: Int) { throw IOException("disk full mid-write") }
+                        }
+                    } else {
+                        object : ByteArrayOutputStream() {
+                            override fun close() {
+                                super.close()
+                                rowData[id] = toByteArray()
+                                events.add("write:$id:${rowData[id]?.size}")
+                            }
+                        }
+                    }
+                }
+                val publishPending: (Long) -> Boolean = { id ->
+                    rows[id]?.set("isPending", 0)
+                    events.add("publish:$id")
+                    rows.containsKey(id)
+                }
+                val renameToFinal: (Long) -> Boolean = { id ->
+                    rows[id]?.set("displayName", SettingsBackupCodec.BACKUP_FILENAME)
+                    events.add("rename:$id")
+                    rows.containsKey(id)
+                }
+                val deleteId: (Long) -> Boolean = { id ->
+                    rows.remove(id)
+                    rowData.remove(id)
+                    events.add("delete:$id")
+                    true
+                }
+
+                // Failure mid-write: newly inserted row 20 MUST be deleted, old row 10 MUST remain intact!
+                failWrite = true
+                val failOk = mirrorM.invoke(SettingsBackupCodec, LauncherState(appearance = AppearanceState(dimPercent = 55)), queryIds, insertPending, openOut, publishPending, renameToFinal, deleteId) as Boolean
+                checkEq("[BUG-060] MediaStore mid-write failure returns false", false, failOk)
+                checkEq("[BUG-060] MediaStore deletes failed pending orphan row", false, rows.containsKey(20L))
+                checkEq("[BUG-060] MediaStore preserves prior valid row 10 untouched on failure", true, rows.containsKey(10L) && String(rowData[10L]!!, Charsets.UTF_8).contains("15"))
+                check("[BUG-060] MediaStore insert used IS_PENDING=1 and RELATIVE_PATH=Download", events.any { it.contains("pending=1") && it.contains("rel=Download") }, events.toString())
+
+                // Healthy publish: IS_PENDING=1 -> write -> publish IS_PENDING=0 -> delete old row 10 -> rename
+                events.clear()
+                failWrite = false
+                val okPub = mirrorM.invoke(SettingsBackupCodec, LauncherState(appearance = AppearanceState(dimPercent = 55)), queryIds, insertPending, openOut, publishPending, renameToFinal, deleteId) as Boolean
+                checkEq("[BUG-060] MediaStore healthy mirror succeeds", true, okPub)
+                checkEq("[BUG-060] MediaStore published row has IS_PENDING=0", 0, rows[21L]?.get("isPending"))
+                checkEq("[BUG-060] MediaStore removed superseded old row 10 after publish", false, rows.containsKey(10L))
+                check("[BUG-060] MediaStore published before deleting old row", events.indexOf("publish:21") in 0 until events.indexOf("delete:10"), events.toString())
+            }
+
+            // 3. MediaStore import per-row exception isolation (newest row throws -> older valid row imported!)
+            val impMsM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull { it.name.startsWith("importFromMediaStoreWithOps") && it.parameterCount == 3 }?.apply { isAccessible = true }
+            check("[BUG-060] SettingsBackupCodec exposes importFromMediaStoreWithOps", impMsM != null)
+            if (impMsM != null) {
+                val olderJson = SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(dimPercent = 37)))
+                val rowList = listOf(101L to 2_000_000L, 102L to 1_000_000L)
+                val openIn: (Long) -> InputStream? = { id ->
+                    if (id == 101L) throw SecurityException("newest MediaStore row unreadable")
+                    else ByteArrayInputStream(olderJson.toByteArray(Charsets.UTF_8))
+                }
+                @Suppress("UNCHECKED_CAST")
+                val resPair = impMsM.invoke(SettingsBackupCodec, LauncherState(), rowList, openIn) as Pair<Long, SettingsBackupCodec.BackupResult>?
+                check("[BUG-060] MediaStore import isolates row #1 exception and imports older valid row #2", resPair != null && resPair.first == 1_000_000L && resPair.second.success && resPair.second.state?.appearance?.dimPercent == 37, "got=$resPair")
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7Bug061DecodeLayoutDisjointness() {
+        // 1. Full layout JSON with overlap between hiddenPackages and pinnedPackages/dockOrder
+        val overlapJson = """
+            {
+              "schemaVersion": 3,
+              "layout": {
+                "hiddenPackages": ["com.a.one"],
+                "pinnedPackages": ["com.a.one", "com.b.two"],
+                "dockOrder": ["com.a.one", "com.b.two", "com.c.three"]
+              }
+            }
+        """.trimIndent()
+        val decFull = SettingsBackupCodec.decode(overlapJson, LauncherState())
+        check("[BUG-061] full overlap backup decodes non-null", decFull != null)
+        if (decFull != null) {
+            checkEq("[BUG-061] full decodeLayout strips hidden from pinnedPackages", listOf("com.b.two"), decFull.layout.pinnedPackages)
+            checkEq("[BUG-061] full decodeLayout strips hidden from dockOrder", listOf("com.b.two", "com.c.three"), decFull.layout.dockOrder)
+            checkEq("[BUG-061] full decodeLayout preserves hiddenPackages", setOf("com.a.one"), decFull.layout.hiddenPackages)
+            val summary = SettingsBackupCodec.formatBackupSummary(decFull)
+            check("[BUG-061] formatBackupSummary matches exact post-import counts (Избранных: 1 · Скрытых: 1)", summary.contains("Избранных: 1") && summary.contains("Скрытых: 1"), summary)
+        }
+
+        // 2. Partial layout JSON specifying ONLY hiddenPackages against base with pinned+dockOrder
+        val base = LauncherState(
+            layout = AppsLayoutState(
+                dockOrder = listOf("com.a.one", "com.b.two"),
+                pinnedPackages = listOf("com.a.one", "com.b.two"),
+                hiddenPackages = emptySet()
+            )
+        )
+        val partialHideJson = """{"schemaVersion":3,"layout":{"hiddenPackages":["com.a.one"]}}"""
+        val decPartialHide = SettingsBackupCodec.decode(partialHideJson, base)
+        check("[BUG-061] partial hiddenPackages decodes non-null", decPartialHide != null)
+        if (decPartialHide != null) {
+            checkEq("[BUG-061] partial hiddenPackages strips newly hidden pkg from base pinnedPackages", listOf("com.b.two"), decPartialHide.layout.pinnedPackages)
+            checkEq("[BUG-061] partial hiddenPackages strips newly hidden pkg from base dockOrder", listOf("com.b.two"), decPartialHide.layout.dockOrder)
+            val summary2 = SettingsBackupCodec.formatBackupSummary(decPartialHide)
+            check("[BUG-061] partial formatBackupSummary reports Избранных: 1 · Скрытых: 1", summary2.contains("Избранных: 1") && summary2.contains("Скрытых: 1"), summary2)
+        }
+
+        // 3. Partial layout JSON specifying pinnedPackages overlapping base.hiddenPackages
+        val baseWithHid = LauncherState(layout = AppsLayoutState(hiddenPackages = setOf("com.hid.app")))
+        val partialPinJson = """{"schemaVersion":3,"layout":{"pinnedPackages":["com.hid.app","com.ok.app"],"dockOrder":["com.hid.app","com.ok.app"]}}"""
+        val decPartialPin = SettingsBackupCodec.decode(partialPinJson, baseWithHid)
+        checkEq("[BUG-061] partial pinned strips base.hiddenPackages", listOf("com.ok.app"), decPartialPin?.layout?.pinnedPackages)
+        checkEq("[BUG-061] partial dockOrder strips base.hiddenPackages", listOf("com.ok.app"), decPartialPin?.layout?.dockOrder)
+    }
+
+    private fun testCc7Bug062SymlinkTrustedRootAndRelativeTarget() {
+        val src = readCodecSource().orEmpty()
+        check("[BUG-062] SettingsBackupCodec uses Environment.getExternalStoragePublicDirectory", src.contains("getExternalStoragePublicDirectory("))
+        check("[BUG-062] SettingsBackupCodec has 0 hardcoded /sdcard/Download", !src.contains("\"/sdcard/Download\""))
+
+        val origSym = isSymlinkPath
+        val relFile = File("rel_bug062_probe_should_not_exist.json")
+        val tmp = Files.createTempDirectory("ambient_bug062_").toFile()
+        try {
+            // 1. Relative single-segment target (parentFile == null) MUST NOT bypass symlink ancestor check!
+            val cwdAbs = File(".").toPath().toAbsolutePath().normalize()
+            isSymlinkPath = { p -> p.toAbsolutePath().normalize() == cwdAbs || origSym(p) }
+            var relThrew = false
+            try { atomicWriteUtf8(relFile, """{"schemaVersion":3}""") } catch (_: FileSystemException) { relThrew = true }
+            checkEq("[BUG-062] relative single-segment target with symlink CWD throws FileSystemException", true, relThrew)
+            checkEq("[BUG-062] relative single-segment target was NOT created", false, relFile.exists())
+            isSymlinkPath = origSym
+
+            var dotDotThrew = false
+            try { atomicWriteUtf8(File(".."), "{}") } catch (_: FileSystemException) { dotDotThrew = true }
+            checkEq("[BUG-062] single-segment relative '..' rejected", true, dotDotThrew)
+
+            // 2. Trusted root stops ancestor walk so Android OS mount symlinks above root succeed,
+            // while symlinks planted beneath trusted root are STILL blocked!
+            val codecKtCls = Class.forName("com.will.ambienthome.data.SettingsBackupCodecKt")
+            val write3M = codecKtCls.declaredMethods.firstOrNull {
+                it.name == "atomicWriteUtf8" && it.parameterCount == 3 && it.parameterTypes[2] == Path::class.java
+            }?.apply { isAccessible = true }
+            val safe2M = SettingsBackupCodec::class.java.declaredMethods.firstOrNull {
+                it.name.startsWith("isSafeRegularBackupFile") && it.parameterCount == 2 && it.parameterTypes[1] == Path::class.java
+            }?.apply { isAccessible = true }
+            check("[BUG-062] atomicWriteUtf8 & isSafeRegularBackupFile accept trustedRoot boundary", write3M != null && safe2M != null)
+            if (write3M != null && safe2M != null) {
+                val fakeOsMount = File(tmp, "fake_os_sdcard").apply { mkdirs() }
+                val downloadRoot = File(fakeOsMount, "Download").apply { mkdirs() }
+                val backupTarget = File(downloadRoot, SettingsBackupCodec.BACKUP_FILENAME)
+                val validJson = SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(dimPercent = 28)))
+
+                // Mark ancestor ABOVE downloadRoot as OS symlink (simulating /sdcard or /data/user/0)
+                val mountAbs = fakeOsMount.toPath().toAbsolutePath().normalize()
+                isSymlinkPath = { p -> p.toAbsolutePath().normalize() == mountAbs || origSym(p) }
+                var writeUnderOsMountOk = true
+                try { write3M.invoke(null, backupTarget, validJson, downloadRoot.toPath()) } catch (_: Throwable) { writeUnderOsMountOk = false }
+                checkEq("[BUG-062] atomicWriteUtf8 succeeds under OS mount symlink when anchored at trustedRoot", true, writeUnderOsMountOk && backupTarget.isFile)
+                val safeUnderOsMount = safe2M.invoke(SettingsBackupCodec, backupTarget, downloadRoot.toPath()) as Boolean
+                checkEq("[BUG-062] isSafeRegularBackupFile succeeds under OS mount symlink when anchored at trustedRoot", true, safeUnderOsMount)
+
+                // Symlink planted BELOW trustedRoot MUST STILL be blocked!
+                val evilSub = File(downloadRoot, "evil_sub").apply { mkdirs() }
+                val evilAbs = evilSub.toPath().toAbsolutePath().normalize()
+                isSymlinkPath = { p -> p.toAbsolutePath().normalize() == mountAbs || p.toAbsolutePath().normalize() == evilAbs || origSym(p) }
+                var subBlocked = false
+                try {
+                    write3M.invoke(null, File(evilSub, "b.json"), validJson, downloadRoot.toPath())
+                } catch (ite: java.lang.reflect.InvocationTargetException) {
+                    subBlocked = ite.cause is FileSystemException
+                } catch (_: FileSystemException) {
+                    subBlocked = true
+                }
+                checkEq("[BUG-062] symlink planted BELOW trustedRoot is still blocked", true, subBlocked)
+
+                // Target escaping above trustedRoot via .. MUST be blocked!
+                var escapeBlocked = false
+                try {
+                    write3M.invoke(null, File(downloadRoot, "../escaped.json"), validJson, downloadRoot.toPath())
+                } catch (ite: java.lang.reflect.InvocationTargetException) {
+                    escapeBlocked = ite.cause is FileSystemException
+                } catch (_: FileSystemException) {
+                    escapeBlocked = true
+                }
+                checkEq("[BUG-062] target escaping above trustedRoot is blocked", true, escapeBlocked)
+
+                // <symlink_dir>/../file traversal MUST NOT bypass symlink ancestor check via pre-normalization!
+                val fakeSym = File(downloadRoot, "fake_sym").apply { mkdirs() }
+                val fakeSymAbs = fakeSym.toPath().toAbsolutePath().normalize()
+                isSymlinkPath = { p -> p.toAbsolutePath().normalize() == fakeSymAbs || origSym(p) }
+                val viaSymTarget = File(downloadRoot, "fake_sym/../via_fake_sym.json")
+                var symDotDotBlocked = false
+                try {
+                    atomicWriteUtf8(viaSymTarget, validJson)
+                } catch (_: FileSystemException) {
+                    symDotDotBlocked = true
+                }
+                checkEq("[BUG-062] 2-arg atomicWriteUtf8 blocks <symlink>/../file traversal", true, symDotDotBlocked)
+                checkEq("[BUG-062] <symlink>/../file was NOT created", false, File(downloadRoot, "via_fake_sym.json").exists())
+                val safeViaSym = safe2M.invoke(SettingsBackupCodec, File(downloadRoot, "fake_sym/../ambient_home_backup.json"), downloadRoot.toPath()) as Boolean
+                checkEq("[BUG-062] isSafeRegularBackupFile rejects <symlink>/../file path", false, safeViaSym)
+            }
+        } finally {
+            isSymlinkPath = origSym
+            if (relFile.exists()) relFile.delete()
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7Bug063FutureSchemaFailFast() {
+        // 1. 64-bit Long & >Long.MAX_VALUE integer schemaVersion detection
+        checkEq("[BUG-063] isUnsupportedFutureSchema(v3) == false", false, SettingsBackupCodec.isUnsupportedFutureSchema("""{"schemaVersion":3,"appearance":{"dimPercent":20}}"""))
+        checkEq("[BUG-063] isUnsupportedFutureSchema(v4) == true", true, SettingsBackupCodec.isUnsupportedFutureSchema("""{"schemaVersion":4,"appearance":{"dimPercent":20}}"""))
+        checkEq("[BUG-063] isUnsupportedFutureSchema(Int.MAX+1=2147483648) == true", true, SettingsBackupCodec.isUnsupportedFutureSchema("""{"schemaVersion":2147483648,"appearance":{"dimPercent":20}}"""))
+        checkEq("[BUG-063] isUnsupportedFutureSchema(Long.MAX=9223372036854775807) == true", true, SettingsBackupCodec.isUnsupportedFutureSchema("""{"schemaVersion":9223372036854775807,"appearance":{"dimPercent":20}}"""))
+        checkEq("[BUG-063] isUnsupportedFutureSchema(99999999999999999999) == true", true, SettingsBackupCodec.isUnsupportedFutureSchema("""{"schemaVersion":99999999999999999999,"appearance":{"dimPercent":20}}"""))
+        checkEq("[BUG-063] isUnsupportedFutureSchema(3.5 fractional) == false", false, SettingsBackupCodec.isUnsupportedFutureSchema("""{"schemaVersion":3.5,"appearance":{"dimPercent":20}}"""))
+
+        // 2. importFromInputStream fails fast with clear newer-version message (NOT generic invalid JSON)
+        val v4Json = """{"schemaVersion":4,"appearance":{"dimPercent":50}}"""
+        val vBigJson = """{"schemaVersion":5000000000,"appearance":{"dimPercent":50}}"""
+        val sRes4 = SettingsBackupCodec.importFromInputStream(ByteArrayInputStream(v4Json.toByteArray(Charsets.UTF_8)), LauncherState(), "SAF")
+        check("[BUG-063] importFromInputStream(v4) fails with clear future-schema message (got: ${sRes4.message})", !sRes4.success && !sRes4.message.contains("Некорректный JSON") && (sRes4.message.contains("версии") || sRes4.message.contains("версия")))
+        val sResBig = SettingsBackupCodec.importFromInputStream(ByteArrayInputStream(vBigJson.toByteArray(Charsets.UTF_8)), LauncherState(), "SAF")
+        check("[BUG-063] importFromInputStream(v5000000000) fails with clear future-schema message (got: ${sResBig.message})", !sResBig.success && !sResBig.message.contains("Некорректный JSON") && (sResBig.message.contains("версии") || sResBig.message.contains("версия")))
+
+        // 3. importFromFiles MUST fail fast on newer v4/64-bit file instead of silently downgrading to older v3!
+        val tmp = Files.createTempDirectory("ambient_bug063_").toFile()
+        try {
+            val oldV3 = File(tmp, "old_v3.json").apply {
+                writeText(SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(dimPercent = 12))))
+                setLastModified(1_700_000_000_000L)
+            }
+            val newV4 = File(tmp, "new_v4.json").apply {
+                writeText(v4Json)
+                setLastModified(1_700_000_100_000L)
+            }
+            val filesRes4 = SettingsBackupCodec.importFromFiles(listOf(oldV3, newV4), LauncherState())
+            check("[BUG-063] importFromFiles fails fast on newer v4 without silently importing stale v3", !filesRes4.success && !filesRes4.message.contains("Некорректный JSON"), "res=$filesRes4")
+
+            val newVBig = File(tmp, "new_vbig.json").apply {
+                writeText(vBigJson)
+                setLastModified(1_700_000_200_000L)
+            }
+            val filesResBig = SettingsBackupCodec.importFromFiles(listOf(oldV3, newVBig), LauncherState())
+            check("[BUG-063] importFromFiles fails fast on newer 64-bit schema without silently importing stale v3", !filesResBig.success && !filesResBig.message.contains("Некорректный JSON"), "res=$filesResBig")
+
+            // 4. MediaStore newest v4 row MUST fail fast instead of falling through to older v3 row!
+            val impMsM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull { it.name.startsWith("importFromMediaStoreWithOps") && it.parameterCount == 3 }?.apply { isAccessible = true }
+            check("[BUG-063] importFromMediaStoreWithOps available for future-schema test", impMsM != null)
+            if (impMsM != null) {
+                val oldV3Bytes = oldV3.readBytes()
+                val rows = listOf(1L to 2_000_000L, 2L to 1_000_000L)
+                val openIn: (Long) -> InputStream? = { id ->
+                    if (id == 1L) ByteArrayInputStream(v4Json.toByteArray(Charsets.UTF_8))
+                    else ByteArrayInputStream(oldV3Bytes)
+                }
+                @Suppress("UNCHECKED_CAST")
+                val msRes = impMsM.invoke(SettingsBackupCodec, LauncherState(), rows, openIn) as Pair<Long, SettingsBackupCodec.BackupResult>?
+                check("[BUG-063] MediaStore newest v4 fails fast (does NOT import older v3 row)", msRes != null && !msRes.second.success && !msRes.second.message.contains("Некорректный JSON"), "msRes=$msRes")
+            }
+
+            // 5. selectNewestImportResult combines primary v3 + newer MediaStore v4 -> fail fast!
+            val selM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull { it.name.startsWith("selectNewestImportResult") && it.parameterCount == 3 }?.apply { isAccessible = true }
+            check("[BUG-063] selectNewestImportResult available", selM != null)
+            if (selM != null) {
+                val okV3 = SettingsBackupCodec.BackupResult(true, "ok", LauncherState(appearance = AppearanceState(dimPercent = 12)))
+                val chosen1 = selM.invoke(SettingsBackupCodec, okV3, 1_000_000L, 2_000_000L to sRes4) as SettingsBackupCodec.BackupResult
+                check("[BUG-063] newer MediaStore v4 blocks older primary v3", !chosen1.success && !chosen1.message.contains("Некорректный JSON"), "chosen1=$chosen1")
+                val chosen2 = selM.invoke(SettingsBackupCodec, sRes4, 2_000_000L, 1_000_000L to okV3) as SettingsBackupCodec.BackupResult
+                check("[BUG-063] newer primary v4 blocks older MediaStore v3", !chosen2.success && !chosen2.message.contains("Некорректный JSON"), "chosen2=$chosen2")
+
+                // [W5-8] selectNewestImportResult mtime comparison when BOTH primary and MediaStore backups succeed
+                val primaryOk = SettingsBackupCodec.BackupResult(true, "primary", LauncherState(appearance = AppearanceState(dimPercent = 11)))
+                val msOk = SettingsBackupCodec.BackupResult(true, "mediastore", LauncherState(appearance = AppearanceState(dimPercent = 77)))
+                val pickMs = selM.invoke(SettingsBackupCodec, primaryOk, 1_000_000L, 2_000_000L to msOk) as SettingsBackupCodec.BackupResult
+                checkEq("[W5-8] selectNewestImportResult picks newer MediaStore when msMod > primaryMod", 77, pickMs.state?.appearance?.dimPercent)
+                val pickPrimary = selM.invoke(SettingsBackupCodec, primaryOk, 2_000_000L, 1_000_000L to msOk) as SettingsBackupCodec.BackupResult
+                checkEq("[W5-8] selectNewestImportResult keeps newer primary when primaryMod > msMod", 11, pickPrimary.state?.appearance?.dimPercent)
+                val pickTie = selM.invoke(SettingsBackupCodec, primaryOk, 2_000_000L, 2_000_000L to msOk) as SettingsBackupCodec.BackupResult
+                checkEq("[W5-8] selectNewestImportResult prefers primary on equal mtime", 11, pickTie.state?.appearance?.dimPercent)
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7Bug064UnicodeGraphemeSafeTruncation() {
+        // 1. NFD Cyrillic й (и + U+0306) and ё (е + U+0308) MUST NOT lose combining marks!
+        val nfdShortI = "и\u0306"
+        val nfdYo = "е\u0308"
+        val resNfdI = LauncherStore.sanitizeTextField("А".repeat(31) + nfdShortI, 32)
+        check("[BUG-064] NFD й at boundary 32 preserved as NFC й (never bare и)", resNfdI == "А".repeat(31) + "й", "got='$resNfdI' len=${resNfdI.length}")
+        val resNfdYo = LauncherStore.sanitizeTextField("А".repeat(63) + nfdYo, 64)
+        check("[BUG-064] NFD ё at boundary 64 preserved as NFC ё (never bare е)", resNfdYo == "А".repeat(63) + "ё", "got='$resNfdYo' len=${resNfdYo.length}")
+
+        // 2. Non-precomposable combining mark (Cyrillic stressed я + U+0301) MUST NOT be split
+        val stressedYa = "я\u0301"
+        val resStress = LauncherStore.sanitizeTextField("А".repeat(31) + stressedYa, 32)
+        checkEq("[BUG-064] non-precomposable combining mark not split at boundary", "А".repeat(31), resStress)
+
+        // 3. ZWJ emoji sequences MUST NOT leave dangling ZWJ or partial family
+        val family = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66" // 11 UTF-16 units
+        val technologist = "\uD83D\uDC69\u200D\uD83D\uDCBB" // 5 UTF-16 units
+        val resFamCut = LauncherStore.sanitizeTextField("A".repeat(25) + family, 32)
+        checkEq("[BUG-064] ZWJ family emoji dropped cleanly when straddling maxLen=32", "A".repeat(25), resFamCut)
+        check("[BUG-064] no dangling ZWJ after truncation", !resFamCut.contains('\u200D'))
+        val resTechCut = LauncherStore.sanitizeTextField("A".repeat(29) + technologist, 32)
+        checkEq("[BUG-064] ZWJ technologist dropped cleanly when straddling maxLen=32", "A".repeat(29), resTechCut)
+        val resFamFit = LauncherStore.sanitizeTextField("A".repeat(21) + family, 32)
+        checkEq("[BUG-064] ZWJ family emoji preserved intact when fitting exact 32", "A".repeat(21) + family, resFamFit)
+
+        // 4. Regional Indicator flags MUST NOT leave orphan Regional Indicator
+        val flagRu = "\uD83C\uDDF7\uD83C\uDDFA" // 4 UTF-16 units
+        val flagUs = "\uD83C\uDDFA\uD83C\uDDF8" // 4 UTF-16 units
+        checkEq("[BUG-064] RI flag RU dropped cleanly when straddling 32", "A".repeat(30), LauncherStore.sanitizeTextField("A".repeat(30) + flagRu, 32))
+        checkEq("[BUG-064] double RI flags US+RU keeps US and drops RU cleanly", "A".repeat(26) + flagUs, LauncherStore.sanitizeTextField("A".repeat(26) + flagUs + flagRu, 32))
+
+        // 5. Skin-tone modifier & VS16 variation selector & keycap MUST NOT be stripped
+        val thumbsMed = "\uD83D\uDC4D\uD83C\uDFFD" // 4 UTF-16 units
+        val redHeart = "\u2764\uFE0F" // 2 UTF-16 units
+        val desktopVs16 = "\uD83D\uDDA5\uFE0F" // 3 UTF-16 units
+        val keycap1 = "1\uFE0F\u20E3" // 3 UTF-16 units
+        checkEq("[BUG-064] skin-tone modifier not split at boundary", "A".repeat(30), LauncherStore.sanitizeTextField("A".repeat(30) + thumbsMed, 32))
+        checkEq("[BUG-064] VS16 heart not split at boundary", "A".repeat(31), LauncherStore.sanitizeTextField("A".repeat(31) + redHeart, 32))
+        checkEq("[BUG-064] VS16 desktop emoji not split at boundary", "A".repeat(30), LauncherStore.sanitizeTextField("A".repeat(30) + desktopVs16, 32))
+        checkEq("[BUG-064] keycap sequence not split at boundary", "A".repeat(30), LauncherStore.sanitizeTextField("A".repeat(30) + keycap1, 32))
+
+        // 6. SSOT helpers in ModelsKt (snapToGraphemeBoundary & truncateGraphemes)
+        val modelsKtCls = Class.forName("com.will.ambienthome.model.ModelsKt")
+        val snapM = modelsKtCls.declaredMethods.firstOrNull { it.name == "snapToGraphemeBoundary" && it.parameterCount == 2 }
+        val truncM = modelsKtCls.declaredMethods.firstOrNull { it.name == "truncateGraphemes" && it.parameterCount == 2 }
+        check("[BUG-064] ModelsKt exposes snapToGraphemeBoundary & truncateGraphemes SSOT", snapM != null && truncM != null)
+        if (snapM != null && truncM != null) {
+            checkEq("[BUG-064] snapToGraphemeBoundary raw NFD 'Aи\\u0306' at 2 -> 1", 1, snapM.invoke(null, "A$nfdShortI", 2))
+            checkEq("[BUG-064] snapToGraphemeBoundary raw double flag at 6 -> 4", 4, snapM.invoke(null, flagUs + flagRu, 6))
+            checkEq("[BUG-064] truncateGraphemes counts 3 extended clusters", family + flagRu + thumbsMed, truncM.invoke(null, family + flagRu + thumbsMed + redHeart + "A", 3))
+        }
+    }
+
+    private fun testCc7Sec022PrivateFilesDirUndoAndMigration() {
+        val tmp = Files.createTempDirectory("ambient_sec022_").toFile()
+        try {
+            val filesDir = File(tmp, "private_files").apply { mkdirs() }
+            val extDir = File(tmp, "shared_external").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestUndoContext::class.java).init(filesDir, extDir)
+
+            val sensitive = LauncherState(
+                appearance = AppearanceState(homeMode = HomeMode.GRID, dimPercent = 44),
+                features = FeatureState(
+                    weather = WeatherConfig("Москва", 55.7558, 37.6173),
+                    wol = WolTarget("WorkPC", "AA:BB:CC:DD:EE:FF", "192.168.1.255"),
+                    webRemote = WebRemoteConfig(true, 8877, "654321")
+                )
+            )
+
+            // 1. savePreImportUndo MUST write EXCLUSIVELY to private filesDir (0 writes in external storage!)
+            checkEq("[SEC-022] savePreImportUndo succeeds", true, SettingsBackupCodec.savePreImportUndo(ctx, sensitive))
+            val privUndo = File(filesDir, "pre_import_undo.json")
+            val extUndo = File(extDir, "pre_import_undo.json")
+            checkEq("[SEC-022] pre_import_undo.json created inside app-private filesDir", true, privUndo.isFile)
+            checkEq("[SEC-022] pre_import_undo.json NOT created on shared external storage", false, extUndo.exists())
+
+            // 2. Mount-independent: works even when getExternalFilesDir(null) == null!
+            val unmountedCtx = unsafeAlloc(TestUndoContext::class.java).init(filesDir, null)
+            checkEq("[SEC-022] hasPreImportUndo works with unmounted external storage", true, SettingsBackupCodec.hasPreImportUndo(unmountedCtx))
+            val store = LauncherStore(FakeSharedPreferences(mutableMapOf("migrated_v2" to true)), null)
+            val rbUnmounted = SettingsBackupCodec.restorePreImportUndo(unmountedCtx, store)
+            check("[SEC-022] restorePreImportUndo restores private snapshot with external unmounted", rbUnmounted.success && store.readState().features.wol.mac == "AA:BB:CC:DD:EE:FF")
+
+            // 3. One-time legacy migration & cleanup from extDir -> filesDir
+            privUndo.delete()
+            extUndo.writeText(SettingsBackupCodec.encode(sensitive), Charsets.UTF_8)
+            checkEq("[SEC-022] hasPreImportUndo detects & migrates legacy external undo", true, SettingsBackupCodec.hasPreImportUndo(ctx))
+            checkEq("[SEC-022] legacy undo migrated to private filesDir", true, privUndo.isFile)
+            checkEq("[SEC-022] legacy external pre_import_undo.json deleted after migration", false, extUndo.exists())
+            val store2 = LauncherStore(FakeSharedPreferences(mutableMapOf("migrated_v2" to true)), null)
+            val rbMig = SettingsBackupCodec.restorePreImportUndo(unmountedCtx, store2)
+            check("[SEC-022] migrated snapshot restores cleanly with external unmounted", rbMig.success && store2.readState().features.weather.cityName == "Москва")
+
+            // 4. Corrupt legacy external file MUST NOT be copied into filesDir and MUST be deleted from external
+            privUndo.delete()
+            extUndo.writeText("{corrupt_tampered_external", Charsets.UTF_8)
+            checkEq("[SEC-022] corrupt legacy external file rejected", false, SettingsBackupCodec.hasPreImportUndo(ctx))
+            checkEq("[SEC-022] corrupt legacy external file not copied to filesDir", false, privUndo.exists())
+            checkEq("[SEC-022] corrupt legacy external file cleaned up", false, extUndo.exists())
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7QwFt01DockPinnedOnly() {
+        // 1. AppearanceState.dockPinnedOnly default false
+        val getter = AppearanceState::class.java.declaredMethods.firstOrNull { it.name == "getDockPinnedOnly" && it.parameterCount == 0 }
+        check("[QW-FT-01] AppearanceState exposes dockPinnedOnly property", getter != null)
+        if (getter != null) {
+            checkEq("[QW-FT-01] default AppearanceState.dockPinnedOnly is false", false, getter.invoke(AppearanceState()))
+
+            // 2. SettingsBackupCodec round-trip & backward compat
+            val decTrue = SettingsBackupCodec.decode("""{"schemaVersion":3,"appearance":{"dockPinnedOnly":true}}""", LauncherState())
+            check("[QW-FT-01] decode parses dockPinnedOnly=true", decTrue != null && getter.invoke(decTrue.appearance) == true)
+            if (decTrue != null) {
+                val enc = SettingsBackupCodec.encode(decTrue)
+                check("[QW-FT-01] encode emits dockPinnedOnly=true", enc.contains("\"dockPinnedOnly\": true"), enc)
+                val roundTrip = SettingsBackupCodec.decode(enc, LauncherState())
+                checkEq("[QW-FT-01] encode->decode round-trip preserves dockPinnedOnly=true", true, roundTrip?.let { getter.invoke(it.appearance) })
+
+                // 3. LauncherStore persistence & type-corruption resilience
+                val sp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true))
+                val store = LauncherStore(sp, null)
+                store.updateAppearance { decTrue.appearance }
+                val reloaded = LauncherStore(sp, null).readState()
+                checkEq("[QW-FT-01] LauncherStore persists dockPinnedOnly=true across reload", true, getter.invoke(reloaded.appearance))
+
+                val corruptSp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true, "dock_pinned_only" to "not_a_bool"))
+                checkEq("[QW-FT-01] type-corrupted dock_pinned_only defaults safely to false", false, getter.invoke(LauncherStore(corruptSp, null).readState().appearance))
+            }
+            // Legacy v3 backup omitting dockPinnedOnly keeps default false with 0 warnings
+            val legacyV3 = """{"schemaVersion":3,"appearance":{"homeMode":"DOCK","dimPercent":25}}"""
+            val decLegacy = SettingsBackupCodec.decode(legacyV3, LauncherState())
+            checkEq("[QW-FT-01] legacy v3 backup without dockPinnedOnly defaults false", false, decLegacy?.let { getter.invoke(it.appearance) })
+            checkEq("[QW-FT-01] wrong-type dockPinnedOnly emits advisory warning", true, "appearance.dockPinnedOnly" in SettingsBackupCodec.collectImportWarnings("""{"schemaVersion":3,"appearance":{"dockPinnedOnly":"yes"}}"""))
+        }
+
+        // 4. AppOrdering favorites-only dock filter & empty-pinned fallback
+        val filterPkgM = AppOrdering::class.java.declaredMethods.firstOrNull { it.name == "filterDockPackageNames" && it.parameterCount == 3 }
+        val filterEntryM = AppOrdering::class.java.declaredMethods.firstOrNull { it.name == "filterDockEntries" && it.parameterCount == 3 }
+        check("[QW-FT-01] AppOrdering exposes filterDockPackageNames & filterDockEntries", filterPkgM != null && filterEntryM != null)
+        if (filterPkgM != null && filterEntryM != null) {
+            val visPkgs = listOf("com.p.one", "com.p.two", "com.u.three", "com.u.four")
+            val pinned = setOf("com.p.one", "com.p.two")
+            checkEq("[QW-FT-01] dockPinnedOnly=false shows all visible apps", visPkgs, filterPkgM.invoke(AppOrdering, visPkgs, pinned, false))
+            checkEq("[QW-FT-01] dockPinnedOnly=true with >=1 pinned shows strictly pinned visible apps", listOf("com.p.one", "com.p.two"), filterPkgM.invoke(AppOrdering, visPkgs, pinned, true))
+            checkEq("[QW-FT-01] dockPinnedOnly=true with 0 pinned falls back seamlessly to all visible", visPkgs, filterPkgM.invoke(AppOrdering, visPkgs, emptySet<String>(), true))
+            checkEq("[QW-FT-01] dockPinnedOnly=true with only uninstalled/hidden pinned falls back to all visible", visPkgs, filterPkgM.invoke(AppOrdering, visPkgs, setOf("com.ghost.only"), true))
+
+            val entries = visPkgs.map { AppEntry(it, "$it.Main", it, isTvApp = true, lastUpdateTime = 1L) }
+            @Suppress("UNCHECKED_CAST")
+            val filteredEntries = filterEntryM.invoke(AppOrdering, entries, pinned, true) as List<AppEntry>
+            checkEq("[QW-FT-01] filterDockEntries returns strictly pinned entries", listOf("com.p.one", "com.p.two"), filteredEntries.map { it.packageName })
+            @Suppress("UNCHECKED_CAST")
+            val fallbackEntries = filterEntryM.invoke(AppOrdering, entries, emptySet<String>(), true) as List<AppEntry>
+            checkEq("[QW-FT-01] filterDockEntries falls back to all visible on unpin last", visPkgs, fallbackEntries.map { it.packageName })
+        }
+    }
+
+    private fun testCc7Concurrency024BackupLockAndAtomicImport() {
+        val tmp = Files.createTempDirectory("ambient_conc024_").toFile()
+        try {
+            val sp = FakeSharedPreferences(mutableMapOf("migrated_v2" to true))
+            val store = LauncherStore(sp, null)
+            store.updateAppearance { it.copy(homeMode = HomeMode.GRID, dimPercent = 70) }
+            val undoFile = File(tmp, "pre_import_undo.json")
+            val s0Marker = SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(homeMode = HomeMode.DOCK, dimPercent = 12)))
+            undoFile.writeText(s0Marker, Charsets.UTF_8)
+
+            // 1. Unnormalized no-op (dimPercent=999 clamps to current 70) MUST NOT clobber undoFile or write to store!
+            val appliesBefore = sp.applyCount
+            val unnormRestored = store.readState().copy(appearance = store.readState().appearance.copy(dimPercent = 999))
+            SettingsBackupCodec.applyImportedState(store, unnormRestored, undoFile = undoFile)
+            checkEq("[CONCURRENCY-024] unnormalized no-op performs 0 store writes", appliesBefore, sp.applyCount)
+            checkEq("[CONCURRENCY-024] unnormalized no-op preserves existing undoFile", s0Marker, undoFile.readText(Charsets.UTF_8))
+
+            // 2. Structured applyImportedJsonDetailed & applyImportedStateDetailed distinguish all failure/no-op statuses
+            val detJsonM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull { it.name == "applyImportedJsonDetailed" && it.parameterCount == 3 }
+            val detStateM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull { it.name == "applyImportedStateDetailed" && it.parameterCount == 3 }
+            check("[CONCURRENCY-024] SettingsBackupCodec exposes structured detailed import helpers", detJsonM != null && detStateM != null)
+            if (detJsonM != null && detStateM != null) {
+                fun statusOf(res: Any?): String = res?.javaClass?.getMethod("getStatus")?.invoke(res)?.toString().orEmpty()
+                checkEq("[CONCURRENCY-024] detailed invalid JSON -> INVALID_JSON", "INVALID_JSON", statusOf(detJsonM.invoke(SettingsBackupCodec, store, "{bad", undoFile)))
+                checkEq("[CONCURRENCY-024] detailed future v4 -> UNSUPPORTED_FUTURE_SCHEMA", "UNSUPPORTED_FUTURE_SCHEMA", statusOf(detJsonM.invoke(SettingsBackupCodec, store, """{"schemaVersion":4,"appearance":{"dimPercent":20}}""", undoFile)))
+                checkEq("[CONCURRENCY-024] detailed unnormalized state no-op -> NO_OP", "NO_OP", statusOf(detStateM.invoke(SettingsBackupCodec, store, unnormRestored, undoFile)))
+
+                val lockedUndo = File(tmp, "locked_dir").apply { mkdirs() }
+                File(lockedUndo, "child").writeText("x")
+                val undoFailRes = detJsonM.invoke(SettingsBackupCodec, store, """{"schemaVersion":3,"appearance":{"dimPercent":25}}""", lockedUndo)
+                checkEq("[CONCURRENCY-024] detailed unwritable undo -> UNDO_WRITE_FAILED", "UNDO_WRITE_FAILED", statusOf(undoFailRes))
+                checkEq("[CONCURRENCY-024] undo-write failure leaves store unmutated", 70, store.readState().appearance.dimPercent)
+
+                val okRes = detJsonM.invoke(SettingsBackupCodec, store, """{"schemaVersion":3,"appearance":{"dimPercent":25}}""", undoFile)
+                checkEq("[CONCURRENCY-024] detailed valid change -> APPLIED", "APPLIED", statusOf(okRes))
+                val beforeSt = okRes?.javaClass?.getMethod("getBeforeState")?.invoke(okRes) as? LauncherState
+                val afterSt = okRes?.javaClass?.getMethod("getAfterState")?.invoke(okRes) as? LauncherState
+                checkEq("[CONCURRENCY-024] detailed APPLIED exposes exact pre-commit beforeState", 70, beforeSt?.appearance?.dimPercent)
+                checkEq("[CONCURRENCY-024] detailed APPLIED exposes exact post-commit afterState", 25, afterSt?.appearance?.dimPercent)
+
+                // 3. 8-thread concurrent import + rollback + live mutation stress under backupIoLock
+                val workersCount = 8
+                val ready = CountDownLatch(workersCount)
+                val go = CountDownLatch(1)
+                val done = CountDownLatch(workersCount)
+                val errs = CopyOnWriteArrayList<Throwable>()
+                val threads = (0 until workersCount).map { tid ->
+                    Thread {
+                        try {
+                            ready.countDown()
+                            if (!go.await(5, TimeUnit.SECONDS)) throw AssertionError("go timeout")
+                            for (r in 0 until 20) {
+                                when (tid % 3) {
+                                    0 -> {
+                                        val j = """{"schemaVersion":3,"appearance":{"dimPercent":${10 + ((tid + r) % 50)}}}"""
+                                        detJsonM.invoke(SettingsBackupCodec, store, j, undoFile)
+                                    }
+                                    1 -> SettingsBackupCodec.restorePreImportUndoFromFile(undoFile, store)
+                                    else -> store.updateFeatures { f -> f.copy(night = f.night.copy(startHour = (r + tid) % 24)) }
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            errs.add(t)
+                        } finally {
+                            done.countDown()
+                        }
+                    }.apply { isDaemon = true; start() }
+                }
+                val readyOk = ready.await(5, TimeUnit.SECONDS)
+                go.countDown()
+                val doneOk = done.await(15, TimeUnit.SECONDS)
+                threads.forEach { it.join(2_000L) }
+                check("[CONCURRENCY-024] 8-thread import/rollback/mutation stress exited cleanly", readyOk && doneOk && errs.isEmpty() && threads.none { it.isAlive }, "ready=$readyOk done=$doneOk errs=${errs.map { it.message }}")
+                if (undoFile.exists()) {
+                    val finalUndoRaw = undoFile.readText(Charsets.UTF_8)
+                    check("[CONCURRENCY-024] undoFile remains valid decodable JSON after concurrent stress", SettingsBackupCodec.decode(finalUndoRaw, LauncherState()) != null)
+                } else {
+                    check("[CONCURRENCY-024] undoFile cleanly consumed by final rollback after concurrent stress", true)
+                }
+
+                // 4. Deterministic TOCTOU proofs (Probe 1A: concurrent convergence to NO_OP MUST NOT clobber undoFile;
+                //    Probe 1B: concurrent mutation MUST NEVER be lost between beforeState and undoFile on rollback!)
+                val codecKtCls = Class.forName("com.will.ambienthome.data.SettingsBackupCodecKt")
+                val forceField = codecKtCls.declaredFields.firstOrNull { it.name == "atomicWriteForce" }?.apply { isAccessible = true }
+                check("[CONCURRENCY-024] atomicWriteForce hook available for deterministic TOCTOU proof", forceField != null)
+                if (forceField != null) {
+                    val origForce = forceField.get(null)
+                    try {
+                        val spT = FakeSharedPreferences(mutableMapOf("migrated_v2" to true))
+                        val stT = LauncherStore(spT, null)
+                        stT.updateAppearance { it.copy(homeMode = HomeMode.GRID, dimPercent = 40) }
+                        val undoT = File(tmp, "toctou_undo.json")
+                        val origMarker = SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(homeMode = HomeMode.DOCK, dimPercent = 11)))
+                        undoT.writeText(origMarker, Charsets.UTF_8)
+
+                        val enteredForce = CountDownLatch(1)
+                        val allowForceFinish = CountDownLatch(1)
+                        val hook1: (java.nio.channels.FileChannel) -> Unit = { ch ->
+                            enteredForce.countDown()
+                            if (!allowForceFinish.await(2, TimeUnit.SECONDS)) throw AssertionError("allowForceFinish timeout")
+                            ch.force(true)
+                        }
+                        forceField.set(null, hook1)
+                        val mutDone = CountDownLatch(1)
+                        val mutThread = Thread {
+                            try {
+                                if (enteredForce.await(2, TimeUnit.SECONDS)) {
+                                    stT.updateAppearance { it.copy(dimPercent = 50) }
+                                }
+                            } finally {
+                                mutDone.countDown()
+                            }
+                        }.apply { isDaemon = true; start() }
+
+                        val releaseThread = Thread {
+                            if (enteredForce.await(2, TimeUnit.SECONDS)) {
+                                Thread.sleep(80)
+                                allowForceFinish.countDown()
+                            }
+                        }.apply { isDaemon = true; start() }
+                        val toctouRes = detJsonM.invoke(SettingsBackupCodec, stT, """{"schemaVersion":3,"appearance":{"dimPercent":50}}""", undoT)
+                        releaseThread.join(3000)
+                        val mutDoneOk = mutDone.await(3, TimeUnit.SECONDS)
+                        mutThread.join(3000)
+                        check("[CONCURRENCY-024] TOCTOU mutator thread finished cleanly", mutDoneOk)
+                        forceField.set(null, origForce)
+
+                        val tStatus = statusOf(toctouRes)
+                        val tBefore = toctouRes?.javaClass?.getMethod("getBeforeState")?.invoke(toctouRes) as? LauncherState
+                        val undoDiskState = SettingsBackupCodec.decode(undoT.readText(Charsets.UTF_8), LauncherState())
+                        if (tStatus == "NO_OP") {
+                            checkEq("[CONCURRENCY-024] TOCTOU NO_OP never clobbers pre-existing undo snapshot", origMarker, undoT.readText(Charsets.UTF_8))
+                        } else {
+                            checkEq("[CONCURRENCY-024] TOCTOU APPLIED status", "APPLIED", tStatus)
+                            checkEq("[CONCURRENCY-024] TOCTOU undo snapshot matches exact committed beforeState", tBefore?.appearance?.dimPercent, undoDiskState?.appearance?.dimPercent)
+                        }
+
+                        // Probe 1B: rapid concurrent city mutations while importing dimPercent=33 -> beforeState.city MUST equal undoFile.city!
+                        val spC = FakeSharedPreferences(mutableMapOf("migrated_v2" to true))
+                        val stC = LauncherStore(spC, null)
+                        stC.updateFeatures { f -> f.copy(weather = WeatherConfig("Москва", 55.75, 37.61)) }
+                        val undoC = File(tmp, "toctou_city_undo.json")
+                        var mutStep = 0
+                        val mutThreads = CopyOnWriteArrayList<Thread>()
+                        val hook2: (java.nio.channels.FileChannel) -> Unit = { ch ->
+                            val step = ++mutStep
+                            val t = Thread {
+                                stC.updateFeatures { f -> f.copy(weather = WeatherConfig("Город$step", 55.75, 37.61)) }
+                            }.apply { isDaemon = true; start() }
+                            mutThreads.add(t)
+                            t.join(120)
+                            ch.force(true)
+                        }
+                        forceField.set(null, hook2)
+                        val cityRes = detJsonM.invoke(SettingsBackupCodec, stC, """{"schemaVersion":3,"appearance":{"dimPercent":33}}""", undoC)
+                        forceField.set(null, origForce)
+                        mutThreads.forEach { it.join(3000) }
+                        val cBefore = cityRes?.javaClass?.getMethod("getBeforeState")?.invoke(cityRes) as? LauncherState
+                        val cUndo = SettingsBackupCodec.decode(undoC.readText(Charsets.UTF_8), LauncherState())
+                        checkEq("[CONCURRENCY-024] contended import APPLIED without losing concurrent mutation", "APPLIED", statusOf(cityRes))
+                        checkEq("[CONCURRENCY-024] contended import beforeState city equals undoFile city", cBefore?.features?.weather?.cityName, cUndo?.features?.weather?.cityName)
+                    } finally {
+                        forceField.set(null, origForce)
+                    }
+                }
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private class CommitTrackingPrefs(initial: MutableMap<String, Any?> = mutableMapOf("migrated_v2" to true)) : SharedPreferences {
+        private val data = LinkedHashMap<String, Any?>(initial)
+        @Volatile var commitCount: Int = 0
+        @Volatile var applyCount: Int = 0
+        @Volatile var failCommitReturnFalse: Boolean = false
+        @Synchronized override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
+        @Synchronized override fun getString(k: String?, d: String?): String? = data[k] as? String ?: d
+        @Suppress("UNCHECKED_CAST")
+        @Synchronized override fun getStringSet(k: String?, d: MutableSet<String>?): MutableSet<String>? = (data[k] as? Set<String>)?.toMutableSet() ?: d
+        @Synchronized override fun getInt(k: String?, d: Int): Int = data[k] as? Int ?: d
+        @Synchronized override fun getLong(k: String?, d: Long): Long = data[k] as? Long ?: d
+        @Synchronized override fun getFloat(k: String?, d: Float): Float = data[k] as? Float ?: d
+        @Synchronized override fun getBoolean(k: String?, d: Boolean): Boolean = data[k] as? Boolean ?: d
+        @Synchronized override fun contains(k: String?): Boolean = data.containsKey(k)
+        override fun registerOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+        override fun unregisterOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val updates = LinkedHashMap<String, Any?>()
+            private val removals = HashSet<String>()
+            private var clearAll = false
+            private fun put(k: String?, v: Any?): SharedPreferences.Editor { if (k != null) { removals.remove(k); updates[k] = v }; return this }
+            override fun putString(k: String?, v: String?) = put(k, v)
+            override fun putStringSet(k: String?, v: MutableSet<String>?) = put(k, v?.let { LinkedHashSet(it) })
+            override fun putInt(k: String?, v: Int) = put(k, v)
+            override fun putLong(k: String?, v: Long) = put(k, v)
+            override fun putFloat(k: String?, v: Float) = put(k, v)
+            override fun putBoolean(k: String?, v: Boolean) = put(k, v)
+            override fun remove(k: String?) = apply { if (k != null) { updates.remove(k); removals.add(k) } }
+            override fun clear() = apply { clearAll = true; updates.clear(); removals.clear() }
+            private fun applyBatch() {
+                synchronized(this@CommitTrackingPrefs) {
+                    if (clearAll) data.clear()
+                    for (r in removals) data.remove(r)
+                    for ((k, v) in updates) if (v == null) data.remove(k) else data[k] = v
+                }
+            }
+            override fun commit(): Boolean {
+                commitCount++
+                if (failCommitReturnFalse) return false
+                applyBatch()
+                return true
+            }
+            override fun apply() {
+                applyCount++
+                applyBatch()
+            }
+        }
+    }
+
+    private fun testCc7Bug079MediaStoreCorruptNotFound() {
+        val impMsM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull {
+            it.name.startsWith("importFromMediaStoreWithOps") && it.parameterCount == 3
+        }?.apply { isAccessible = true }
+        val selM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull {
+            it.name.startsWith("selectNewestImportResult") && it.parameterCount == 3
+        }?.apply { isAccessible = true }
+        check("[BUG-079] MediaStore import helpers accessible", impMsM != null && selM != null)
+        if (impMsM == null || selM == null) return
+
+        val missingPrimary = SettingsBackupCodec.BackupResult(false, "Файл ambient_home_backup.json не найден", notFound = true)
+        val rows = listOf(10L to 1_700_000_000_000L)
+
+        // 1. Corrupt JSON in MediaStore Downloads -> notFound=false + concrete invalid-JSON message
+        @Suppress("UNCHECKED_CAST")
+        val msCorrupt = impMsM.invoke(SettingsBackupCodec, LauncherState(), rows, { _: Long -> ByteArrayInputStream("{corrupt_json!!!".toByteArray(Charsets.UTF_8)) }) as Pair<Long, SettingsBackupCodec.BackupResult>?
+        check("[BUG-079] corrupt MediaStore entry returns non-null pair", msCorrupt != null, "msCorrupt=$msCorrupt")
+        val selCorrupt = selM.invoke(SettingsBackupCodec, missingPrimary, 0L, msCorrupt) as SettingsBackupCodec.BackupResult
+        checkEq("[BUG-079] corrupt MediaStore never reports notFound=true", false, selCorrupt.notFound)
+        checkEq("[BUG-079] corrupt MediaStore returns API<29 invalid-JSON message", "Некорректный JSON бэкапа", selCorrupt.message)
+
+        // 2. Invalid UTF-8 bytes in MediaStore Downloads -> notFound=false + invalid-JSON message
+        @Suppress("UNCHECKED_CAST")
+        val msBadUtf8 = impMsM.invoke(SettingsBackupCodec, LauncherState(), rows, { _: Long -> ByteArrayInputStream(byteArrayOf(0x7B, 0xFF.toByte(), 0xFE.toByte(), 0x80.toByte(), 0x7D, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20)) }) as Pair<Long, SettingsBackupCodec.BackupResult>?
+        val selBadUtf8 = selM.invoke(SettingsBackupCodec, missingPrimary, 0L, msBadUtf8) as SettingsBackupCodec.BackupResult
+        checkEq("[BUG-079] invalid UTF-8 MediaStore never reports notFound=true", false, selBadUtf8.notFound)
+        checkEq("[BUG-079] invalid UTF-8 MediaStore returns invalid-JSON message", "Некорректный JSON бэкапа", selBadUtf8.message)
+
+        // 3. Oversized (> MAX_BACKUP_BYTES) MediaStore Downloads entry -> notFound=false + invalid-JSON message
+        val oversized = ("{\"schemaVersion\":3,\"pad\":\"" + "a".repeat(SettingsBackupCodec.MAX_BACKUP_BYTES + 64) + "\"}").toByteArray(Charsets.UTF_8)
+        @Suppress("UNCHECKED_CAST")
+        val msOver = impMsM.invoke(SettingsBackupCodec, LauncherState(), rows, { _: Long -> ByteArrayInputStream(oversized) }) as Pair<Long, SettingsBackupCodec.BackupResult>?
+        val selOver = selM.invoke(SettingsBackupCodec, missingPrimary, 0L, msOver) as SettingsBackupCodec.BackupResult
+        checkEq("[BUG-079] oversized MediaStore never reports notFound=true", false, selOver.notFound)
+        checkEq("[BUG-079] oversized MediaStore returns invalid-JSON message", "Некорректный JSON бэкапа", selOver.message)
+
+        // 4. Unreadable (throwing SecurityException / null stream) MediaStore row -> notFound=false + read-error message
+        @Suppress("UNCHECKED_CAST")
+        val msThrow = impMsM.invoke(SettingsBackupCodec, LauncherState(), rows, { _: Long -> throw SecurityException("denied") }) as Pair<Long, SettingsBackupCodec.BackupResult>?
+        val selThrow = selM.invoke(SettingsBackupCodec, missingPrimary, 0L, msThrow) as SettingsBackupCodec.BackupResult
+        checkEq("[BUG-079] unreadable throwing MediaStore never reports notFound=true", false, selThrow.notFound)
+        checkEq("[BUG-079] unreadable throwing MediaStore returns read-error message", "Ошибка чтения бэкапа", selThrow.message)
+
+        @Suppress("UNCHECKED_CAST")
+        val msNull = impMsM.invoke(SettingsBackupCodec, LauncherState(), rows, { _: Long -> null }) as Pair<Long, SettingsBackupCodec.BackupResult>?
+        val selNull = selM.invoke(SettingsBackupCodec, missingPrimary, 0L, msNull) as SettingsBackupCodec.BackupResult
+        checkEq("[BUG-079] null-stream MediaStore never reports notFound=true", false, selNull.notFound)
+        checkEq("[BUG-079] null-stream MediaStore returns read-error message", "Ошибка чтения бэкапа", selNull.message)
+
+        // 5. Negative/control: truly empty MediaStore rows STILL returns notFound=true
+        @Suppress("UNCHECKED_CAST")
+        val msEmpty = impMsM.invoke(SettingsBackupCodec, LauncherState(), emptyList<Pair<Long, Long>>(), { _: Long -> null }) as Pair<Long, SettingsBackupCodec.BackupResult>?
+        checkEq("[BUG-079] empty MediaStore rows returns null", null, msEmpty)
+        val selEmpty = selM.invoke(SettingsBackupCodec, missingPrimary, 0L, msEmpty) as SettingsBackupCodec.BackupResult
+        checkEq("[BUG-079] missing primary + empty MediaStore keeps notFound=true", true, selEmpty.notFound)
+    }
+
+    private fun testCc7Bug080RollbackConsumesUndoAndPeeksWebRemote() {
+        val tmp = Files.createTempDirectory("ambient_bug080_").toFile()
+        try {
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val extDir = File(tmp, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestUndoContext::class.java).init(filesDir, extDir)
+            val sp = CommitTrackingPrefs()
+            val store = LauncherStore(sp, null)
+            store.updateAppearance { it.copy(homeMode = HomeMode.GRID, dimPercent = 22) }
+            store.updateFeatures { it.copy(webRemote = WebRemoteConfig(enabled = false, port = 9091, pin = "654321")) }
+
+            // 1. Import creates pre_import_undo.json -> rollback consumes/deletes it cleanly!
+            val imp = SettingsBackupCodec.applyImportedJsonWithContext(
+                ctx, store,
+                """{"schemaVersion":3,"appearance":{"homeMode":"DOCK","dimPercent":55},"webRemote":{"enabled":true,"port":8765}}"""
+            )
+            checkEq("[BUG-080] import APPLIED", SettingsBackupCodec.ImportStatus.APPLIED, imp.status)
+            checkEq("[BUG-080] hasPreImportUndo true before rollback", true, SettingsBackupCodec.hasPreImportUndo(ctx))
+            val privUndo = File(filesDir, "pre_import_undo.json")
+            checkEq("[BUG-080] undo file exists before rollback", true, privUndo.isFile)
+
+            val rb1 = SettingsBackupCodec.restorePreImportUndo(ctx, store)
+            checkEq("[BUG-080] first rollback succeeds", true, rb1.success)
+            checkEq("[BUG-080] rollback restores pre-import dim=22", 22, store.readState().appearance.dimPercent)
+            checkEq("[BUG-080] rollback restores pre-import webRemote.enabled=false", false, store.readState().features.webRemote.enabled)
+            checkEq("[BUG-080] rollback restores pre-import webRemote.port=9091", 9091, store.readState().features.webRemote.port)
+            checkEq("[BUG-080] rollback preserves PIN", "654321", store.readState().features.webRemote.pin)
+            checkEq("[BUG-080] pre_import_undo.json deleted after successful rollback", false, privUndo.exists())
+            checkEq("[BUG-080] hasPreImportUndo false immediately after rollback", false, SettingsBackupCodec.hasPreImportUndo(ctx))
+
+            // 2. Second rollback reports notFound=true cleanly (no flicker/re-execution)
+            val rb2 = SettingsBackupCodec.restorePreImportUndo(ctx, store)
+            checkEq("[BUG-080] second rollback fails with notFound=true", false to true, rb2.success to rb2.notFound)
+
+            // 3. Direct restorePreImportUndoFromFile also consumes undo file on success, preserves on corrupt JSON failure
+            val directUndo = File(tmp, "direct_undo.json")
+            directUndo.writeText("{corrupt_undo", Charsets.UTF_8)
+            val rbBad = SettingsBackupCodec.restorePreImportUndoFromFile(directUndo, store)
+            checkEq("[BUG-080] corrupt undo rollback fails", false, rbBad.success)
+            checkEq("[BUG-080] failed rollback does NOT delete undo file", true, directUndo.exists())
+
+            SettingsBackupCodec.savePreImportUndoToFile(directUndo, LauncherState(appearance = AppearanceState(dimPercent = 14)))
+            val rbDirectOk = SettingsBackupCodec.restorePreImportUndoFromFile(directUndo, store)
+            checkEq("[BUG-080] direct rollback succeeds", true, rbDirectOk.success)
+            checkEq("[BUG-080] direct rollback consumes undo file", false, directUndo.exists())
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7Bug081MediaStoreRelativePathAndMirrorVerification() {
+        val mirrorM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull {
+            it.name.startsWith("mirrorToMediaStoreWithOps") && it.parameterCount == 7
+        }?.apply { isAccessible = true }
+        check("[BUG-081] mirrorToMediaStoreWithOps accessible", mirrorM != null)
+        if (mirrorM != null) {
+            val state = LauncherState(appearance = AppearanceState(dimPercent = 33))
+            val okOut: (Long) -> OutputStream? = { ByteArrayOutputStream() }
+            val okIns: (Map<String, Any>) -> Long? = { 20L }
+            val okPub: (Long) -> Boolean = { true }
+
+            // 1. deleteId throws SecurityException -> MUST return false (never mirrored=true!)
+            val resDelThrow = mirrorM.invoke(
+                SettingsBackupCodec, state, { listOf(10L) }, okIns, okOut, okPub,
+                { _: Long -> true }, { _: Long -> throw SecurityException("foreign row") }
+            ) as Boolean
+            checkEq("[BUG-081] throwing deleteId returns mirrored=false", false, resDelThrow)
+
+            // 2. deleteId returns false -> MUST return false
+            val resDelFalse = mirrorM.invoke(
+                SettingsBackupCodec, state, { listOf(10L) }, okIns, okOut, okPub,
+                { _: Long -> true }, { _: Long -> false }
+            ) as Boolean
+            checkEq("[BUG-081] false deleteId returns mirrored=false", false, resDelFalse)
+
+            // 3. renameToFinal returns false -> MUST return false
+            val resRenFalse = mirrorM.invoke(
+                SettingsBackupCodec, state, { listOf(10L) }, okIns, okOut, okPub,
+                { _: Long -> false }, { _: Long -> true }
+            ) as Boolean
+            checkEq("[BUG-081] false renameToFinal returns mirrored=false", false, resRenFalse)
+
+            // 4. renameToFinal throws -> MUST return false
+            val resRenThrow = mirrorM.invoke(
+                SettingsBackupCodec, state, { listOf(10L) }, okIns, okOut, okPub,
+                { _: Long -> throw SecurityException("rename blocked") }, { _: Long -> true }
+            ) as Boolean
+            checkEq("[BUG-081] throwing renameToFinal returns mirrored=false", false, resRenThrow)
+
+            // 5. queryIds throws -> MUST return false (never silently treat as emptyList!)
+            val resQueryThrow = mirrorM.invoke(
+                SettingsBackupCodec, state, { throw SecurityException("query blocked") }, okIns, okOut, okPub,
+                { _: Long -> true }, { _: Long -> true }
+            ) as Boolean
+            checkEq("[BUG-081] throwing queryIds returns mirrored=false", false, resQueryThrow)
+        }
+
+        // 6. MediaStore query scoping (RELATIVE_PATH IN ('Download/', 'Download')), > 0 update/delete, final DISPLAY_NAME check & safeLogWarn
+        val src = readCodecSource().orEmpty()
+        check("[BUG-081] MediaStore query scopes RELATIVE_PATH IN (?, ?)",
+            src.contains("RELATIVE_PATH") && src.contains("IN (?, ?)"), "missing RELATIVE_PATH IN filter")
+        check("[BUG-081] MediaStore uses > 0 (never >= 0) for rename/delete",
+            !src.contains("BACKUP_FILENAME) }, null, null) >= 0") && !src.contains("cr.delete(ContentUris.withAppendedId(col, id), null, null) >= 0"))
+        check("[BUG-081] MediaStore verifies final DISPLAY_NAME == BACKUP_FILENAME",
+            src.contains("finalName != BACKUP_FILENAME") || src.contains("DISPLAY_NAME) == BACKUP_FILENAME"))
+        val msMirrorBlock = src.substringAfter("private fun tryMirrorToMediaStoreDownloads", "").substringBefore("private fun tryImportFromMediaStoreDownloads")
+        val msImportBlock = src.substringAfter("private fun tryImportFromMediaStoreDownloads", "").substringBefore("internal fun importFromFiles")
+        check("[BUG-081] tryMirrorToMediaStoreDownloads logs exceptions via safeLogWarn", msMirrorBlock.contains("safeLogWarn("))
+        check("[BUG-081] tryImportFromMediaStoreDownloads logs exceptions via safeLogWarn", msImportBlock.contains("safeLogWarn("))
+    }
+
+    private fun testCc7Bug082SyncCommitDurability() {
+        val tmp = Files.createTempDirectory("ambient_bug082_").toFile()
+        try {
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val extDir = File(tmp, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestUndoContext::class.java).init(filesDir, extDir)
+            val sp = CommitTrackingPrefs()
+            val store = LauncherStore(sp, null)
+            store.updateAppearance { it.copy(homeMode = HomeMode.DOCK, dimPercent = 15) }
+
+            // 1. Backup import MUST commit synchronously via Editor.commit() (NOT async apply())
+            val appliesBeforeImp = sp.applyCount
+            val commitsBeforeImp = sp.commitCount
+            val impOk = SettingsBackupCodec.applyImportedJsonWithContext(ctx, store, """{"schemaVersion":3,"appearance":{"homeMode":"GRID","dimPercent":48}}""")
+            checkEq("[BUG-082] import APPLIED", SettingsBackupCodec.ImportStatus.APPLIED, impOk.status)
+            check("[BUG-082] import used synchronous Editor.commit() (commits=${sp.commitCount - commitsBeforeImp}, applies=${sp.applyCount - appliesBeforeImp})",
+                sp.commitCount == commitsBeforeImp + 1 && sp.applyCount == appliesBeforeImp)
+
+            // 2. When Editor.commit() returns false during import -> MUST fail closed (NOT APPLIED) and leave store unchanged!
+            sp.failCommitReturnFalse = true
+            val impFail = SettingsBackupCodec.applyImportedJsonWithContext(ctx, store, """{"schemaVersion":3,"appearance":{"dimPercent":61}}""")
+            sp.failCommitReturnFalse = false
+            checkEq("[BUG-082] failed Editor.commit() fails closed on import", SettingsBackupCodec.ImportStatus.UNDO_WRITE_FAILED, impFail.status)
+            checkEq("[BUG-082] failed Editor.commit() preserves store dim=48", 48, store.readState().appearance.dimPercent)
+
+            // 3. When Editor.commit() returns false during rollback -> MUST fail closed AND preserve pre_import_undo.json!
+            val privUndo = File(filesDir, "pre_import_undo.json")
+            SettingsBackupCodec.savePreImportUndo(ctx, LauncherState(appearance = AppearanceState(dimPercent = 15)))
+            sp.failCommitReturnFalse = true
+            val rbFail = SettingsBackupCodec.restorePreImportUndo(ctx, store)
+            sp.failCommitReturnFalse = false
+            checkEq("[BUG-082] failed Editor.commit() fails closed on rollback", false, rbFail.success)
+            checkEq("[BUG-082] failed rollback preserves pre_import_undo.json", true, privUndo.isFile)
+            checkEq("[BUG-082] failed rollback preserves store dim=48", 48, store.readState().appearance.dimPercent)
+
+            // 4. Healthy rollback MUST commit synchronously via Editor.commit() (NOT async apply())
+            val appliesBeforeRb = sp.applyCount
+            val commitsBeforeRb = sp.commitCount
+            val rbOk = SettingsBackupCodec.restorePreImportUndo(ctx, store)
+            checkEq("[BUG-082] healthy rollback succeeds", true, rbOk.success)
+            check("[BUG-082] rollback used synchronous Editor.commit() (commits=${sp.commitCount - commitsBeforeRb}, applies=${sp.applyCount - appliesBeforeRb})",
+                sp.commitCount == commitsBeforeRb + 1 && sp.applyCount == appliesBeforeRb)
+            checkEq("[BUG-082] rollback restored dim=15", 15, store.readState().appearance.dimPercent)
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7Bug083BoundedZeroReadAndInterruptStream() {
+        // 1. Infinite zero-byte returning InputStream MUST terminate in <= 16 reads (never 100% CPU hang!)
+        val zeroCalls = AtomicInteger(0)
+        val stallStream = object : InputStream() {
+            override fun read(): Int = 0
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                val c = zeroCalls.incrementAndGet()
+                if (c > 1000) return -1 // safety valve so RED test fails cleanly instead of hanging forever
+                return 0
+            }
+        }
+        val t0 = System.nanoTime()
+        val stallRes = SettingsBackupCodec.importFromInputStream(stallStream, LauncherState(), "SAF")
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        checkEq("[BUG-083] zero-read stalled stream fails closed", false, stallRes.success)
+        check("[BUG-083] zero-read stalled stream terminated in <= 16 iterations (actual=${zeroCalls.get()}, ${elapsedMs}ms)",
+            zeroCalls.get() in 1..16 && elapsedMs < 2_000L, "calls=${zeroCalls.get()} elapsedMs=$elapsedMs")
+
+        // 2. Pre-interrupted thread MUST abort immediately (0 reads) and preserve interrupt flag
+        val intReads = AtomicInteger(0)
+        val validBytes = SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(dimPercent = 29))).toByteArray(Charsets.UTF_8)
+        val intStream = object : InputStream() {
+            var pos = 0
+            override fun read(): Int = if (pos < validBytes.size) validBytes[pos++].toInt() and 0xFF else -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                intReads.incrementAndGet()
+                if (pos >= validBytes.size) return -1
+                val take = minOf(len, validBytes.size - pos)
+                System.arraycopy(validBytes, pos, b, off, take)
+                pos += take
+                return take
+            }
+        }
+        var intRes: SettingsBackupCodec.BackupResult? = null
+        var flagPreserved = false
+        val worker = Thread {
+            Thread.currentThread().interrupt()
+            intRes = SettingsBackupCodec.importFromInputStream(intStream, LauncherState(), "SAF")
+            flagPreserved = Thread.currentThread().isInterrupted
+            Thread.interrupted()
+        }.apply { isDaemon = true; start() }
+        worker.join(3_000L)
+        checkEq("[BUG-083] interrupted stream fails closed", false, intRes?.success)
+        checkEq("[BUG-083] interrupted stream aborts before read (0 reads)", 0, intReads.get())
+        checkEq("[BUG-083] interrupted stream preserves interrupt status", true, flagPreserved)
+
+        // 3. Benign transient zero-reads (< 16) followed by valid backup JSON still succeed
+        var zerosLeft = 3
+        val benignStream = object : InputStream() {
+            var pos = 0
+            override fun read(): Int = if (pos < validBytes.size) validBytes[pos++].toInt() and 0xFF else -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (zerosLeft > 0) { zerosLeft--; return 0 }
+                if (pos >= validBytes.size) return -1
+                val take = minOf(len, validBytes.size - pos)
+                System.arraycopy(validBytes, pos, b, off, take)
+                pos += take
+                return take
+            }
+        }
+        val okRes = SettingsBackupCodec.importFromInputStream(benignStream, LauncherState(), "SAF")
+        check("[BUG-083] transient 3 zero-reads followed by valid JSON succeeds", okRes.success && okRes.state?.appearance?.dimPercent == 29, "res=$okRes")
+    }
+
+    private fun testCc7Bug084PreserveLegacyUndoOnFailedMigrationAndNoop() {
+        val tmp = Files.createTempDirectory("ambient_bug084_").toFile()
+        try {
+            val legacyJson = SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(homeMode = HomeMode.GRID, dimPercent = 37)))
+
+            // 1. Failed migration (blocking non-empty dir at private filesDir/pre_import_undo.json) MUST preserve legacy external undo!
+            val filesDir1 = File(tmp, "f1").apply { mkdirs() }
+            val extDir1 = File(tmp, "e1").apply { mkdirs() }
+            val blocker = File(filesDir1, "pre_import_undo.json").apply { mkdirs() }
+            File(blocker, "keep").writeText("x")
+            val legacy1 = File(extDir1, "pre_import_undo.json").apply { writeText(legacyJson, Charsets.UTF_8) }
+            val ctx1 = unsafeAlloc(TestUndoContext::class.java).init(filesDir1, extDir1)
+            checkEq("[BUG-084] hasPreImportUndo false when private target blocked", false, SettingsBackupCodec.hasPreImportUndo(ctx1))
+            checkEq("[BUG-084] failed migration (blocked target) preserves legacy external undo intact", true, legacy1.isFile && legacy1.readText(Charsets.UTF_8) == legacyJson)
+
+            // 2. Failed migration (fsync IOException during migration) MUST preserve legacy external undo!
+            val filesDir2 = File(tmp, "f2").apply { mkdirs() }
+            val extDir2 = File(tmp, "e2").apply { mkdirs() }
+            val legacy2 = File(extDir2, "pre_import_undo.json").apply { writeText(legacyJson, Charsets.UTF_8) }
+            val ctx2 = unsafeAlloc(TestUndoContext::class.java).init(filesDir2, extDir2)
+            val origForce = atomicWriteForce
+            try {
+                atomicWriteForce = { throw IOException("simulated disk full during migration") }
+                checkEq("[BUG-084] hasPreImportUndo false on migration fsync failure", false, SettingsBackupCodec.hasPreImportUndo(ctx2))
+                checkEq("[BUG-084] migration fsync failure preserves legacy external undo", true, legacy2.isFile && legacy2.readText(Charsets.UTF_8) == legacyJson)
+            } finally {
+                atomicWriteForce = origForce
+            }
+
+            // 3. NO_OP import via applyImportedJsonWithContext MUST preserve legacy external undo!
+            val filesDir3 = File(tmp, "f3").apply { mkdirs() }
+            val extDir3 = File(tmp, "e3").apply { mkdirs() }
+            val legacy3 = File(extDir3, "pre_import_undo.json").apply { writeText(legacyJson, Charsets.UTF_8) }
+            val ctx3 = unsafeAlloc(TestUndoContext::class.java).init(filesDir3, extDir3)
+            val store3 = LauncherStore(CommitTrackingPrefs(), null)
+            store3.updateAppearance { it.copy(homeMode = HomeMode.DOCK, dimPercent = 25) }
+            val noopRes = SettingsBackupCodec.applyImportedJsonWithContext(ctx3, store3, """{"schemaVersion":3,"appearance":{"homeMode":"DOCK","dimPercent":25}}""")
+            checkEq("[BUG-084] NO_OP import status", SettingsBackupCodec.ImportStatus.NO_OP, noopRes.status)
+            checkEq("[BUG-084] NO_OP import preserves legacy external undo intact", true, legacy3.isFile && legacy3.readText(Charsets.UTF_8) == legacyJson)
+
+            // 4. UNDO_WRITE_FAILED & failed savePreImportUndo MUST preserve legacy external undo!
+            val store4 = LauncherStore(CommitTrackingPrefs(), null)
+            store4.updateAppearance { it.copy(dimPercent = 10) }
+            val failImp = SettingsBackupCodec.applyImportedJsonWithContext(ctx1, store4, """{"schemaVersion":3,"appearance":{"dimPercent":50}}""")
+            checkEq("[BUG-084] blocked private undo returns UNDO_WRITE_FAILED", SettingsBackupCodec.ImportStatus.UNDO_WRITE_FAILED, failImp.status)
+            checkEq("[BUG-084] UNDO_WRITE_FAILED preserves legacy external undo", true, legacy1.isFile && legacy1.readText(Charsets.UTF_8) == legacyJson)
+            checkEq("[BUG-084] failed savePreImportUndo returns false", false, SettingsBackupCodec.savePreImportUndo(ctx1, store4.readState()))
+            checkEq("[BUG-084] failed savePreImportUndo preserves legacy external undo", true, legacy1.isFile && legacy1.readText(Charsets.UTF_8) == legacyJson)
+
+            // 5. Positive control: once private write durably succeeds, legacy external undo IS cleaned up!
+            val okImp = SettingsBackupCodec.applyImportedJsonWithContext(ctx3, store3, """{"schemaVersion":3,"appearance":{"dimPercent":55}}""")
+            checkEq("[BUG-084] durable APPLIED import succeeds", SettingsBackupCodec.ImportStatus.APPLIED, okImp.status)
+            checkEq("[BUG-084] durable APPLIED import creates private undo", true, File(filesDir3, "pre_import_undo.json").isFile)
+            checkEq("[BUG-084] durable APPLIED import cleans up legacy external undo", false, legacy3.exists())
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7Concurrency042ReadStateNotBlockedByUndoFsync() {
+        val tmp = Files.createTempDirectory("ambient_conc042_").toFile()
+        val origForce = atomicWriteForce
+        try {
+            val sp = CommitTrackingPrefs()
+            val store = LauncherStore(sp, null)
+            store.updateAppearance { it.copy(dimPercent = 19) }
+            val undoFile = File(tmp, "pre_import_undo.json")
+            val enteredFsync = CountDownLatch(1)
+            val releaseFsync = CountDownLatch(1)
+            atomicWriteForce = { ch ->
+                enteredFsync.countDown()
+                if (!releaseFsync.await(2, TimeUnit.SECONDS)) throw RuntimeException("releaseFsync latch timeout")
+                ch.force(true)
+            }
+            val impResRef = AtomicReference<SettingsBackupCodec.ImportApplyResult?>(null)
+            val bgThread = Thread {
+                impResRef.set(SettingsBackupCodec.applyImportedJsonDetailed(store, """{"schemaVersion":3,"appearance":{"dimPercent":44}}""", undoFile))
+            }.apply { isDaemon = true; start() }
+
+            check("[CONCURRENCY-042] background import entered undo fsync", enteredFsync.await(3, TimeUnit.SECONDS))
+            val readDone = CountDownLatch(1)
+            val readDim = AtomicInteger(-1)
+            val readElapsedMs = AtomicReference(Long.MAX_VALUE)
+            val uiReader = Thread {
+                val t0 = System.nanoTime()
+                val st = store.readState()
+                readElapsedMs.set((System.nanoTime() - t0) / 1_000_000L)
+                readDim.set(st.appearance.dimPercent)
+                readDone.countDown()
+            }.apply { isDaemon = true; start() }
+
+            // Main-thread readState() MUST complete rapidly (< 150ms) WITHOUT waiting for releaseFsync!
+            val nonBlocking = readDone.await(150, TimeUnit.MILLISECONDS)
+            releaseFsync.countDown()
+            uiReader.join(3_000L)
+            bgThread.join(3_000L)
+            check("[CONCURRENCY-042] readState() completes non-blocking while undo fsync is in progress (elapsed=${readElapsedMs.get()}ms)",
+                nonBlocking && readElapsedMs.get() < 150L, "nonBlocking=$nonBlocking elapsedMs=${readElapsedMs.get()}")
+            checkEq("[CONCURRENCY-042] readState() observed consistent pre-commit dim=19", 19, readDim.get())
+            checkEq("[CONCURRENCY-042] import committed cleanly after fsync released", SettingsBackupCodec.ImportStatus.APPLIED, impResRef.get()?.status)
+            checkEq("[CONCURRENCY-042] final store dim=44", 44, store.readState().appearance.dimPercent)
+        } finally {
+            atomicWriteForce = origForce
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7Concurrency043BackupIoLockExportImportSerialization() {
+        val tmp = Files.createTempDirectory("ambient_conc043_").toFile()
+        val origForce = atomicWriteForce
+        try {
+            val primary = File(tmp, "primary/ambient_home_backup.json").apply { parentFile?.mkdirs() }
+            val mirror = File(tmp, "download/ambient_home_backup.json").apply { parentFile?.mkdirs() }
+            val stateOld = LauncherState(appearance = AppearanceState(dimPercent = 12))
+            val stateNew = LauncherState(appearance = AppearanceState(dimPercent = 64))
+
+            val t1WrotePrimary = CountDownLatch(1)
+            val allowT1Mirror = CountDownLatch(1)
+            val t2EnteredForce = AtomicBoolean(false)
+            val t1Done = CountDownLatch(1)
+            val forceCount = AtomicInteger(0)
+            var t1Thread: Thread? = null
+            atomicWriteForce = { ch ->
+                ch.force(true)
+                if (Thread.currentThread() === t1Thread && forceCount.incrementAndGet() == 1) {
+                    t1WrotePrimary.countDown()
+                    if (!allowT1Mirror.await(2, TimeUnit.SECONDS)) throw RuntimeException("allowT1Mirror latch timeout")
+                } else if (Thread.currentThread() !== t1Thread) {
+                    t2EnteredForce.set(true)
+                }
+            }
+
+            t1Thread = Thread {
+                try {
+                    SettingsBackupCodec.exportToFiles(primary, mirror, stateOld, primary.parentFile?.toPath(), mirror.parentFile?.toPath())
+                } finally {
+                    t1Done.countDown()
+                }
+            }.apply { isDaemon = true; start() }
+
+            check("[CONCURRENCY-043] T1 wrote primary and paused before mirror", t1WrotePrimary.await(3, TimeUnit.SECONDS))
+            val t2Done = CountDownLatch(1)
+            val t2Thread = Thread {
+                try {
+                    SettingsBackupCodec.exportToFiles(primary, mirror, stateNew, primary.parentFile?.toPath(), mirror.parentFile?.toPath())
+                } finally {
+                    t2Done.countDown()
+                }
+            }.apply { isDaemon = true; start() }
+
+            // Wait 120ms while T1 holds BACKUP_IO_LOCK: T2 MUST be blocked and MUST NOT write concurrently!
+            Thread.sleep(120L)
+            val t2Interleaved = t2EnteredForce.get() || t2Done.count == 0L
+            allowT1Mirror.countDown()
+            t1Thread.join(3_000L)
+            t2Thread.join(3_000L)
+
+            val pDim = SettingsBackupCodec.decode(primary.readText(Charsets.UTF_8))?.appearance?.dimPercent
+            val mDim = SettingsBackupCodec.decode(mirror.readText(Charsets.UTF_8))?.appearance?.dimPercent
+            checkEq("[CONCURRENCY-043] T2 exportToFiles serialized behind T1 under BACKUP_IO_LOCK (0 interleaving)", false, t2Interleaved)
+            checkEq("[CONCURRENCY-043] primary & mirror strictly coherent with newer stateNew (dim=64)", 64 to 64, pDim to mDim)
+
+            // Verify importFromFiles also serializes under BACKUP_IO_LOCK
+            val holdLock = CountDownLatch(1)
+            val releaseLock = CountDownLatch(1)
+            val impFinishedWhileLocked = AtomicBoolean(false)
+            val locker = Thread {
+                SettingsBackupCodec.withBackupIoLock {
+                    holdLock.countDown()
+                    if (!releaseLock.await(2, TimeUnit.SECONDS)) throw RuntimeException("releaseLock latch timeout")
+                }
+            }.apply { isDaemon = true; start() }
+            check("[CONCURRENCY-043] locker acquired BACKUP_IO_LOCK", holdLock.await(3, TimeUnit.SECONDS))
+            val impResRef = AtomicReference<SettingsBackupCodec.BackupResult?>(null)
+            val impThread = Thread {
+                impResRef.set(SettingsBackupCodec.importFromFiles(listOf(primary, mirror), LauncherState()))
+                if (releaseLock.count > 0) impFinishedWhileLocked.set(true)
+            }.apply { isDaemon = true; start() }
+            Thread.sleep(100L)
+            releaseLock.countDown()
+            locker.join(3_000L)
+            impThread.join(3_000L)
+            checkEq("[CONCURRENCY-043] importFromFiles blocked while BACKUP_IO_LOCK held", false, impFinishedWhileLocked.get())
+            checkEq("[CONCURRENCY-043] importFromFiles succeeded after lock release", 64, impResRef.get()?.state?.appearance?.dimPercent)
+        } finally {
+            atomicWriteForce = origForce
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testPrereqArch001ReadWebRemotePin() {
+        val m = LauncherStore::class.java.declaredMethods.firstOrNull { it.name == "readWebRemotePin" && it.parameterCount == 0 }
+        check("[ARCH-001-PREREQ] LauncherStore exposes readWebRemotePin(): String", m != null)
+        if (m != null) {
+            val sp = CommitTrackingPrefs(mutableMapOf("migrated_v2" to true, "web_remote_pin" to " 739104 "))
+            val store = LauncherStore(sp, null)
+            checkEq("[ARCH-001-PREREQ] readWebRemotePin returns sanitized 6-digit PIN", "739104", m.invoke(store))
+            val badSp = CommitTrackingPrefs(mutableMapOf("migrated_v2" to true, "web_remote_pin" to 12345))
+            checkEq("[ARCH-001-PREREQ] readWebRemotePin survives ClassCastException", "", m.invoke(LauncherStore(badSp, null)))
         }
     }
 }

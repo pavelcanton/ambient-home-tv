@@ -9,6 +9,10 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import com.will.ambienthome.model.WeatherIcon
+import com.will.ambienthome.model.snapToGraphemeBoundary
+import java.text.BreakIterator
+import java.text.Normalizer
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -24,29 +28,9 @@ internal object UiVectorIcons {
     private val QUICK_SIGNS = floatArrayOf(-1f, 1f)
 
     enum class DialogGlyph {
-        ARROW_LEFT,
-        ARROW_RIGHT,
-        STAR_FILLED,
-        STAR_OUTLINE,
-        INFO,
-        HIDE,
-        MOON,
-        WALLPAPER,
-        CINEMA,
-        PHONE,
-        WIFI,
-        EJECT,
-        REFRESH,
-        PIN_LOC,
-        SEARCH,
-        KEY,
-        PLAY,
-        STOP,
-        GEAR,
-        RETURN_ARROW,
-        CLOSE,
-        CHECK,
-        CLOCK
+        ARROW_LEFT, ARROW_RIGHT, STAR_FILLED, STAR_OUTLINE, INFO, HIDE, MOON, WALLPAPER,
+        CINEMA, PHONE, WIFI, EJECT, REFRESH, PIN_LOC, SEARCH, KEY,
+        PLAY, STOP, GEAR, RETURN_ARROW, CLOSE, CHECK, CLOCK
     }
 
     fun scaleAlpha(argb: Int, masterAlpha: Int): Int {
@@ -55,15 +39,36 @@ internal object UiVectorIcons {
         return (outA shl 24) or (argb and 0x00FFFFFF)
     }
 
+    internal fun combineAlpha(paintAlpha: Int, masterAlpha: Int): Int =
+        (paintAlpha.coerceIn(0, 255) * masterAlpha.coerceIn(0, 255)) / 255
+
+    internal fun weatherTintColor(baseArgb: Int, paintAlpha: Int, masterAlpha: Int = 255): Int =
+        scaleAlpha(baseArgb, combineAlpha(paintAlpha, masterAlpha))
+
+    internal fun snapGraphemeIndex(text: String, maxUtf16Len: Int): Int {
+        if (maxUtf16Len <= 0 || text.isEmpty()) return 0
+        if (maxUtf16Len >= text.length) return text.length
+        val rulePos = snapToGraphemeBoundary(text, maxUtf16Len)
+        if (rulePos <= 0) return 0
+        val bi = BreakIterator.getCharacterInstance(Locale.ROOT)
+        bi.setText(text)
+        var pos = if (bi.isBoundary(rulePos)) rulePos else bi.preceding(rulePos).coerceAtLeast(0)
+        while (pos > 0 && (text[pos - 1] == '\u200D' || Character.isHighSurrogate(text[pos - 1]))) {
+            pos--
+        }
+        return pos
+    }
+
     fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
         if (text.isEmpty() || !maxWidth.isFinite() || maxWidth <= 0f) return if (text.isEmpty()) "" else "…"
-        if (paint.measureText(text) <= maxWidth) return text
+        val src = if (Normalizer.isNormalized(text, Normalizer.Form.NFC)) text else Normalizer.normalize(text, Normalizer.Form.NFC)
+        if (paint.measureText(src) <= maxWidth) return src
         val ellipsis = "…"
         val avail = (maxWidth - paint.measureText(ellipsis)).coerceAtLeast(0f)
-        var count = paint.breakText(text, true, avail, null).coerceIn(0, text.length)
-        if (count > 0 && count < text.length && Character.isHighSurrogate(text[count - 1])) count--
+        val rawCount = paint.breakText(src, true, avail, null).coerceIn(0, src.length)
+        val count = snapGraphemeIndex(src, rawCount)
         if (count <= 0) return ellipsis
-        return text.substring(0, count) + ellipsis
+        return src.substring(0, count) + ellipsis
     }
 
     fun drawPenumbraText(
@@ -248,22 +253,24 @@ internal object UiVectorIcons {
         fillPaint: Paint,
         strokePaint: Paint,
         tmpRect: RectF,
-        activeColor: Int = 0xFFFFFFFF.toInt()
+        activeColor: Int = 0xFFFFFFFF.toInt(),
+        masterAlpha: Int = 255
     ) {
-        val dimCol = 0x4CFFFFFF
-        fillPaint.color = if (online && bars >= 1) activeColor else dimCol
+        val actCol = scaleAlpha(activeColor, masterAlpha)
+        val dimCol = scaleAlpha(0x78FFFFFF, masterAlpha)
+        fillPaint.color = if (online && bars >= 1) actCol else dimCol
         c.drawCircle(cx, bottomY, 2.4f * u, fillPaint)
         strokePaint.strokeWidth = 2.3f * u
         strokePaint.strokeCap = Paint.Cap.ROUND
         for (arc in 1..3) {
             val r = radius * (0.40f + arc * 0.24f)
             tmpRect.set(cx - r, bottomY - r, cx + r, bottomY + r)
-            strokePaint.color = if (online && bars >= arc + 1) activeColor else dimCol
+            strokePaint.color = if (online && bars >= arc + 1) actCol else dimCol
             c.drawArc(tmpRect, 225f, 90f, false, strokePaint)
         }
         if (!online) {
             strokePaint.strokeWidth = 2.5f * u
-            strokePaint.color = UiDesignSpec.STATUS_DOT_OFFLINE
+            strokePaint.color = scaleAlpha(UiDesignSpec.STATUS_DOT_OFFLINE, masterAlpha)
             c.drawLine(cx - radius * 0.76f, bottomY - radius * 0.96f, cx + radius * 0.76f, bottomY + radius * 0.14f, strokePaint)
         }
     }
@@ -278,80 +285,137 @@ internal object UiVectorIcons {
         fillPaint: Paint,
         strokePaint: Paint,
         path: Path,
-        tmpRect: RectF
+        tmpRect: RectF,
+        isDay: Boolean = true,
+        tmpPath2: Path? = null,
+        masterAlpha: Int = 255
     ) {
-        if (icon == WeatherIcon.CLEAR) {
-            fillPaint.color = 0xFFFBBF24.toInt()
-            c.drawCircle(cx, cy, r * 0.48f, fillPaint)
-            strokePaint.color = 0xFFFBBF24.toInt()
-            strokePaint.strokeWidth = 1.9f * u
-            strokePaint.strokeCap = Paint.Cap.ROUND
-            for (i in 0 until 8) {
-                val ang = i * (Math.PI / 4.0)
-                val ca = cos(ang).toFloat()
-                val sa = sin(ang).toFloat()
-                c.drawLine(cx + ca * r * 0.68f, cy + sa * r * 0.68f, cx + ca * r * 1.02f, cy + sa * r * 1.02f, strokePaint)
+        val origFillA = fillPaint.alpha
+        val origStrokeA = strokePaint.alpha
+        val effFillA = combineAlpha(origFillA, masterAlpha)
+        val effStrokeA = combineAlpha(origStrokeA, masterAlpha)
+        try {
+            if (icon == WeatherIcon.CLEAR) {
+                if (!isDay) {
+                    drawCrescentMoon(c, cx, cy, r * 0.72f, scaleAlpha(0xFFFDE68A.toInt(), effFillA), fillPaint, path, tmpPath2 ?: Path())
+                    return
+                }
+                fillPaint.color = scaleAlpha(0xFFFBBF24.toInt(), effFillA)
+                c.drawCircle(cx, cy, r * 0.48f, fillPaint)
+                strokePaint.color = scaleAlpha(0xFFFBBF24.toInt(), effStrokeA)
+                strokePaint.strokeWidth = 1.9f * u
+                strokePaint.strokeCap = Paint.Cap.ROUND
+                for (i in 0 until 8) {
+                    val ang = i * (Math.PI / 4.0)
+                    val ca = cos(ang).toFloat(); val sa = sin(ang).toFloat()
+                    c.drawLine(cx + ca * r * 0.68f, cy + sa * r * 0.68f, cx + ca * r * 1.02f, cy + sa * r * 1.02f, strokePaint)
+                }
+                return
             }
-            return
-        }
-        if (icon == WeatherIcon.PARTLY_CLOUDY) {
-            fillPaint.color = 0xFFFCD34D.toInt()
-            c.drawCircle(cx - r * 0.34f, cy - r * 0.30f, r * 0.38f, fillPaint)
-        }
-        val cloudCol = when (icon) {
-            WeatherIcon.SNOW -> 0xFFE0F2FE.toInt()
-            WeatherIcon.STORM -> 0xFFCBD5E1.toInt()
-            else -> 0xFFE5E7EB.toInt()
-        }
-        fillPaint.color = cloudCol
-        val baseY = cy + r * 0.24f
-        c.drawCircle(cx - r * 0.36f, baseY - r * 0.16f, r * 0.32f, fillPaint)
-        c.drawCircle(cx + r * 0.34f, baseY - r * 0.14f, r * 0.28f, fillPaint)
-        c.drawCircle(cx - r * 0.02f, baseY - r * 0.36f, r * 0.42f, fillPaint)
-        tmpRect.set(cx - r * 0.62f, baseY - r * 0.24f, cx + r * 0.58f, baseY + r * 0.18f)
-        c.drawRoundRect(tmpRect, r * 0.20f, r * 0.20f, fillPaint)
+            if (icon == WeatherIcon.PARTLY_CLOUDY) {
+                if (isDay) {
+                    fillPaint.color = scaleAlpha(0xFFFCD34D.toInt(), effFillA)
+                    c.drawCircle(cx - r * 0.34f, cy - r * 0.30f, r * 0.38f, fillPaint)
+                } else {
+                    drawCrescentMoon(c, cx - r * 0.32f, cy - r * 0.28f, r * 0.42f, scaleAlpha(0xFFFDE68A.toInt(), effFillA), fillPaint, path, tmpPath2 ?: Path())
+                }
+            }
+            val cloudCol = when (icon) {
+                WeatherIcon.SNOW -> 0xFFE0F2FE.toInt()
+                WeatherIcon.STORM -> 0xFFCBD5E1.toInt()
+                else -> 0xFFE5E7EB.toInt()
+            }
+            fillPaint.color = scaleAlpha(cloudCol, effFillA)
+            val baseY = cy + r * 0.24f
+            c.drawCircle(cx - r * 0.36f, baseY - r * 0.16f, r * 0.32f, fillPaint)
+            c.drawCircle(cx + r * 0.34f, baseY - r * 0.14f, r * 0.28f, fillPaint)
+            c.drawCircle(cx - r * 0.02f, baseY - r * 0.36f, r * 0.42f, fillPaint)
+            tmpRect.set(cx - r * 0.62f, baseY - r * 0.24f, cx + r * 0.58f, baseY + r * 0.18f)
+            c.drawRoundRect(tmpRect, r * 0.20f, r * 0.20f, fillPaint)
 
-        when (icon) {
-            WeatherIcon.FOG -> {
-                strokePaint.color = 0xCCCBD5E1.toInt()
-                strokePaint.strokeWidth = 2.0f * u
-                strokePaint.strokeCap = Paint.Cap.ROUND
-                c.drawLine(cx - r * 0.56f, baseY + r * 0.48f, cx + r * 0.56f, baseY + r * 0.48f, strokePaint)
-                c.drawLine(cx - r * 0.38f, baseY + r * 0.78f, cx + r * 0.38f, baseY + r * 0.78f, strokePaint)
+            when (icon) {
+                WeatherIcon.FOG -> {
+                    strokePaint.color = scaleAlpha(0xCCCBD5E1.toInt(), effStrokeA)
+                    strokePaint.strokeWidth = 2.0f * u; strokePaint.strokeCap = Paint.Cap.ROUND
+                    c.drawLine(cx - r * 0.56f, baseY + r * 0.48f, cx + r * 0.56f, baseY + r * 0.48f, strokePaint)
+                    c.drawLine(cx - r * 0.38f, baseY + r * 0.78f, cx + r * 0.38f, baseY + r * 0.78f, strokePaint)
+                }
+                WeatherIcon.RAIN -> {
+                    strokePaint.color = scaleAlpha(0xFF60A5FA.toInt(), effStrokeA)
+                    strokePaint.strokeWidth = 2.0f * u; strokePaint.strokeCap = Paint.Cap.ROUND
+                    c.drawLine(cx - r * 0.30f, baseY + r * 0.36f, cx - r * 0.46f, baseY + r * 0.78f, strokePaint)
+                    c.drawLine(cx + r * 0.16f, baseY + r * 0.36f, cx, baseY + r * 0.78f, strokePaint)
+                }
+                WeatherIcon.SNOW -> {
+                    fillPaint.color = scaleAlpha(0xFFBAE6FD.toInt(), effFillA)
+                    val dr = (1.9f * u).coerceAtLeast(1.4f)
+                    c.drawCircle(cx - r * 0.38f, baseY + r * 0.56f, dr, fillPaint)
+                    c.drawCircle(cx, baseY + r * 0.72f, dr, fillPaint)
+                    c.drawCircle(cx + r * 0.38f, baseY + r * 0.56f, dr, fillPaint)
+                }
+                WeatherIcon.STORM -> {
+                    path.reset()
+                    path.moveTo(cx + r * 0.08f, baseY + r * 0.16f)
+                    path.lineTo(cx - r * 0.26f, baseY + r * 0.58f)
+                    path.lineTo(cx + r * 0.02f, baseY + r * 0.58f)
+                    path.lineTo(cx - r * 0.14f, baseY + r * 0.98f)
+                    path.lineTo(cx + r * 0.32f, baseY + r * 0.46f)
+                    path.lineTo(cx + r * 0.04f, baseY + r * 0.46f)
+                    path.close()
+                    fillPaint.color = scaleAlpha(0xFFFBBF24.toInt(), effFillA)
+                    c.drawPath(path, fillPaint)
+                }
+                else -> Unit
             }
-            WeatherIcon.RAIN -> {
-                strokePaint.color = 0xFF60A5FA.toInt()
-                strokePaint.strokeWidth = 2.0f * u
-                strokePaint.strokeCap = Paint.Cap.ROUND
-                c.drawLine(cx - r * 0.30f, baseY + r * 0.36f, cx - r * 0.46f, baseY + r * 0.78f, strokePaint)
-                c.drawLine(cx + r * 0.16f, baseY + r * 0.36f, cx, baseY + r * 0.78f, strokePaint)
-            }
-            WeatherIcon.SNOW -> {
-                fillPaint.color = 0xFFBAE6FD.toInt()
-                val dr = (1.9f * u).coerceAtLeast(1.4f)
-                c.drawCircle(cx - r * 0.38f, baseY + r * 0.56f, dr, fillPaint)
-                c.drawCircle(cx, baseY + r * 0.72f, dr, fillPaint)
-                c.drawCircle(cx + r * 0.38f, baseY + r * 0.56f, dr, fillPaint)
-            }
-            WeatherIcon.STORM -> {
-                path.reset()
-                path.moveTo(cx + r * 0.08f, baseY + r * 0.16f)
-                path.lineTo(cx - r * 0.26f, baseY + r * 0.58f)
-                path.lineTo(cx + r * 0.02f, baseY + r * 0.58f)
-                path.lineTo(cx - r * 0.14f, baseY + r * 0.98f)
-                path.lineTo(cx + r * 0.32f, baseY + r * 0.46f)
-                path.lineTo(cx + r * 0.04f, baseY + r * 0.46f)
-                path.close()
-                fillPaint.color = 0xFFFBBF24.toInt()
-                c.drawPath(path, fillPaint)
-            }
-            else -> Unit
+        } finally {
+            fillPaint.alpha = origFillA
+            strokePaint.alpha = origStrokeA
         }
     }
 
     fun dialogDrawable(ctx: Context, glyph: DialogGlyph, color: Int, sizeDp: Int = 20): Drawable {
         val sz = Math.round(sizeDp * ctx.resources.displayMetrics.density).coerceAtLeast(12)
         return DialogGlyphDrawable(glyph, color, sz)
+    }
+
+    fun weatherDrawable(ctx: Context, icon: WeatherIcon, isDay: Boolean = true, sizeDp: Int = 22): Drawable {
+        val sz = Math.round(sizeDp * ctx.resources.displayMetrics.density).coerceAtLeast(12)
+        return WeatherGlyphDrawable(icon, isDay, sz)
+    }
+
+    private class WeatherGlyphDrawable(
+        private val icon: WeatherIcon,
+        private val isDay: Boolean,
+        private val sizePx: Int
+    ) : Drawable() {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val p1 = Path(); private val p2 = Path(); private val rf = RectF()
+        private var drawableAlpha: Int = 255
+        private var drawableCf: ColorFilter? = null
+        override fun getIntrinsicWidth(): Int = sizePx
+        override fun getIntrinsicHeight(): Int = sizePx
+        override fun getAlpha(): Int = drawableAlpha
+        override fun getColorFilter(): ColorFilter? = drawableCf
+        override fun draw(c: Canvas) {
+            if (drawableAlpha <= 0) return
+            val b = bounds
+            if (b.isEmpty) return
+            val s = minOf(b.width(), b.height()).toFloat().coerceAtLeast(1f)
+            fill.alpha = 255; stroke.alpha = 255
+            drawWeatherIcon(c, b.exactCenterX(), b.exactCenterY(), s * 0.42f, icon, s / 24f, fill, stroke, p1, rf, isDay, p2, drawableAlpha)
+        }
+        override fun setAlpha(alpha: Int) {
+            val next = alpha.coerceIn(0, 255)
+            if (drawableAlpha == next) return
+            drawableAlpha = next; invalidateSelf()
+        }
+        override fun setColorFilter(cf: ColorFilter?) {
+            if (drawableCf == cf) return
+            drawableCf = cf; fill.colorFilter = cf; stroke.colorFilter = cf; invalidateSelf()
+        }
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     private class DialogGlyphDrawable(
@@ -361,33 +425,33 @@ internal object UiVectorIcons {
     ) : Drawable() {
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; this.color = this@DialogGlyphDrawable.color }
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+            style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
             this.color = this@DialogGlyphDrawable.color
         }
-        private val p1 = Path()
-        private val p2 = Path()
-        private val rf = RectF()
+        private val p1 = Path(); private val p2 = Path(); private val rf = RectF()
+        private var drawableAlpha: Int = 255
+        private var drawableCf: ColorFilter? = null
 
         override fun getIntrinsicWidth(): Int = sizePx
         override fun getIntrinsicHeight(): Int = sizePx
+        override fun getAlpha(): Int = drawableAlpha
+        override fun getColorFilter(): ColorFilter? = drawableCf
 
         override fun draw(c: Canvas) {
+            if (drawableAlpha <= 0) return
             val b = bounds
-            val cx = b.exactCenterX()
-            val cy = b.exactCenterY()
+            if (b.isEmpty) return
+            val cx = b.exactCenterX(); val cy = b.exactCenterY()
             val s = minOf(b.width(), b.height()).toFloat().coerceAtLeast(1f)
-            val r = s * 0.38f
-            val u = s / 20f
+            val r = s * 0.38f; val u = s / 20f
+            val effCol = scaleAlpha(color, drawableAlpha)
+            fill.color = effCol; stroke.color = effCol
             stroke.strokeWidth = (1.9f * u).coerceAtLeast(1.5f)
             when (glyph) {
                 DialogGlyph.ARROW_LEFT -> drawChevron(c, cx, cy, r, -1f)
                 DialogGlyph.ARROW_RIGHT -> drawChevron(c, cx, cy, r, 1f)
-                DialogGlyph.STAR_FILLED -> drawStar(c, cx, cy, r * 1.08f, color, fill, p1)
-                DialogGlyph.STAR_OUTLINE -> {
-                    drawStarOutline(c, cx, cy, r * 1.02f)
-                }
+                DialogGlyph.STAR_FILLED -> drawStar(c, cx, cy, r * 1.08f, effCol, fill, p1)
+                DialogGlyph.STAR_OUTLINE -> drawStarOutline(c, cx, cy, r * 1.02f)
                 DialogGlyph.INFO -> {
                     c.drawCircle(cx, cy, r, stroke)
                     c.drawCircle(cx, cy - r * 0.42f, r * 0.14f, fill)
@@ -397,7 +461,7 @@ internal object UiVectorIcons {
                     c.drawCircle(cx, cy, r, stroke)
                     c.drawLine(cx - r * 0.68f, cy - r * 0.68f, cx + r * 0.68f, cy + r * 0.68f, stroke)
                 }
-                DialogGlyph.MOON -> drawCrescentMoon(c, cx, cy, r, color, fill, p1, p2)
+                DialogGlyph.MOON -> drawCrescentMoon(c, cx, cy, r, effCol, fill, p1, p2)
                 DialogGlyph.WALLPAPER -> {
                     rf.set(cx - r, cy - r * 0.78f, cx + r, cy + r * 0.78f)
                     c.drawRoundRect(rf, 2.5f * u, 2.5f * u, stroke)
@@ -423,7 +487,7 @@ internal object UiVectorIcons {
                     c.drawCircle(cx, cy + r * 0.62f, r * 0.13f, fill)
                 }
                 DialogGlyph.WIFI -> {
-                    drawWifiIcon(c, cx, cy + r * 0.58f, r * 1.15f, 4, true, u * 0.68f, fill, stroke, rf, color)
+                    drawWifiIcon(c, cx, cy + r * 0.58f, r * 1.15f, 4, true, u * 0.68f, fill, stroke, rf, color, drawableAlpha)
                 }
                 DialogGlyph.EJECT -> {
                     p1.reset()
@@ -457,12 +521,12 @@ internal object UiVectorIcons {
                     c.drawLine(cx + r * 0.54f, cy, cx + r * 0.54f, cy + r * 0.38f, stroke)
                     c.drawLine(cx + r * 0.86f, cy, cx + r * 0.86f, cy + r * 0.34f, stroke)
                 }
-                DialogGlyph.PLAY -> drawPlayGlyph(c, cx, cy, r * 0.92f, color, fill, p1)
+                DialogGlyph.PLAY -> drawPlayGlyph(c, cx, cy, r * 0.92f, effCol, fill, p1)
                 DialogGlyph.STOP -> {
                     rf.set(cx - r * 0.72f, cy - r * 0.72f, cx + r * 0.72f, cy + r * 0.72f)
                     c.drawRoundRect(rf, 2.2f * u, 2.2f * u, fill)
                 }
-                DialogGlyph.GEAR -> drawGearIcon(c, cx, cy, r * 0.92f, color, u * 0.64f, stroke)
+                DialogGlyph.GEAR -> drawGearIcon(c, cx, cy, r * 0.92f, effCol, u * 0.64f, stroke)
                 DialogGlyph.RETURN_ARROW -> {
                     c.drawLine(cx + r * 0.72f, cy - r * 0.56f, cx + r * 0.72f, cy + r * 0.22f, stroke)
                     c.drawLine(cx + r * 0.72f, cy + r * 0.22f, cx - r * 0.64f, cy + r * 0.22f, stroke)
@@ -509,13 +573,16 @@ internal object UiVectorIcons {
         }
 
         override fun setAlpha(alpha: Int) {
-            fill.alpha = alpha
-            stroke.alpha = alpha
+            val next = alpha.coerceIn(0, 255)
+            if (drawableAlpha == next) return
+            drawableAlpha = next
+            val eff = scaleAlpha(color, drawableAlpha)
+            fill.color = eff; stroke.color = eff; invalidateSelf()
         }
 
         override fun setColorFilter(cf: ColorFilter?) {
-            fill.colorFilter = cf
-            stroke.colorFilter = cf
+            if (drawableCf == cf) return
+            drawableCf = cf; fill.colorFilter = cf; stroke.colorFilter = cf; invalidateSelf()
         }
 
         @Deprecated("Deprecated in Java")

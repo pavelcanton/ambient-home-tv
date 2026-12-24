@@ -1,4 +1,4 @@
-name: CI — Build, Test & Deslop Gate
+name: CI — Build, Test & Crystal Clean Gate
 
 on:
   push:
@@ -14,32 +14,280 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint-and-sast:
+    name: ShellCheck, Behavioral Bridge Test, PowerShell PSSA & Semgrep Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: ShellCheck, Behavioral Root-Bridge Shell Test, PSSA & Semgrep Gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh -n ./build.sh ./scripts/install-tv.sh ./extras/root-bridge/ambient_remote_bridge.sh
+          shellcheck -s sh ./build.sh ./scripts/install-tv.sh ./extras/root-bridge/ambient_remote_bridge.sh
+
+          echo "== Behavioral POSIX sh test for extras/root-bridge/ambient_remote_bridge.sh =="
+          sh -eu <<'BRIDGE_TEST'
+          TDIR="$(mktemp -d)"
+          trap 'rm -rf "$TDIR"' EXIT
+          LOGF="$TDIR/bridge.log"
+          CALLS="$TDIR/input_calls.log"
+          cat > "$TDIR/fake_input.sh" <<'EOF'
+          #!/bin/sh
+          printf '%s\n' "$*" >> "$CALLS_FILE"
+          EOF
+          chmod +x "$TDIR/fake_input.sh"
+          export REMOTE_BRIDGE_TEST_MODE=1
+          export REMOTE_BRIDGE_APP_DIR="$TDIR/app"
+          export REMOTE_BRIDGE_FIFO="$TDIR/app/files/remote.fifo"
+          export REMOTE_BRIDGE_LOG="$LOGF"
+          export BRIDGE_STAGE_DIR="$TDIR/stage"
+          export REMOTE_BRIDGE_INPUT_CMD="$TDIR/fake_input.sh"
+          export CALLS_FILE="$CALLS"
+          mkdir -p "$TDIR/app/files"
+          # shellcheck disable=SC1091
+          . ./extras/root-bridge/ambient_remote_bridge.sh
+          dispatch_command "KEY 3"
+          grep -qx "keyevent 3" "$CALLS" || { echo "FAIL: KEY 3 did not invoke input keyevent 3" >&2; exit 1; }
+          : > "$CALLS"
+          if dispatch_command "KEY 3;id"; then
+            echo "FAIL: shell injection KEY 3;id returned 0 instead of rejecting" >&2
+            exit 1
+          fi
+          [ ! -s "$CALLS" ] || { echo "FAIL: shell injection KEY 3;id was not blocked" >&2; exit 1; }
+          if dispatch_command "EVAL rm -rf /"; then
+            echo "FAIL: unknown verb EVAL returned 0 instead of rejecting" >&2
+            exit 1
+          fi
+          [ ! -s "$CALLS" ] || { echo "FAIL: unknown verb EVAL was not blocked" >&2; exit 1; }
+          echo "Behavioral ambient_remote_bridge.sh PASS"
+          BRIDGE_TEST
+          if [ -f ../tv-cleanup/device/test_remote_bridge.sh ]; then
+            sh ../tv-cleanup/device/test_remote_bridge.sh ./extras/root-bridge/ambient_remote_bridge.sh
+          fi
+
+          PSSA_NUPKG="$RUNNER_TEMP/PSScriptAnalyzer.1.25.0.nupkg"
+          PSSA_DIR="$RUNNER_TEMP/pssa-1.25.0"
+          curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --max-time 120 --retry 3 \
+            "https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/1.25.0" -o "$PSSA_NUPKG"
+          printf '%s  %s\n' "14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60" "$PSSA_NUPKG" | sha256sum -c -
+          rm -rf "$PSSA_DIR"
+          mkdir -p "$PSSA_DIR"
+          unzip -q "$PSSA_NUPKG" -d "$PSSA_DIR"
+          rm -f "$PSSA_NUPKG"
+
+          PSSA_MOD_DIR="$PSSA_DIR" pwsh -NoProfile -NonInteractive -Command '
+            $ErrorActionPreference = "Stop"
+            Import-Module -Name (Join-Path $env:PSSA_MOD_DIR "PSScriptAnalyzer.psd1") -ErrorAction Stop
+            $targets = @(
+              Get-ChildItem -Path . -Filter "*.ps1" -File
+              if (Test-Path -LiteralPath scripts -PathType Container) {
+                Get-ChildItem -Path scripts -Recurse -Filter "*.ps1" -File
+              }
+            )
+            if ($targets.Count -eq 0) { throw "No PowerShell scripts found for PSSA" }
+            $bad = @(foreach ($t in $targets) { Invoke-ScriptAnalyzer -Path $t.FullName | Where-Object { $_.RuleName -ne "PSAvoidUsingWriteHost" } })
+            if ($bad.Count -gt 0) { $bad | Format-Table -AutoSize; exit 1 }
+            Write-Host "PSSA PASS ($($targets.Count) PowerShell scripts)"
+          '
+
+          SEMGREP_CFG=""
+          [ -f .semgrep/crystal-clean.yml ] && SEMGREP_CFG=".semgrep/crystal-clean.yml"
+          [ -z "$SEMGREP_CFG" ] && [ -f ../.semgrep/crystal-clean.yml ] && SEMGREP_CFG="../.semgrep/crystal-clean.yml"
+          if [ -z "$SEMGREP_CFG" ]; then
+            echo "::error::Required Semgrep config .semgrep/crystal-clean.yml not found" >&2
+            exit 1
+          fi
+          cat <<'REQ_EOF' > "$RUNNER_TEMP/semgrep-requirements.txt"
+          annotated-types==0.8.0 \
+              --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
+          anyio==4.16.0 \
+              --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026
+          attrs==26.1.0 \
+              --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309
+          boltons==21.0.0 \
+              --hash=sha256:b9bb7b58b2b420bbe11a6025fdef6d3e5edc9f76a42fb467afe7ca212ef9948b
+          bracex==3.4 \
+              --hash=sha256:75f1957b8ce1f673f3d39adcf2706436a8e8a380b631fdf3f4485fe25623f86f
+          certifi==2026.11.20 \
+              --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+          cffi==2.1.1 \
+              --hash=sha256:c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf
+          charset-normalizer==3.5.3 \
+              --hash=sha256:26c6ad87bb79628954b52f8f7b9e18ab5cd9667546712ded9689fb7677e630d6 \
+              --hash=sha256:96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132 \
+              --hash=sha256:e5e4785d8a0adeadfbdf75f4efc357911842674651cbafd7e97f69b11ec3cbc6
+          click==8.4.2 \
+              --hash=sha256:e6f9f66136c816745b9d65817da91d61d957fb16e02e4dcd0552553c5a197b76
+          click-option-group==0.5.10 \
+              --hash=sha256:667f9dafdbe15f69c7e877e14c94175ab2e16b6a1ab4b7ffac51513ed624a8dc
+          colorama==0.4.6 \
+              --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
+          cryptography==51.0.1 \
+              --hash=sha256:0555f595f0c11827b2560d7f426cb8e7f149647fea4c51c459145864aca46d4c \
+              --hash=sha256:17805e0fa1d90997b0841d4091e7f96b333af9ad5807f6dfee3ea2e630f5ed54 \
+              --hash=sha256:3129a043c0e81426c840e6f0c2d7d90a7e316fe7eef4491338f3d78850d94fdc \
+              --hash=sha256:5ed059e81573cec7d19f9e98d64579e80350a4ba02d492d4c3de5a9cfd2a961d \
+              --hash=sha256:8a16167d118419d8d0e1a1b9121259f29eed950cb850f09842f917f8e1922e04 \
+              --hash=sha256:a9ce87e3b7c2c61e1372b350b2456e8944704f816fb1d9c16e884e783bf013e3 \
+              --hash=sha256:aed7bd2c5880af4e8dca50e56433c2f796a024fd6320f6eec904e228fccecae9 \
+              --hash=sha256:b5490f60ed5d4f30ac82248c09ed32fbf9c6db71d1bf71037063e4bbd7fce94f \
+              --hash=sha256:da039a0be9bf0d9f45d9993dc73335791f254049fb0acedf83b8af86d6dd99d4
+          exceptiongroup==1.2.2 \
+              --hash=sha256:3111b9d131c238bec2f8f516e123e14ba243563fb135d3fe885990585aa7795b
+          face==26.0.1 \
+              --hash=sha256:ab0a83c37c9789dce658a67a9a80eafaa113c9ec37c5a9d950ff5480542a062d
+          glom==25.12.0 \
+              --hash=sha256:b9f21e77f71a6576a43864e85066b8cc3f0f778d0d50961563f8981377a6dcb1
+          googleapis-common-protos==1.76.0 \
+              --hash=sha256:59e13344a9f3651aa201a03e2bee815a3bf43a4baf1f9ff8a9b62a840ce25fac
+          h11==0.16.0 \
+              --hash=sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86
+          httpcore==1.0.9 \
+              --hash=sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55
+          httpx==0.29.0 \
+              --hash=sha256:6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1
+          httpx-sse==0.4.3 \
+              --hash=sha256:0ac1c9fe3c0afad2e0ebb25a934a59f4c7823b60792691f779fad2c5568830fc
+          idna==3.22 \
+              --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
+          jsonschema==4.25.1 \
+              --hash=sha256:3fba0169e345c7175110351d456342c364814cfcf3b964ba4587f22915230a63
+          jsonschema-specifications==2025.9.1 \
+              --hash=sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe
+          markdown-it-py==4.4.0 \
+              --hash=sha256:54aabf22be5c222fb6267aa11bed4c616658c7cee1ba0dc9bd87a1e3258395ad
+          mcp==1.29.0 \
+              --hash=sha256:f5a075bb611f23d6f4d080c6a1699fa62772eebc562ba9e66b306ddde1c755f7
+          mdurl==0.1.2 \
+              --hash=sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8
+          opentelemetry-api==1.45.3 \
+              --hash=sha256:7b9fcabfdfda5167446caa86641f085915fc1eb7ea9cbd23038c861f6a3c02bf
+          opentelemetry-exporter-http-transport==0.66b3 \
+              --hash=sha256:6816f65f30d5ea6e3d89ead9d17a5e3f7553cb45af2e820c42d16a19f6ec59ed
+          opentelemetry-exporter-otlp-common==0.66b3 \
+              --hash=sha256:3e0e1880e48b709352b0f902034d8c557ffb3258540f2337fb00e37281fbcac0
+          opentelemetry-exporter-otlp-proto-common==1.45.3 \
+              --hash=sha256:6e063da136fe9a1df233eebcb528146c09c887d7e3a17df3c60c68d7d3dca3d3
+          opentelemetry-exporter-otlp-proto-http==1.45.3 \
+              --hash=sha256:47ab5cfa0957f9fb606c02700d32fb7d76c93a95ed2a4ed3acacb477ff5743d6
+          opentelemetry-instrumentation==0.66b3 \
+              --hash=sha256:fed05fca3f372e28ef6d66e0ae128c33cdd822b6926fd9d6ca2a24948b0d3447
+          opentelemetry-instrumentation-logging==0.66b3 \
+              --hash=sha256:be774857e9cca1cfa07afbd8310fbf80746b410c4c298e0774d3722cc016b363
+          opentelemetry-instrumentation-requests==0.66b3 \
+              --hash=sha256:746e127859cd9ed72289cf195c3ee5400d490f7e9f03062ee52605d09e1b5651
+          opentelemetry-instrumentation-threading==0.66b3 \
+              --hash=sha256:09fa1112d55752c3f79d6a1d1c770bdb09ec40c32f400f3c08726609802d8457
+          opentelemetry-proto==1.45.3 \
+              --hash=sha256:2d73eba02afff4d353d07b6c185762cdbf7af8376dd9a6674296e32a9992e6d2
+          opentelemetry-sdk==1.45.3 \
+              --hash=sha256:0d6b4bbcdbc9ef2c1bda5dfcbdd7a57e9a7d2ed36318e31ac7df48bfb46f235d
+          opentelemetry-semantic-conventions==0.66b3 \
+              --hash=sha256:49efda5c92de23ea4e4b52307ec920eebbcab5b77a1b036321371f5a6f75f005
+          opentelemetry-util-http==0.66b3 \
+              --hash=sha256:cc8ac5b422e1f4d999b97818f5c3a7818735a6bc1010c53279cdc2bfd835a62c
+          packaging==26.4 \
+              --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+          peewee==3.19.0 \
+              --hash=sha256:de220b94766e6008c466e00ce4ba5299b9a832117d9eb36d45d0062f3cfd7417
+          protobuf==7.37.1 \
+              --hash=sha256:4bd055200f6efc2ce1a7bdfc73c9849092b2c12b3a3f6be4d39cc1d1c4a7331d \
+              --hash=sha256:bd78ca54d30a0569dafd4230d20891906145c06a98343e83bf71b186fca81417
+          pycparser==3.12 \
+              --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
+          pydantic==2.14.4 \
+              --hash=sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc
+          pydantic-core==2.50.5 \
+              --hash=sha256:470bbc2495367f60d3ca849a8039e4c164701d10637e7743f4427d92651bdb6d
+          pydantic-settings==2.16.4 \
+              --hash=sha256:4847e7bee4579e8cc3c74beb22e462807270811e6aaadb4d07271a481e9daa75
+          pygments==2.21.0 \
+              --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
+          pyjwt==2.15.1 \
+              --hash=sha256:42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193
+          python-dotenv==1.2.4 \
+              --hash=sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc
+          python-multipart==0.0.37 \
+              --hash=sha256:d5b93904aa435d764f9fe8136daf870671aeaba51655be8c1112131bfe8369cd
+          referencing==0.37.0 \
+              --hash=sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231
+          requests==2.34.2 \
+              --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
+          rich==15.0.0 \
+              --hash=sha256:33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb
+          rpds-py==2026.9.1 \
+              --hash=sha256:addeda51556dac7c1a2f14cda62db8b621cd12afba3091d03a96c72932387eab
+          ruamel-yaml==0.19.1 \
+              --hash=sha256:27592957fedf6e0b62f281e96effd28043345e0e66001f97683aa9a40c667c93
+          semantic-version==2.10.0 \
+              --hash=sha256:de78a3b8e0feda74cabc54aab2da702113e33ac9d9eb9d2389bcf1f58b7d9177
+          semgrep==1.188.0 \
+              --hash=sha256:3f735055464fd2d3737b479d4e965d47e93803c59c872678efce552e84c69d9f
+          sse-starlette==4.0.1 \
+              --hash=sha256:6541e721b83e15231fff916d9880249e60a857076ef4366e0006b379584074c5
+          starlette==1.11.2 \
+              --hash=sha256:90b90d0111f9dee1411d613b4a57efb31e6cd8c3f506efddd5f7b15dd32e1aa1
+          structlog==26.1.0 \
+              --hash=sha256:e081a26d6c373e6d201eca24eede26d8ffab07f88f477822e679183428d3d91e
+          tomli==2.4.1 \
+              --hash=sha256:0d85819802132122da43cb86656f8d1f8c6587d54ae7dcaf30e90533028b49fe \
+              --hash=sha256:136443dbd7e1dee43c68ac2694fde36b2849865fa258d39bf822c10e8068eac5
+          typing-extensions==4.16.0 \
+              --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+          typing-inspection==0.4.5 \
+              --hash=sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39
+          urllib3==2.8.1 \
+              --hash=sha256:12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435
+          uvicorn==0.58.0 \
+              --hash=sha256:438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e
+          wcmatch==8.5.2 \
+              --hash=sha256:17d3ad3758f9d0b5b4dedc770b65420d4dac62e680229c287bf24c9db856a478
+          wrapt==2.5.2 \
+              --hash=sha256:092472b7b1494deef40dac5e9f6295013a9d51b112b5fbc4350f64dc2574e46a \
+              --hash=sha256:61eb54e9540ea522c2c4752a57549a83d3c67e6704ed708403d28e067aaf90f0
+          REQ_EOF
+          python3 -m venv "$RUNNER_TEMP/semgrep-venv"
+          "$RUNNER_TEMP/semgrep-venv/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/semgrep-requirements.txt"
+          "$RUNNER_TEMP/semgrep-venv/bin/semgrep" --config "$SEMGREP_CFG" --metrics=off --error --no-git-ignore --exclude .ci-toolchain .
+
   build-and-verify:
-    name: Pure Kotlin Build, JVM Tests & Deslop Checks
-    runs-on: ubuntu-latest
+    name: Pure Kotlin Build, Hygiene, Manifest, Reproducibility & Deslop Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
-      TOOLCHAIN_DIR: ${{ github.workspace }}/.ci-toolchain
+      TOOLCHAIN_DIR: ${{ runner.temp }}/ci-toolchain
       KOTLIN_VER: "2.1.10"
       KOTLIN_SHA256: "c6e9e2636889828e19c8811d5ab890862538c89dc2a3101956dfee3c2a8ba6b1"
       BUILD_TOOLS_SHA256: "e858c4b60069d0431051b225d384413b1643e1289b00a4825aed347f25bd510f"
       PLATFORM_SHA256: "16fdb74c55e59ae3ef52def135aec713508467bd56d7dabcd8c9be31fa8b20f3"
+      AMBIENT_REQUIRE_NODE: "1"
+      SOURCE_DATE_EPOCH: "1704067200"
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
-      - name: Set up Temurin JDK 17
-        uses: actions/setup-java@v4
+      - name: Set up Temurin JDK 17 (pinned to match fetch-toolchain.ps1)
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "17.0.20.1+1"
 
       - name: Cache pinned standalone toolchain
         id: cache-toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: .ci-toolchain
-          key: ambient-toolchain-linux-kt-${{ env.KOTLIN_VER }}-bt-r34-api34-r03-v1
+          path: ${{ env.TOOLCHAIN_DIR }}
+          key: ambient-toolchain-${{ runner.os }}-${{ runner.arch }}-kt-${{ env.KOTLIN_VER }}-${{ env.KOTLIN_SHA256 }}-${{ env.BUILD_TOOLS_SHA256 }}-${{ env.PLATFORM_SHA256 }}-v4
 
       - name: Download & SHA-256 verify pinned toolchain
         if: steps.cache-toolchain.outputs.cache-hit != 'true'
@@ -49,29 +297,20 @@ jobs:
           mkdir -p "$TOOLCHAIN_DIR/dl"
 
           fetch_and_extract() {
-            local name="$1"
-            local url="$2"
-            local expected_sha="$3"
-            local target="$4"
+            local name="$1" url="$2" expected_sha="$3" target="$4"
             local archive="$TOOLCHAIN_DIR/dl/$name"
             local tmpdir="$TOOLCHAIN_DIR/tmp_${name%.zip}"
-
-            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 "$url" -o "$archive"
+            curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --max-time 300 --retry 3 "$url" -o "$archive"
             printf '%s  %s\n' "$expected_sha" "$archive" | sha256sum -c -
-
             rm -rf "$tmpdir" "$target"
             mkdir -p "$tmpdir"
             unzip -q "$archive" -d "$tmpdir"
             local inner
-            inner="$(find "$tmpdir" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-            if [ -z "$inner" ]; then
-              echo "Unexpected archive layout in $name" >&2
-              exit 1
-            fi
+            inner="$(find "$tmpdir" -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | head -n 1)"
+            [ -n "$inner" ] || { echo "Unexpected archive layout in $name" >&2; exit 1; }
             mv "$inner" "$target"
             rm -rf "$tmpdir" "$archive"
           }
-
           fetch_and_extract \
             "kotlin-compiler-${KOTLIN_VER}.zip" \
             "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VER}/kotlin-compiler-${KOTLIN_VER}.zip" \
@@ -95,111 +334,388 @@ jobs:
                    "$TOOLCHAIN_DIR/build-tools/zipalign" \
                    "$TOOLCHAIN_DIR/build-tools/apksigner"
 
-      - name: Deslop, DAG, HWUI & Encoding Hygiene Checks
+      - name: Verify restored toolchain binary SHA-256 manifest
         shell: bash
         run: |
           set -euo pipefail
-          sh -n ./build.sh
-          sh -n ./scripts/install-tv.sh
-          sh -n ./extras/root-bridge/ambient_remote_bridge.sh
+          (
+            cd "$TOOLCHAIN_DIR"
+            sha256sum -c - <<'MANIFEST'
+          5994b29c3d08a71eaaec876426c68e5cf8cf1f5ec0bc3c980483fc481ed9e1eb  kotlinc/lib/kotlin-compiler.jar
+          5f2ac1ca8dc8b37a3f4314e716d36969ebf0227a75181d32699d0a8f645b1c21  kotlinc/lib/kotlin-stdlib.jar
+          6cea1df3efb77103ac3e2beb9bf4718964b0e0869ab16d39d29d5cbae1c147ad  platform/android.jar
+          760aa057e89e3940c3e944e6bec61eda864ade42fd9c0a3113735e329657705f  build-tools/aapt2
+          f3d6af57b3fed5759de2b6dd9c8cc8ecd16d4b35a2c363d7250a7bb0cd97a089  build-tools/zipalign
+          b47549e373b895ce6ca620d0c7887e674d9615ffa837a86ac601dcfd04adb0f0  build-tools/apksigner
+          d43c8a94c9b1f1da1a7cc49c32b81e8cee1708b37ee8b530a81a0688222b42c0  build-tools/lib/d8.jar
+          eefdd6aed9db9fb849e4c98a50d8741e19d1b674ba6547220bcb9c3ed152123a  build-tools/lib/apksigner.jar
+          MANIFEST
+          )
+          chmod +x "$TOOLCHAIN_DIR/build-tools/aapt2" \
+                   "$TOOLCHAIN_DIR/build-tools/zipalign" \
+                   "$TOOLCHAIN_DIR/build-tools/apksigner"
+
+      - name: Deslop, Full Package DAG, Manifest/ProGuard/Obtainium/Fastlane & Encoding Gate
+        shell: bash
+        run: |
+          set -euo pipefail
           python3 - <<'PY'
-          import pathlib, re, sys
+          import json, pathlib, re, struct, sys, xml.etree.ElementTree as ET
 
           root = pathlib.Path(".")
           errors = []
 
           def strip_kt_comments(src: str) -> str:
-              no_block = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-              return re.sub(r"//.*", "", no_block)
+              out = []
+              n = len(src)
 
-          # 1. Deslop line cap (< 600L), zero data.* in ui/, zero EnumMap in src/ code
+              def scan_string(i: int, triple: bool) -> int:
+                  out.append('""')
+                  i += 3 if triple else 1
+                  while i < n:
+                      ch = src[i]
+                      if triple:
+                          if src.startswith('"""', i):
+                              i += 3
+                              while i < n and src[i] == '"':
+                                  i += 1
+                              return i
+                          if src.startswith("${", i):
+                              out.append(" ")
+                              i = scan_code(i + 2, True)
+                              out.append(" ")
+                              continue
+                          if ch == "\n":
+                              out.append("\n")
+                          i += 1
+                      else:
+                          if ch == "\\" and i + 1 < n:
+                              if src[i + 1] == "\n":
+                                  out.append("\n")
+                              i += 2
+                              continue
+                          if ch == '"':
+                              return i + 1
+                          if src.startswith("${", i):
+                              out.append(" ")
+                              i = scan_code(i + 2, True)
+                              out.append(" ")
+                              continue
+                          if ch == "\n":
+                              out.append("\n")
+                          i += 1
+                  return i
+
+              def scan_code(i: int, stop_on_rbrace: bool) -> int:
+                  brace_depth = 0
+                  while i < n:
+                      ch = src[i]
+                      if src.startswith('"""', i):
+                          i = scan_string(i, True)
+                      elif ch == '"':
+                          i = scan_string(i, False)
+                      elif ch == "'":
+                          j = i + 1
+                          while j < n:
+                              if src[j] == "\\" and j + 1 < n:
+                                  j += 2
+                              elif src[j] == "'":
+                                  j += 1
+                                  break
+                              else:
+                                  j += 1
+                          out.append("''")
+                          i = j
+                      elif src.startswith("//", i):
+                          j = src.find("\n", i)
+                          i = n if j < 0 else j
+                      elif src.startswith("/*", i):
+                          depth = 1
+                          i += 2
+                          while i < n and depth > 0:
+                              if src.startswith("/*", i):
+                                  depth += 1
+                                  i += 2
+                              elif src.startswith("*/", i):
+                                  depth -= 1
+                                  i += 2
+                              else:
+                                  if src[i] == "\n":
+                                      out.append("\n")
+                                  i += 1
+                          out.append(" ")
+                      elif stop_on_rbrace and ch == "{":
+                          brace_depth += 1
+                          out.append(ch)
+                          i += 1
+                      elif stop_on_rbrace and ch == "}":
+                          if brace_depth == 0:
+                              return i + 1
+                          brace_depth -= 1
+                          out.append(ch)
+                          i += 1
+                      else:
+                          out.append(ch)
+                          i += 1
+                  return i
+
+              scan_code(0, False)
+              return "".join(out)
+
           kt_files = sorted(root.glob("src/**/*.kt"))
           if not kt_files:
               errors.append("No Kotlin source files found under src/")
           for p in kt_files:
               raw = p.read_bytes()
-              if raw.startswith(b"\xef\xbb\xbf"):
-                  errors.append(f"UTF-8 BOM forbidden: {p}")
-              if b"\r" in raw:
-                  errors.append(f"CRLF forbidden: {p}")
+              if raw.startswith(b"\xef\xbb\xbf"): errors.append(f"UTF-8 BOM forbidden: {p}")
+              if b"\r" in raw: errors.append(f"CRLF forbidden: {p}")
               text = raw.decode("utf-8")
               code = strip_kt_comments(text)
-              lines = text.splitlines()
-              if len(lines) >= 600:
-                  errors.append(f"Deslop line budget exceeded ({len(lines)} >= 600): {p}")
-              if "/ui/" in p.as_posix() and re.search(r"^\s*import\s+com\.will\.ambienthome\.data\.", code, re.M):
-                  errors.append(f"DAG violation (data.* imported in ui/): {p}")
+              if len(text.splitlines()) >= 600:
+                  errors.append(f"Deslop line budget exceeded ({len(text.splitlines())} >= 600): {p}")
+              pos = p.as_posix()
+              dag_code = re.sub(r"^\s*package\s+[^\n]*", "", code, flags=re.M)
+              if "/ui/" in pos and re.search(r"(?<!package )(?:^\s*import\s+|\b)com\.will\.ambienthome\.(?!model\b|ui\b|R\b)[A-Za-z_*`]", dag_code, re.M):
+                  errors.append(f"DAG violation (ui -> data/root): {p}")
+              if "/model/" in pos and re.search(r"(?<!package )(?:^\s*import\s+|\b)com\.will\.ambienthome\.(?!model\b|R\b)[A-Za-z_*`]", dag_code, re.M):
+                  errors.append(f"DAG violation (model -> data/ui/root): {p}")
+              if "/data/" in pos and re.search(r"(?<!package )(?:^\s*import\s+|\b)com\.will\.ambienthome\.(?!model\b|data\b|R\b)[A-Za-z_*`]", dag_code, re.M):
+                  errors.append(f"DAG violation (data -> ui/root): {p}")
               if re.search(r"\bEnumMap\b", code):
                   errors.append(f"EnumMap forbidden for R8 stability: {p}")
-
-          # 2. Zero HWUI Bitmap.recycle() in hardware-rendered UI views/caches
-          hwui_ui_files = [
-              "src/com/will/ambienthome/ui/HomeCanvasView.kt",
-              "src/com/will/ambienthome/ui/HomeRenderer.kt",
-              "src/com/will/ambienthome/ui/TopBarRenderer.kt",
-              "src/com/will/ambienthome/ui/HomeSurfaceCache.kt",
-          ]
-          for rel in hwui_ui_files:
-              p = root / rel
-              if p.is_file() and ".recycle()" in strip_kt_comments(p.read_text("utf-8")):
-                  errors.append(f"HWUI .recycle() forbidden: {rel}")
+              if "/ui/" in pos and p.name != "WallpaperSurfaceView.kt" and ".recycle()" in code:
+                  errors.append(f"HWUI .recycle() forbidden in ui/: {p}")
           app_repo = root / "src/com/will/ambienthome/data/AppRepository.kt"
           if app_repo.is_file():
-              app_code = strip_kt_comments(app_repo.read_text("utf-8"))
-              if re.search(r"(?:tileCache|tileBitmap|\.bitmap)\b[^\n;]*\.recycle\(\)", app_code):
+              if re.search(r"(?:tileCache|tileBitmap|\.bitmap)\b[^\n;]*\.recycle\(\)", strip_kt_comments(app_repo.read_text("utf-8"))):
                   errors.append("HWUI tileCache/tileBitmap .recycle() forbidden in AppRepository.kt")
 
-          # 3. UTF-8 NO BOM + LF on text/config/docs/shell files
+          # Manifest versionName == APP_VERSION, backup rules, disabled_filter_types, & ProGuard keep parity
+          ns = {"a": "http://schemas.android.com/apk/res/android"}
+          manifest = ET.parse(root / "AndroidManifest.xml").getroot()
+          pkg = manifest.attrib.get("package", "com.will.ambienthome")
+          ver_name = manifest.attrib.get(f"{{{ns['a']}}}versionName", "")
+          ver_code = manifest.attrib.get(f"{{{ns['a']}}}versionCode", "")
+          models_text = (root / "src/com/will/ambienthome/model/Models.kt").read_text("utf-8")
+          m_ver = re.search(r'const\s+val\s+APP_VERSION\s*:\s*String\s*=\s*"([^"]+)"', models_text)
+          if not m_ver or m_ver.group(1) != ver_name:
+              errors.append(f"APP_VERSION mismatch: Models.kt={m_ver.group(1) if m_ver else None} vs Manifest={ver_name}")
+          app_el = manifest.find("application")
+          if app_el is None or app_el.attrib.get(f"{{{ns['a']}}}dataExtractionRules") != "@xml/data_extraction_rules":
+              errors.append("Manifest missing android:dataExtractionRules=\"@xml/data_extraction_rules\"")
+          if app_el is None or app_el.attrib.get(f"{{{ns['a']}}}fullBackupContent") != "@xml/backup_rules":
+              errors.append("Manifest missing android:fullBackupContent=\"@xml/backup_rules\"")
+          for xml_rel in ("res/xml/data_extraction_rules.xml", "res/xml/backup_rules.xml"):
+              if not (root / xml_rel).is_file():
+                  errors.append(f"Missing backup rules resource: {xml_rel}")
+          nls_meta = [m.attrib.get(f"{{{ns['a']}}}name") for m in manifest.findall(".//service/meta-data")]
+          if "android.service.notification.disabled_filter_types" not in nls_meta:
+              errors.append("AmbientNotificationListener missing disabled_filter_types meta-data")
+          pg_raw = (root / "proguard-rules.pro").read_text("utf-8")
+          pg_active = "\n".join(line.split("#", 1)[0] for line in pg_raw.splitlines())
+          for tag in ("application", "activity", "service", "receiver", "provider"):
+              for el in manifest.findall(f".//{tag}"):
+                  cname = el.attrib.get(f"{{{ns['a']}}}name", "").strip()
+                  if not cname:
+                      continue
+                  fqcn = f"{pkg}{cname}" if cname.startswith(".") else cname
+                  keep_re = re.compile(rf"(?m)^\s*-keep\b[^;{{}}\n]*\bclass\s+{re.escape(fqcn)}(?=\s|\{{|$)")
+                  if not keep_re.search(pg_active):
+                      errors.append(f"Manifest component <{tag}> missing active -keep class rule in proguard-rules.pro: {fqcn}")
+
+          # Obtainium ExportSchema v2 validation
+          obt_path = root / "extras/obtainium/ambient-home.json"
+          if obt_path.is_file():
+              obt = json.loads(obt_path.read_text("utf-8"))
+              if obt.get("schemaVersion") != 2 or not isinstance(obt.get("apps"), list) or not obt["apps"]:
+                  errors.append("Obtainium extras/obtainium/ambient-home.json must use ExportSchema v2 {schemaVersion:2, apps:[...]}")
+              else:
+                  app0 = obt["apps"][0]
+                  add_s = json.loads(app0.get("additionalSettings", "{}"))
+                  if not re.search(add_s.get("apkFilterRegEx", ""), f"AmbientHome-{ver_name}.apk"):
+                      errors.append("Obtainium apkFilterRegEx does not match AmbientHome-<version>.apk")
+                  if re.search(add_s.get("apkFilterRegEx", ""), f"AmbientHome-{ver_name}-unsigned.apk"):
+                      errors.append("Obtainium apkFilterRegEx must not match *-unsigned.apk")
+
+          # Fastlane metadata completeness & metadata-free PNG validation
+          fl_root = root / "fastlane/metadata/android"
+          forbidden_png_chunks = {b"tEXt", b"iTXt", b"zTXt", b"eXIf", b"tIME", b"iCCP"}
+          def check_clean_png(p: pathlib.Path):
+              b = p.read_bytes()
+              if len(b) < 24 or not b.startswith(b"\x89PNG\r\n\x1a\n"):
+                  errors.append(f"Invalid or truncated PNG: {p}")
+                  return (0, 0)
+              pos = 8
+              saw_iend = False
+              while pos + 12 <= len(b):
+                  ln = struct.unpack(">I", b[pos:pos+4])[0]
+                  ct = b[pos+4:pos+8]
+                  if ct in forbidden_png_chunks:
+                      errors.append(f"PNG metadata chunk {ct.decode()} forbidden: {p}")
+                  pos += 12 + ln
+                  if ct == b"IEND":
+                      saw_iend = True
+                      break
+              if not saw_iend:
+                  errors.append(f"PNG missing IEND chunk: {p}")
+              return struct.unpack(">II", b[16:24])
+
+          for loc in ("en-US", "ru-RU"):
+              ld = fl_root / loc
+              chg = ld / "changelogs" / f"{ver_code}.txt"
+              if not chg.is_file():
+                  errors.append(f"Missing Fastlane changelog: {chg}")
+              elif len(chg.read_bytes()) > 500 or len(chg.read_bytes()) == 0:
+                  errors.append(f"Fastlane changelog must be 1..500 bytes: {chg}")
+              ic = ld / "images/icon.png"
+              fg = ld / "images/featureGraphic.png"
+              if not ic.is_file(): errors.append(f"Missing Fastlane icon: {ic}")
+              else:
+                  iw, ih = check_clean_png(ic)
+                  if iw > 512 or ih > 512 or iw == 0 or ih == 0: errors.append(f"Fastlane icon size invalid ({iw}x{ih}): {ic}")
+              if not fg.is_file(): errors.append(f"Missing Fastlane featureGraphic: {fg}")
+              else:
+                  fw, fh = check_clean_png(fg)
+                  if (fw, fh) != (1024, 500): errors.append(f"Fastlane featureGraphic must be 1024x500 ({fw}x{fh}): {fg}")
+              for sub in ("phoneScreenshots", "tvScreenshots"):
+                  imgs = sorted((ld / "images" / sub).glob("*.png"))
+                  if not imgs: errors.append(f"Missing Fastlane {sub}: {ld / 'images' / sub}")
+                  for sp in imgs: check_clean_png(sp)
+
+          # UTF-8 NO BOM + LF on text/config/docs/shell/java/ecosystem files
           no_bom_globs = [
-              "test/**/*.kt", "res/**/*.xml", "res/**/*.html",
-              "*.md", "docs/**/*.md", "extras/**/*.md", ".github/**/*.yml",
+              "test/**/*.kt", "test/**/*.java", "test/**/*.mjs", "res/**/*.xml", "res/**/*.html",
+              "*.md", "docs/**/*.md", "extras/**/*.md", "extras/**/*.yaml", "extras/**/*.json",
+              "fastlane/**/*.txt", ".github/**/*.yml", ".semgrep/**/*.yml", "scripts/build/*.java",
               "build.sh", "scripts/**/*.sh", "extras/**/*.sh", "extras/**/*.rc",
-              "AndroidManifest.xml", "proguard-rules.pro",
-              "LICENSE", ".gitignore",
+              "AndroidManifest.xml", "proguard-rules.pro", "LICENSE", "THIRD_PARTY_NOTICES.txt", ".gitignore",
           ]
           for pattern in no_bom_globs:
               for p in sorted(root.glob(pattern)):
-                  if not p.is_file():
-                      continue
+                  if not p.is_file(): continue
                   raw = p.read_bytes()
-                  if raw.startswith(b"\xef\xbb\xbf"):
-                      errors.append(f"UTF-8 BOM forbidden: {p}")
-                  if b"\r" in raw:
-                      errors.append(f"CRLF forbidden: {p}")
+                  if raw.startswith(b"\xef\xbb\xbf"): errors.append(f"UTF-8 BOM forbidden: {p}")
+                  if b"\r" in raw: errors.append(f"CRLF forbidden: {p}")
 
-          # 4. UTF-8 WITH BOM + LF on PowerShell scripts
+          # UTF-8 WITH BOM + LF on PowerShell scripts
           for p in sorted(list(root.glob("*.ps1")) + list(root.glob("scripts/**/*.ps1"))):
               raw = p.read_bytes()
-              if not raw.startswith(b"\xef\xbb\xbf"):
-                  errors.append(f"PowerShell script missing UTF-8 BOM: {p}")
-              if b"\r" in raw:
-                  errors.append(f"PowerShell script has CRLF: {p}")
+              if not raw.startswith(b"\xef\xbb\xbf"): errors.append(f"PowerShell script missing UTF-8 BOM: {p}")
+              if b"\r" in raw: errors.append(f"PowerShell script has CRLF: {p}")
+
+          notices_p = root / "THIRD_PARTY_NOTICES.txt"
+          if not notices_p.is_file() or notices_p.stat().st_size == 0:
+              errors.append("Missing or empty THIRD_PARTY_NOTICES.txt (Apache-2.0 §4(a)/(d))")
+          else:
+              ntxt = notices_p.read_text("utf-8")
+              if "Apache License" not in ntxt or "JetBrains" not in ntxt:
+                  errors.append("THIRD_PARTY_NOTICES.txt missing Apache-2.0 or JetBrains Kotlin NOTICE")
 
           if errors:
-              for e in errors:
-                  print(f"::error::{e}")
+              for e in errors: print(f"::error::{e}")
               sys.exit(1)
-
-          print(f"Deslop & hygiene checks PASS ({len(kt_files)} Kotlin source files verified).")
+          print(f"Crystal Clean hygiene PASS ({len(kt_files)} Kotlin files, version={ver_name}, code={ver_code}).")
           PY
 
-      - name: Run JVM Unit Tests & Build R8 APK (./build.sh)
+      - name: Run JVM + PackDex + Node Tests, Turkish-I Gate, aapt2 Manifest Gate, Cross-TZ Reproducible Build & Ceilings
         shell: bash
         env:
           AMBIENT_TOOLCHAIN_ROOT: ${{ env.TOOLCHAIN_DIR }}
         run: |
           set -euo pipefail
           chmod +x ./build.sh
-          ./build.sh
-          ls -lh AmbientHome.apk build/AmbientHome-*.apk.sha256
+          TZ=UTC ./build.sh
+          SHA1="$(sha256sum AmbientHome.apk | awk '{print $1}')"
+
+          echo "== aapt2 Manifest Badging & XMLTree Contract Gate =="
+          BADGING="$("$TOOLCHAIN_DIR/build-tools/aapt2" dump badging AmbientHome.apk)"
+          printf '%s\n' "$BADGING" | grep -q "uses-feature-not-required: name='android.hardware.wifi'" || { echo "::error::android.hardware.wifi must be required=false" >&2; exit 1; }
+          printf '%s\n' "$BADGING" | grep -qE "^[[:space:]]*uses-feature: name='android\.hardware\.wifi'[[:space:]]*$" && { echo "::error::android.hardware.wifi implied required" >&2; exit 1; } || true
+          printf '%s\n' "$BADGING" | grep -q "leanback-launchable-activity:.*banner='res/drawable-xhdpi-v4/tv_banner.webp'" || { echo "::error::leanback-launchable-activity missing banner" >&2; exit 1; }
+          XMLTREE="$("$TOOLCHAIN_DIR/build-tools/aapt2" dump xmltree AmbientHome.apk --file AndroidManifest.xml)"
+          printf '%s\n' "$XMLTREE" | grep -q "dataExtractionRules" || { echo "::error::Manifest missing dataExtractionRules" >&2; exit 1; }
+          printf '%s\n' "$XMLTREE" | grep -q "fullBackupContent" || { echo "::error::Manifest missing fullBackupContent" >&2; exit 1; }
+          printf '%s\n' "$XMLTREE" | grep -q "android.service.notification.disabled_filter_types" || { echo "::error::AmbientNotificationListener missing disabled_filter_types" >&2; exit 1; }
+          printf '%s\n' "$BADGING" | grep -q "uses-permission: name='android.permission.WRITE_EXTERNAL_STORAGE' maxSdkVersion='28'" || { echo "::error::Manifest missing WRITE_EXTERNAL_STORAGE maxSdkVersion=28" >&2; exit 1; }
+          unzip -l AmbientHome.apk | grep -q "META-INF/THIRD_PARTY_NOTICES.txt" || { echo "::error::APK missing META-INF/THIRD_PARTY_NOTICES.txt" >&2; exit 1; }
+
+          echo "== Turkish-I Locale JVM Test Gate (-Duser.language=tr -Duser.country=TR) =="
+          KT_STDLIB="$TOOLCHAIN_DIR/kotlinc/lib/kotlin-stdlib.jar"
+          ANDROID_JAR="$TOOLCHAIN_DIR/platform/android.jar"
+          for suite in \
+            com.will.ambienthome.model.HomeLogicTest \
+            com.will.ambienthome.model.HomeNavigationTest \
+            com.will.ambienthome.model.AmbientFeaturesTest \
+            com.will.ambienthome.data.LauncherStoreTest \
+            com.will.ambienthome.data.DataServicesHardTest \
+            com.will.ambienthome.data.DataAndRemoteTest \
+            com.will.ambienthome.data.LanWebRemoteTest \
+            com.will.ambienthome.data.WallpaperMediaTest \
+            com.will.ambienthome.LanWebRemoteBackendTest \
+            com.will.ambienthome.AppLifecycleHardTest \
+            com.will.ambienthome.ui.UiGeometryHardTest \
+            com.will.ambienthome.ui.UiRendererDialogsTest
+          do
+            LC_ALL=C java -Dfile.encoding=UTF-8 -Dambient.requireAppShellClasses=true -Duser.language=tr -Duser.country=TR \
+              -cp "build/test-classes:$KT_STDLIB:$ANDROID_JAR:build/r-classes" "$suite"
+          done
+
+          echo "== Unsigned Cross-TZ Reproducible Gate (--unsigned) =="
+          TZ=UTC ./build.sh --skip-tests --unsigned
+          USHA1="$(sha256sum AmbientHome-unsigned.apk | awk '{print $1}')"
+          TZ=Asia/Tokyo ./build.sh --skip-tests --unsigned
+          USHA2="$(sha256sum AmbientHome-unsigned.apk | awk '{print $1}')"
+          if [ "$USHA1" != "$USHA2" ]; then
+            echo "::error::Unsigned reproducible build mismatch: $USHA1 != $USHA2"
+            exit 1
+          fi
+          rm -f AmbientHome-unsigned.apk
+
+          echo "== Reproducible Build Gate (clean cross-TZ UTC vs Asia/Tokyo must match SHA-256) =="
+          TZ=Asia/Tokyo ./build.sh --skip-tests
+          SHA2="$(sha256sum AmbientHome.apk | awk '{print $1}')"
+          echo "  Build 1 (TZ=UTC)        SHA-256: $SHA1"
+          echo "  Build 2 (TZ=Asia/Tokyo) SHA-256: $SHA2"
+          if [ "$SHA1" != "$SHA2" ]; then
+            echo "::error::Reproducible build mismatch across timezones: $SHA1 != $SHA2"
+            exit 1
+          fi
+
+          SHA_FILES="$(find build -maxdepth 1 -name 'AmbientHome-*.apk.sha256' | LC_ALL=C sort)"
+          if [ -z "$SHA_FILES" ] || [ "$(printf '%s\n' "$SHA_FILES" | wc -l | tr -d ' ')" -ne 1 ]; then
+            echo "::error::Expected exactly 1 signed .sha256 file, found: $SHA_FILES" >&2
+            exit 1
+          fi
+          case "$SHA_FILES" in
+            *-unsigned.apk.sha256)
+              echo "::error::Unsigned .sha256 file cannot be uploaded with signed AmbientHome.apk: $SHA_FILES" >&2
+              exit 1
+              ;;
+          esac
+          RECORDED_SHA="$(awk '{print $1}' "$SHA_FILES")"
+          if [ "$RECORDED_SHA" != "$SHA2" ]; then
+            echo "::error::Signed .sha256 mismatch ($RECORDED_SHA != $SHA2)" >&2
+            exit 1
+          fi
+          (cd build && sha256sum -c "$(basename "$SHA_FILES")")
+
+          APK_BYTES="$(wc -c < AmbientHome.apk | tr -d ' ')"
+          DEX_BYTES="$(wc -c < build/dex/classes.dex | tr -d ' ')"
+          echo "  APK size: $APK_BYTES bytes (ceiling 4718592) | DEX size: $DEX_BYTES bytes (ceiling 665600)"
+          [ "$APK_BYTES" -le 4718592 ] || { echo "::error::APK exceeds 4.5 MiB ceiling ($APK_BYTES)"; exit 1; }
+          [ "$DEX_BYTES" -le 665600 ] || { echo "::error::DEX exceeds 650 KB ceiling ($DEX_BYTES)"; exit 1; }
+          ls -lh AmbientHome.apk build/AmbientHome-*.apk build/AmbientHome-*.apk.sha256
           cat build/AmbientHome-*.apk.sha256
 
       - name: Upload APK & SHA-256 Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: AmbientHome-ci-apk
           path: |
             AmbientHome.apk
+            build/AmbientHome-*.apk
+            !build/AmbientHome-*-unsigned.apk
             build/AmbientHome-*.apk.sha256
+            !build/AmbientHome-*-unsigned.apk.sha256
           retention-days: 14
           if-no-files-found: error

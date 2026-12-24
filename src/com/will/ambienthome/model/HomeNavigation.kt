@@ -4,7 +4,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 
 /**
- * Чистая (без Android View/Canvas) конечная машина навигации главного экрана Ambient Home 3.0.0.
+ * Чистая (без Android View/Canvas) конечная машина навигации главного экрана Ambient Home 3.2.1.
  * Покрывает DPAD (H4a), BACK из топ-бара/медиа (H4b), HOME из временной Сетки / Ambient / Топ-бара (H4c),
  * air-mouse стрелки дока (H4d), динамический топ-бар и пилюлю «Сейчас играет» (ROW_MEDIA).
  */
@@ -186,7 +186,8 @@ object HomeNavigation {
         dir: Int,
         currentDockScroll: Float,
         appCount: Int,
-        maxVisible: Int
+        maxVisible: Int,
+        topCount: Int = TopAction.entries.size
     ): MoveResult {
         if (state.mode != HomeMode.DOCK) {
             return MoveResult(state, focusChanged = false, animateFocus = false)
@@ -195,7 +196,7 @@ object HomeNavigation {
         val safeCount = appCount.coerceAtLeast(0)
         val nL = dockTotalLong(safeCount)
         if (dir == 0 || nL <= safeVis.toLong()) {
-            val clamped = clamp(state, safeCount, hasMedia = (state.row == ROW_MEDIA))
+            val clamped = clamp(state, safeCount, topCount = topCount, hasMedia = (state.row == ROW_MEDIA))
             val changed = clamped != state
             return MoveResult(clamped, focusChanged = changed, animateFocus = false)
         }
@@ -213,7 +214,7 @@ object HomeNavigation {
             val pastClamp = ceil(scrollD - 0.001).toLong() - 1L
             minOf(baseFocus - 1L, pastClamp).coerceIn(0L, nL - 1L).toInt()
         }
-        val next = clamp(state.copy(row = ROW_CONTENT, focusIndex = targetIdx), safeCount)
+        val next = clamp(state.copy(row = ROW_CONTENT, focusIndex = targetIdx), safeCount, topCount = topCount)
         val changed = next != state
         return MoveResult(next, focusChanged = changed, animateFocus = changed)
     }
@@ -324,8 +325,8 @@ object HomeNavigation {
         val safePage = safeFocus / GRID_PER_PAGE
         val local = safeFocus - safePage * GRID_PER_PAGE
         if (dy != 0) {
-            if (dy < 0 && local / GRID_COLS == 0) {
-                return moveUpFromGridTopRow(state, safePage, local % GRID_COLS, appCount)
+            if (dy < 0 && safePage == 0 && local / GRID_COLS == 0) {
+                return MoveResult(state.copy(row = ROW_TOP), focusChanged = true, animateFocus = false)
             }
             if (dy > 0 && safeFocus / GRID_COLS >= maxIdx / GRID_COLS) {
                 return MoveResult(state, focusChanged = false, animateFocus = false)
@@ -349,19 +350,5 @@ object HomeNavigation {
             )
         }
         return MoveResult(state, focusChanged = false, animateFocus = false)
-    }
-
-    private fun moveUpFromGridTopRow(state: NavState, safePage: Int, col: Int, appCount: Int): MoveResult {
-        if (safePage <= 0) {
-            return MoveResult(state.copy(row = ROW_TOP), focusChanged = true, animateFocus = false)
-        }
-        val prevPageL = safePage.toLong() - 1L
-        val prevIdxL = prevPageL * GRID_PER_PAGE.toLong() + (GRID_ROWS - 1).toLong() * GRID_COLS.toLong() + col.toLong()
-        val prevIdx = prevIdxL.coerceIn(0L, (appCount - 1).coerceAtLeast(0).toLong()).toInt()
-        return MoveResult(
-            state = state.copy(gridPage = prevIdx / GRID_PER_PAGE, focusIndex = prevIdx),
-            focusChanged = true,
-            animateFocus = true
-        )
     }
 }

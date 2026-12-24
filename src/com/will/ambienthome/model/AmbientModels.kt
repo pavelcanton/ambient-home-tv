@@ -1,7 +1,7 @@
 package com.will.ambienthome.model
 
 /**
- * Чистые модели данных для возможностей Ambient Home 3.0.0:
+ * Чистые модели данных для возможностей Ambient Home 3.2.1:
  * стили часов, ночной кино-режим, погода, «Сейчас играет», таймер сна,
  * холодный автозапуск, Wake-on-LAN, USB и LAN Web-пульт.
  */
@@ -74,7 +74,9 @@ data class WeatherConfig(
 data class HourlyForecast(
     val hourLabel: String,
     val tempC: Int,
-    val icon: WeatherIcon
+    val icon: WeatherIcon,
+    val isDay: Boolean = true,
+    val precipProb: Int = -1
 )
 
 data class DailyForecast(
@@ -82,7 +84,8 @@ data class DailyForecast(
     val tempMinC: Int,
     val tempMaxC: Int,
     val icon: WeatherIcon,
-    val condition: String
+    val condition: String,
+    val precipProb: Int = -1
 )
 
 data class WeatherSnapshot(
@@ -94,7 +97,12 @@ data class WeatherSnapshot(
     val condition: String,
     val hourly: List<HourlyForecast> = emptyList(),
     val daily: List<DailyForecast> = emptyList(),
-    val fetchedAtMs: Long = 0L
+    val fetchedAtMs: Long = 0L,
+    val isDay: Boolean = true,
+    val humidityPct: Int = -1,
+    val precipProb: Int = -1,
+    val sunrise: String = "",
+    val sunset: String = ""
 ) {
     val pillTempText: String = if (tempC > 0) "+${tempC}°" else "${tempC}°"
 
@@ -128,7 +136,7 @@ data class NowPlayingState(
     val displaySubtitle: String = when {
         artist.isNotBlank() && appLabel.isNotBlank() -> "${artist.trim()} · ${appLabel.trim()}"
         artist.isNotBlank() -> artist.trim()
-        appLabel.isNotBlank() -> appLabel.trim()
+        title.isNotBlank() && appLabel.isNotBlank() -> appLabel.trim()
         else -> ""
     }
 }
@@ -161,7 +169,7 @@ data class WolTarget(
 
     companion object {
         const val DEFAULT_NAME = "Включить ПК (WOL)"
-        const val DEFAULT_BROADCAST = "255.255.255.255"
+        const val DEFAULT_BROADCAST = CustomShortcuts.DEFAULT_BROADCAST
     }
 }
 
@@ -194,7 +202,9 @@ data class AmbientOverlayData(
     val weatherSummary: String = "",
     val sleepBadge: String = "",
     val caption: String = "",
-    val nowPlayingLine: String = ""
+    val nowPlayingLine: String = "",
+    val weatherIcon: WeatherIcon? = null,
+    val weatherIsDay: Boolean = true
 )
 
 /**
@@ -258,11 +268,164 @@ data class AmbientClockLayout(
 }
 
 data class QuickControlState(
-    val nightActive: Boolean,
     val nightLabel: String,
     val sleepLabel: String,
     val webRemoteEnabled: Boolean,
     val webRemoteUrl: String,
     val webRemotePin: String,
-    val usbVolumes: List<UsbVolumeInfo>
+    val usbVolumes: List<UsbVolumeInfo>,
+    val wallpaperLocked: Boolean = false,
+    val canSaveDailyToCustom: Boolean = false,
+    val webRemoteError: String = ""
 )
+
+/** Overflow- and clock-regression-safe monotonic window checks shared across data & lifecycle policies. */
+internal object MonotonicWindow {
+    const val BLACKOUT_TTL_MS = 5_000L
+
+    /** Closed interval check: 0 <= (nowElapsedMs - armedAtMs) <= ttlMs without signed-subtraction wrap. */
+    fun isFresh(armedAtMs: Long, nowElapsedMs: Long, ttlMs: Long = BLACKOUT_TTL_MS): Boolean {
+        if (armedAtMs == Long.MIN_VALUE || ttlMs < 0L || nowElapsedMs < armedAtMs) return false
+        val limit = if (armedAtMs > Long.MAX_VALUE - ttlMs) Long.MAX_VALUE else armedAtMs + ttlMs
+        return nowElapsedMs <= limit
+    }
+
+    /** Half-open interval check: 0 <= (nowElapsedMs - armedAtMs) < ttlMs without signed-subtraction wrap. */
+    fun isWithinHalfOpen(armedAtMs: Long, nowElapsedMs: Long, ttlMs: Long): Boolean {
+        if (armedAtMs == Long.MIN_VALUE || ttlMs <= 0L || nowElapsedMs < armedAtMs) return false
+        if (armedAtMs > Long.MAX_VALUE - ttlMs) return true
+        return nowElapsedMs < armedAtMs + ttlMs
+    }
+}
+
+/** Pure media session playback-state and transport-routing policy (0 Android SDK deps, JVM-testable). */
+internal object MediaRoutingPolicy {
+    private const val STATE_PAUSED = 2
+    private const val STATE_PLAYING = 3
+    private const val STATE_FAST_FORWARDING = 4
+    private const val STATE_REWINDING = 5
+    private const val STATE_BUFFERING = 6
+    private const val STATE_ERROR = 7
+    private const val STATE_CONNECTING = 8
+    private const val STATE_SKIPPING_TO_PREVIOUS = 9
+    private const val STATE_SKIPPING_TO_NEXT = 10
+    private const val STATE_SKIPPING_TO_QUEUE_ITEM = 11
+
+    private const val KEYCODE_MEDIA_PLAY_PAUSE = 85
+    private const val KEYCODE_MEDIA_STOP = 86
+    private const val KEYCODE_MEDIA_NEXT = 87
+    private const val KEYCODE_MEDIA_PREVIOUS = 88
+    private const val KEYCODE_MEDIA_REWIND = 89
+    private const val KEYCODE_MEDIA_FAST_FORWARD = 90
+    private const val KEYCODE_MEDIA_PLAY = 126
+    private const val KEYCODE_MEDIA_PAUSE = 127
+
+    fun isPlayingState(state: Int?): Boolean = when (state) {
+        STATE_PLAYING,
+        STATE_BUFFERING,
+        STATE_CONNECTING,
+        STATE_FAST_FORWARDING,
+        STATE_REWINDING,
+        STATE_SKIPPING_TO_NEXT,
+        STATE_SKIPPING_TO_PREVIOUS,
+        STATE_SKIPPING_TO_QUEUE_ITEM -> true
+        else -> false
+    }
+
+    fun isResumableState(state: Int?): Boolean = state == STATE_PAUSED
+
+    fun decideTransportOp(action: String, playbackState: Int?): String {
+        val playing = isPlayingState(playbackState)
+        val dead = playbackState == null || playbackState == STATE_ERROR
+        return when (action) {
+            "media_pause" -> when {
+                dead -> ""
+                playbackState == STATE_PAUSED -> "noop"
+                else -> "pause"
+            }
+            "media_play" -> if (playing) "noop" else if (dead) "" else "play"
+            "media_play_pause" -> if (playing) "pause" else "play"
+            "media_next" -> "next"
+            "media_prev" -> "prev"
+            "media_rewind" -> "rewind"
+            "media_ff" -> "ff"
+            "media_stop" -> "stop"
+            else -> ""
+        }
+    }
+
+    fun fallbackMediaKeyCode(action: String): Int? = when (action) {
+        "media_play" -> KEYCODE_MEDIA_PLAY
+        "media_pause" -> KEYCODE_MEDIA_PAUSE
+        "media_play_pause" -> KEYCODE_MEDIA_PLAY_PAUSE
+        "media_next" -> KEYCODE_MEDIA_NEXT
+        "media_prev" -> KEYCODE_MEDIA_PREVIOUS
+        "media_rewind" -> KEYCODE_MEDIA_REWIND
+        "media_ff" -> KEYCODE_MEDIA_FAST_FORWARD
+        "media_stop" -> KEYCODE_MEDIA_STOP
+        else -> null
+    }
+
+    fun rankCandidateIndices(
+        states: List<Int?>,
+        titles: List<String?>,
+        packages: List<String?>,
+        excludeIdx: Int,
+        sanitizePkg: (String?) -> String,
+        sanitizeTitle: (String?) -> String
+    ): List<Int> {
+        val n = minOf(states.size, titles.size, packages.size)
+        val out = ArrayList<Int>(n)
+        for (i in 0 until n) {
+            if (i == excludeIdx || sanitizePkg(packages[i]).isEmpty()) continue
+            if (isPlayingState(states[i])) out.add(i)
+        }
+        for (i in 0 until n) {
+            if (i == excludeIdx || sanitizePkg(packages[i]).isEmpty()) continue
+            if (isResumableState(states[i]) && sanitizeTitle(titles[i]).isNotEmpty()) out.add(i)
+        }
+        return out
+    }
+}
+
+/** Pure sleep-timer arithmetic & deadline classification (0 Android SDK deps, JVM-testable). */
+internal object SleepTimerPolicy {
+    fun saturatingAdd(a: Long, b: Long): Long =
+        if (b >= 0L) { if (a > Long.MAX_VALUE - b) Long.MAX_VALUE else a + b }
+        else { if (a < Long.MIN_VALUE - b) Long.MIN_VALUE else a + b }
+
+    fun saturatingSubPositive(dl: Long, now: Long): Long =
+        if (dl <= now) 0L else if (now < 0L && dl > Long.MAX_VALUE + now) Long.MAX_VALUE else dl - now
+
+    fun remainingSeconds(remMs: Long): Int =
+        if (remMs <= 0L) 0 else ((remMs - 1L) / 1000L + 1L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+
+    fun computeSnoozeTargetMinutes(active: Boolean, remainingSec: Int, addMinutes: Int): Int =
+        ((if (active && remainingSec > 0) (remainingSec.toLong() + 59L) / 60L else 0L).coerceAtMost(240L) +
+            addMinutes.toLong().coerceIn(1L, 240L)).coerceIn(1L, 240L).toInt()
+
+    fun nextTickDelayMs(remMs: Long): Long = when {
+        remMs <= 0L -> 0L
+        remMs <= 60_000L -> (remMs % 1000L).let { if (it == 0L) 1000L else it } + 25L
+        else -> ((remMs % 60_000L).let { if (it == 0L) 60_000L else it } + 50L).coerceAtLeast(200L)
+    }
+
+    fun isTooEarly(nowMs: Long, deadlineMs: Long, tolMs: Long): Boolean =
+        tolMs.coerceAtLeast(0L).let { t -> nowMs < deadlineMs && nowMs <= Long.MAX_VALUE - t && nowMs + t < deadlineMs }
+
+    fun isExpiredPastGrace(nowMs: Long, deadlineMs: Long, graceMs: Long): Boolean =
+        graceMs.coerceAtLeast(0L).let { g -> nowMs > deadlineMs && deadlineMs <= Long.MAX_VALUE - g && nowMs > deadlineMs + g }
+
+    fun resolveSafeSleepFifo(dir: java.io.File?, fifoName: String): java.io.File? = try {
+        val d = dir ?: return null; val dp = d.toPath()
+        if (WebRemoteProtocol.isSymlinkPath(dp) || !java.nio.file.Files.isDirectory(dp, java.nio.file.LinkOption.NOFOLLOW_LINKS)) null
+        else java.io.File(d, fifoName).takeIf { it.parentFile?.canonicalPath == d.canonicalPath }
+    } catch (_: Throwable) { null }
+
+    fun precheckSleepFifo(fifo: java.io.File): String? {
+        val p = fifo.toPath()
+        if (!java.nio.file.Files.exists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return "bridge_fifo_missing"
+        return if (WebRemoteProtocol.isSymlinkPath(p) || java.nio.file.Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+            java.nio.file.Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) "bridge_not_fifo" else null
+    }
+}

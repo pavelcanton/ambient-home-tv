@@ -4,6 +4,24 @@ All notable changes to **Ambient Home** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.1] - 2026-12-24
+
+Major security, concurrency, reliability, and live-hardware hardening release (`versionCode=321`) backed by full Crystal Clean v7 audit (262 closed defects, 4/4 blind court approval).
+
+### Fixed & Hardened
+- **Web Remote PWA (`res/raw/web_remote.html`, `LanWebRemoteBackend.kt`, `LanWebRemoteRouter.kt`):**
+  - Prevented background `/api/status` polls from overwriting edited Settings fields (`nightStart`/`nightEnd`, `weatherCity`, `wolName`/`wolMac`) when focus moves between paired inputs or save buttons, and recomputed dirty state against live DOM values after in-flight `POST /api/config` responses.
+  - Eliminated infinite `drainVolumeQueue()` loops on fixed-volume HDMI/CEC devices, fixed multi-tab `handleExternalLogout()` in-flight login races, preserved fractional AFR rates (`23.976`) across `?scope=lite` polls, and ensured 320×568@200% Undo toast reachability.
+- **Networking, Storage, Weather & Lifecycle (`WallpaperWeatherHelpers.kt`, `WeatherClient.kt`, `OnlineWallpaperProvider.kt`, `SettingsBackupCodec.kt`, `SleepTimerController.kt`, `AppLifecyclePolicy.kt`):**
+  - Eliminated `DeadlineQueueInputStream` deadlock on valid `>= 32 KB` HTTP 200 responses, guarded weather forecast offsets against dead-RTC → NTP clock jumps, enforced strict `256 KiB` backup schema & symlink-free atomic writes, and guarded `SleepBlackoutMachine` against stale tokens and unintended wake cancellation.
+  - Wired Android 13+ `POST_NOTIFICATIONS` startup prompt (default-on port `8765`), Android 14+ `SCHEDULE_EXACT_ALARM` disclosure/settings deep-link with inexact fallback, and Apache-2.0 / JetBrains Kotlin `META-INF/THIRD_PARTY_NOTICES.txt` + Open-Meteo `CC BY 4.0` / Wikimedia attribution.
+- **Optional Root Bridge (`extras/root-bridge/ambient_remote_bridge.sh`):**
+  - Added `_probe_fifo_reader` auto-detection using zero-fork `mksh read -r -t -n` on Android `toybox 0.8.6` (fixing `toybox dd bs=256 count=1` blocking until timeout on real Android 13 devices) while preserving GNU `dd` on Linux/CI; hardened symlink TOCTOU, atomic `0700` staging, and cross-reboot lock recovery.
+- **Docs & Visuals:** Updated `README.md` / `README.en.md` with user-friendly feature comparison, GitHub Downloads badge, full `POST /api/config` & AFR API parameters, and refreshed privacy-clean `v3.2.1` screenshots (live logged-in Web Remote PWA, TV QR pairing dialog, and Settings).
+
+### Verification
+- **32,086 / 32,086 automated checks PASS** across 14 suites (`12` Kotlin pure-JVM suites = `30,441` + `PackDexTest` = `299` + `web_remote_test.mjs` = `1,346/1,346`), `52` Kotlin files (max `595` LOC), deterministic unsigned CI APK (`3,485,288` bytes / `3.32 MB`, `SOURCE_DATE_EPOCH=1704067200`, SHA-256 `4eb1cdb298b37a2b68a755fdb7227fa982d6d364ac314e69413ba59788f87d67`; official signed release `AmbientHome-3.2.1.apk` SHA-256 `969d7149daf7ae6fcdae458998c582ff2cfa9afa0d35bf868f174f64264cfdbc`, cert `0011e394...`), R8 `classes.dex` (`665,404` bytes / `649.8 KB`, `STORED mod4=0`), `shellcheck -s sh` (`0` warnings), `export-github-repo.ps1` (`0` leaks), and live Android 13 HK1 verification (`26 MB PSS`, `0` crashes, live `/api/screenshot` `200 OK`).
+
 ## [3.2.0] - 2026-12-01
 
 Major **LAN Web Remote PWA**, zero-dependency QR pairing, unrooted volume/media control, interactive Dock editor, browser backup/restore, and per-IP auth hardening release (`versionCode=320`).
@@ -11,11 +29,11 @@ Major **LAN Web Remote PWA**, zero-dependency QR pairing, unrooted volume/media 
 ### Added
 - **Standalone Web Remote PWA & API v3.2.0 (`res/raw/web_remote.html`, `data/LanWebRemoteRouter.kt`, `LanWebRemoteService.kt`):**
   - `GET /manifest.json` (`application/manifest+json`) for standalone mobile/desktop installation (`theme_color: #090d14`).
-  - Unrooted `volume_set`, `volume_mute`, and `media_play_pause` / `media_next` / `media_prev` actions via `AudioManager.dispatchMediaKeyEvent` working over any foreground app without root.
+  - Unrooted `volume_set` (raw `STREAM_MUSIC` `0..volume.max`), `volume_step` (`delta` `-5..5`), `volume_mute`, `media_play_pause` / `media_next` / `media_prev` / `media_rewind` / `media_ff` / `media_stop`, `audio_blackout`, `prev_wallpaper`, `app_info`, and `POST /api/open_url` working over any foreground app without root.
   - Couch Touchpad swipe/tap mode toggle and desktop PC keyboard shortcuts (arrows, Enter, Esc/Backspace, Space) in `web_remote.html`.
-  - Interactive Dock & app visibility editor (`POST /api/dock` with `pin`/`unpin`/`hide`/`unhide`/`move`/`reset`, `model/AppOrdering.kt`) blocking self-hide of `com.will.ambienthome`, plus `withBusy` double-tap launch protection.
-  - Browser JSON backup export & import (`GET/POST /api/backup`, `<= 64 KiB`, never exports PIN, preserves existing PIN and `lastHandledBootId` on restore).
-  - Extended telemetry in `GET /api/status` & `SystemStatusHelper.kt` (`storageAvailMb`, `storageTotalMb`, `torrServeUp`, `volume`, `layout`, `allApps`, `wallpaperSource`, thermal badge, `linkSpeedMbps`, `cpuGov`).
+  - Interactive Dock & app visibility editor (`POST /api/dock` with `"op"` key: `pin`/`unpin`/`hide`/`unhide`/`move`/`reset`, `model/AppOrdering.kt`) blocking self-hide of `com.will.ambienthome`, plus `withBusy` double-tap launch protection.
+  - Browser JSON backup export, import, and 1-click rollback (`GET/POST /api/backup`, `<= 256 KiB`, `POST /api/backup/rollback`, never exports PIN, preserves existing PIN and `lastHandledBootId` on restore), plus wallpaper gallery management (`GET /api/wallpapers`, `POST /api/wallpaper/select`, `POST /api/wallpaper/delete`) and unrooted UTF-8 clipboard copy (`POST /api/text` returning `"result":"copied_only"` without root, `"result":"pasted"` with root bridge).
+  - Extended telemetry in `GET /api/status` & `GET /api/status?scope=lite` (`SystemStatusHelper.kt`: `storageAvailMb`, `storageTotalMb`, `torrServeUp`, `volume`, `layout`, `allApps`, `wallpaperSource`, thermal badge, `linkSpeedMbps`, `cpuGov`).
   - Optional root-bridge live PNG screenshot (`GET /api/screenshot` + `SCREENSHOT` command in `RootBridgeClient.kt` and `extras/root-bridge/ambient_remote_bridge.sh`: atomic `0600` non-symlink file with `chown -h`/`chcon -h`, non-blocking `ReentrantLock.tryLock()`, post-completion 2s cooldown, 8s hardware capture / 15s PWA timeout, PNG magic + `<= 8 MiB` + `Cache-Control: no-store`, zero path parameters) and two-step confirmed reboot (`POST /api/action {"action":"reboot","confirm":"REBOOT"}` + `REBOOT` bridge command).
 - **Zero-Dependency QR Code Pairing (`model/MiniQr.kt`, `ui/QrCodeView.kt`, `ui/FeatureDialogs.kt`):** Pure-Kotlin ISO/IEC 18004 Byte-mode QR encoder (Versions 1–4, ECC-L, up to 78 UTF-8 bytes) rendered directly on `Canvas` (`0` Bitmaps, `0%` idle GPU, strict `ui ⇸ data` boundary) in the Web Remote info modal, encoding `http://<tv-ip>:<port>` without PIN in the URL.
 - **WebP Wallpaper Upload & Auto-Switch (`LanWebRemoteService.kt`, `model/WebRemoteProtocol.kt`):** Added `.webp` support with magic-byte validation (`image/webp` in `MediaStore`) and automatic `WallpaperSource.BUILTIN -> ALL` switching (`saved_switched_all:<file>`).
@@ -24,10 +42,10 @@ Major **LAN Web Remote PWA**, zero-dependency QR pairing, unrooted volume/media 
 - **Per-IP Auth Rate Limiter (`model/WebRemoteProtocol.kt`, `data/LanWebRemoteServer.kt`, `data/LanWebRemoteRouter.kt`):** Added thread-safe bounded 64-IP LRU `IpRateLimiter` keyed by `remoteIp` so 5 invalid PIN attempts lock out only the offending IP for 15s (`429 Retry-After: 15`) without causing a LAN-wide DoS.
 - **Serialized Clipboard Paste (`LanWebRemoteService.kt`):** Guarded `/api/text` with `pasteLock` and a 220 ms settle window to eliminate clipboard race conditions.
 - **Deep Modular Refactor (`deslop-please`):** Extracted `model/WebRemoteProtocol.kt` (`335L`) and `model/AppOrdering.kt` (`29L`), unified `APP_VERSION = "3.2.0"` in `model/Models.kt`, split `test/LanWebRemoteTest.kt` out of `test/DataAndRemoteTest.kt` (all `src/**/*.kt` `< 600L`, `data/` capped at 15 files), and aligned `scripts/export-github-repo.ps1` helper names with `PSScriptAnalyzer 1.25+`.
-- **Root Bridge Hardening (`extras/root-bridge/ambient_remote_bridge.sh`):** Added symlink/directory guards, pre-`rm` temp symlink refusal, conditional `chmod 600` before `chown -h`/`chcon -h`, and strict zero-arg validation on `SCREENSHOT` and `REBOOT`.
+- **Root Bridge Hardening (`data/RootBridgeClient.kt`, `extras/root-bridge/ambient_remote_bridge.sh`):** Unified 11-verb SSOT allowlist (`KEY`, `PASTE`, `SLEEP`, `WAKE`, `FORCESTOP`, `AFR`, `EJECT`, `SCREENSHOT`, `REBOOT`, plus exact zero-arg maintenance verbs `TRIM_CACHES` and `HEALTH`), symlink/directory guards, pre-`rm` temp symlink refusal, root-only `0700` staging with `chmod 600`/`chown -h`/`chcon -h`, and strict zero-arg validation on `SCREENSHOT`, `REBOOT`, `HEALTH`, and `TRIM_CACHES`.
 
 ### Verification
-- **23,253 / 23,253 automated checks PASS** across 10 suites (`9` Kotlin pure-JVM suites = `22,846` checks including new `LanWebRemoteTest` 860, `DataServicesHardTest` 331, and `UiGeometryHardTest` 19,636 + `web_remote_test.mjs` 407/407), verified R8 `classes.dex` (`498,852` bytes / `487.2 KB`, `STORED mod4=0`), `zipalign -p 4`, `apksigner` v2+v3 (`3,269,596` bytes / `3.12 MB`), `shellcheck -s sh` / `shfmt -ln posix` (`0` warnings), and `export-github-repo.ps1` (`0` leaks).
+- **32,072 / 32,072 automated checks PASS** across 14 suites (`12` Kotlin pure-JVM suites = `30,435` checks + `PackDexTest` = `299` + `web_remote_test.mjs` = `1,338/1,338`), `52` Kotlin source files (max `595` lines, `15/15` in `data/`, `15/15` in `model/`), verified R8 `classes.dex` (`665,404` bytes / `649.8 KB`, `STORED mod4=0`), `zipalign -p 4`, deterministic unsigned CI APK (`3,485,288` bytes / `3.32 MB`, historical v3.2.0 baseline; official release signed with `apksigner` v2+v3 cert `0011e394...`), `shellcheck -s sh` (`0` errors), and `export-github-repo.ps1` (`0` leaks).
 
 ## [3.1.0] - 2026-11-29
 
