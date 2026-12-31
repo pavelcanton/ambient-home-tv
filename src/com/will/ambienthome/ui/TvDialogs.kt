@@ -10,18 +10,9 @@ import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.view.Window
-import android.view.WindowManager
+import android.view.*
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.Button
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import android.widget.*
 import com.will.ambienthome.R
 import com.will.ambienthome.model.AppEntry
 import com.will.ambienthome.model.QuickControlState
@@ -29,7 +20,7 @@ import com.will.ambienthome.model.UsbVolumeInfo
 import kotlin.math.ceil
 
 /**
- * Obsidian Glass TV modal dialogs for Ambient Home 3.2.1:
+ * Obsidian Glass TV modal dialogs for Ambient Home 3.2.2:
  * App context menu, Quick Control Sheet, Hidden Apps restore, and Confirm dialog.
  * Responsive viewport clamping via UiDesignSpec, fixed-width 20dp monochrome vector icons (zero emoji),
  * height-capped scrolling, synchronous dismiss/show-failure action sealing, and Activity-safe show().
@@ -93,6 +84,8 @@ object TvDialogs {
     interface AppMenuListener {
         fun onMoveLeft(entry: AppEntry)
         fun onMoveRight(entry: AppEntry)
+        fun onStartReorder(entry: AppEntry) {}
+        fun onMoveToStart(entry: AppEntry) {}
         fun onTogglePin(entry: AppEntry)
         fun onOpenAppInfo(entry: AppEntry)
         fun onHideApp(entry: AppEntry)
@@ -143,9 +136,11 @@ object TvDialogs {
     internal fun resolveHiddenAppsInitialFocusIndex(itemCount: Int, hasUnhideAll: Boolean): Int =
         if (itemCount > 1 && hasUnhideAll) 1 else 0
 
+    @JvmOverloads
     fun showAppContext(
         ctx: Context, entry: AppEntry, isPinned: Boolean, canMoveLeft: Boolean, canMoveRight: Boolean,
-        onDismiss: () -> Unit, listener: AppMenuListener
+        onDismiss: () -> Unit, listener: AppMenuListener,
+        canStartReorder: Boolean = canMoveLeft || canMoveRight, canMoveToStart: Boolean = canMoveLeft
     ): Dialog {
         val padH = 26
         val contentW = contentWidthPx(ctx, 440, padH)
@@ -168,6 +163,8 @@ object TvDialogs {
             body.addView(row)
         }
 
+        addAction("Переместить (← / →)", UiVectorIcons.DialogGlyph.CHEVRON_SWAP, TINT_MINT, canStartReorder) { listener.onStartReorder(entry) }
+        addAction("В начало", UiVectorIcons.DialogGlyph.ARROW_LEFT, TINT_MINT, canMoveToStart) { listener.onMoveToStart(entry) }
         addAction("Сдвинуть влево", UiVectorIcons.DialogGlyph.ARROW_LEFT, TINT_WHITE, canMoveLeft) { listener.onMoveLeft(entry) }
         addAction("Сдвинуть вправо", UiVectorIcons.DialogGlyph.ARROW_RIGHT, TINT_WHITE, canMoveRight) { listener.onMoveRight(entry) }
         addAction(
@@ -196,8 +193,9 @@ object TvDialogs {
         val padH = 26
         val contentW = contentWidthPx(ctx, 500, padH)
         val nestedConfirm = NestedConfirmSlot<Dialog> { safeDismiss(it) }
+        val ctrl = QuickControlsRowController(state.wallpaperLocked, inferNightActiveFromLabel(state.nightLabel))
         var acted = false
-        val dialog = createDialog(ctx, onDismiss = onDismiss, yOffsetDp = -10, onBeforeDismiss = { acted = true; nestedConfirm.onParentDismiss() })
+        val dialog = createDialog(ctx, onDismiss = onDismiss, yOffsetDp = -10, onBeforeDismiss = { acted = true; ctrl.cancelSave(); nestedConfirm.onParentDismiss() })
         val card = createCard(ctx, padH = padH, padV = 20, radiusDp = 22)
         val headerViews = listOf<View>(createTitleView(ctx, "Быстрые действия", 21.5f, bottomDp = 10, widthPx = contentW), createDivider(ctx, contentW, bottomDp = 12))
 
@@ -215,7 +213,6 @@ object TvDialogs {
             return row
         }
 
-        val ctrl = QuickControlsRowController(state.wallpaperLocked, inferNightActiveFromLabel(state.nightLabel))
         var saveDailyRow: TextView? = null
 
         addItem("Заставка сейчас", UiVectorIcons.DialogGlyph.CLOCK, TINT_MINT) { listener.onAmbientNow() }
@@ -270,7 +267,7 @@ object TvDialogs {
         trimLastBottomMargin(body)
         assembleScrollableCard(ctx, card, headerViews, body, reservedDp = 120, cardPadVDp = 20)
         dialog.setContentView(card)
-        safeShow(ctx, dialog, first, onShowFailed = { acted = true; nestedConfirm.onParentDismiss() })
+        safeShow(ctx, dialog, first, onShowFailed = { acted = true; ctrl.cancelSave(); nestedConfirm.onParentDismiss() })
         return dialog
     }
 

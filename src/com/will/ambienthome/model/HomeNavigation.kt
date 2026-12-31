@@ -4,7 +4,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 
 /**
- * Чистая (без Android View/Canvas) конечная машина навигации главного экрана Ambient Home 3.2.1.
+ * Чистая (без Android View/Canvas) конечная машина навигации главного экрана Ambient Home 3.2.2.
  * Покрывает DPAD (H4a), BACK из топ-бара/медиа (H4b), HOME из временной Сетки / Ambient / Топ-бара (H4c),
  * air-mouse стрелки дока (H4d), динамический топ-бар и пилюлю «Сейчас играет» (ROW_MEDIA).
  */

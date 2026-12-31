@@ -31,7 +31,7 @@ All pull requests are checked against our strict **Deslop & Zero-Bloat** enginee
    - Avoid `java.util.EnumMap` (keep R8 enum shrinking clean) and ensure all manifest-referenced Activities, Services, and BroadcastReceivers are kept in `proguard-rules.pro`.
    - Use Android 13+ compliant `registerReceiver(..., RECEIVER_NOT_EXPORTED / RECEIVER_EXPORTED)` when registering dynamic broadcast receivers.
 6. **File Encoding Hygiene:**
-   - `.kt`, `.xml`, `.html`, `.sh`, `.md`, `.yml`, `LICENSE`, `.gitignore`, `.pro`: **UTF-8 without BOM + LF (`\n`)**.
+   - `.kt`, `.java`, `.mjs`, `.xml`, `.html`, `.sh`, `.md`, `.txt`, `.yml`, `.yaml`, `.json`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, `.gitignore`, `.pro`: **UTF-8 without BOM + LF (`\n`)**.
    - `.ps1`: **UTF-8 with BOM + LF (`\n`)** and zero PowerShell AST parse errors.
 
 ## Localization Contributions (English & Other Languages)

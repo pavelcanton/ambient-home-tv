@@ -46,8 +46,17 @@ if ([string]::IsNullOrWhiteSpace($Device)) {
     throw "Missing -Device (pass -Device <ip[:port]> or set `$env:HK1_HOST, e.g. 192.168.1.50:5555)."
 }
 
+function Assert-NoInstallerUncPath {
+    param([Parameter(Mandatory = $true)][string]$PathText, [string]$ParamName = '-ApkPath')
+    $pTrim = $PathText.Trim()
+    if ($pTrim -match '^(?:[\\/]{2}\?[\\/]UNC[\\/]|[\\/]{2}(?![?.][\\/][A-Za-z]:[\\/])|[A-Za-z0-9_.-]+::[\\/]{2})') {
+        throw "Refusing UNC/Win32 device network path for ${ParamName}: $PathText"
+    }
+}
+
 function Assert-NoInstallerReservedDeviceName {
     param([Parameter(Mandatory = $true)][string]$PathText)
+    Assert-NoInstallerUncPath -PathText $PathText
     $cleaned = $PathText -replace '^\\\\[?.]\\', ''
     $segs = $cleaned -split '[\\/]'
     for ($i = 0; $i -lt $segs.Count; $i++) {
@@ -99,10 +108,8 @@ if ($trimmed -match '^(.+):([0-9]+)\z') {
 if ($hostPart.Length -gt 253) {
     throw "Invalid RFC 1123 hostname in -Device (length $($hostPart.Length) > 253): $hostPart"
 }
-if ($hostPart -match '^[0-9.]+$') {
-    if ($hostPart -notmatch '^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\z') {
-        throw "Invalid IPv4 address in -Device: $hostPart"
-    }
+$isCanonIp = ($hostPart -match '^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\z')
+if ($isCanonIp) {
     $octs = New-Object int[] 4
     foreach ($idx in 1..4) {
         $octStr = $Matches[$idx]
@@ -126,6 +133,18 @@ if ($hostPart -match '^[0-9.]+$') {
             throw "Refusing non-LAN IPv4 target in -Device: $hostPart (only RFC 1918, RFC 6598, or loopback unicast allowed; pass -AllowPublicTarget to override)"
         }
     }
+} else {
+    $parsedIp = $null
+    if (($hostPart -match '^[0-9.]+\z') -or ($hostPart -match '(?i)^(?:[0-9]+|0x[0-9a-f]+)(?:\.(?:[0-9]+|0x[0-9a-f]+)){0,3}\z') -or [System.Net.IPAddress]::TryParse($hostPart, [ref]$parsedIp)) {
+        throw "Invalid or non-canonical IPv4 literal in -Device: $hostPart"
+    }
+    $labels = $hostPart -split '\.'
+    if ($labels[$labels.Count - 1] -match '^[0-9]+\z') {
+        throw "Invalid numeric TLD hostname in -Device: $hostPart"
+    }
+    if (-not $AllowPublicTarget -and ($labels.Count -gt 1) -and ($hostPart -notmatch '(?i)\.(?:local|lan|home\.arpa|internal|intranet|localdomain)\z')) {
+        throw "Refusing non-LAN hostname in -Device: $hostPart (pass -AllowPublicTarget to override)"
+    }
 }
 $target = "${hostPart}:${portPart}"
 
@@ -139,13 +158,17 @@ function Format-NumericSortSegment {
 
 function Get-ApkSemverSortKey {
     param([string]$FileName)
-    if ($FileName -match '(\d+)(?:\.(\d+))?(?:\.(\d+))?') {
+    if ($FileName -match '([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?') {
         $maj = Format-NumericSortSegment -Digits $Matches[1]
         $min = if ($Matches[2]) { Format-NumericSortSegment -Digits $Matches[2] } else { '000001:0' }
         $pat = if ($Matches[3]) { Format-NumericSortSegment -Digits $Matches[3] } else { '000001:0' }
         return "$maj.$min.$pat"
     }
     return '000001:0.000001:0.000001:0'
+}
+
+if (-not [string]::IsNullOrWhiteSpace($ApkPath)) {
+    Assert-NoInstallerUncPath -PathText $ApkPath
 }
 
 if ([string]::IsNullOrWhiteSpace($ApkPath)) {
@@ -321,6 +344,27 @@ public static class Hk1InstallerTreeGuard {
         public uint dwHighDateTime;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct STARTUPINFOW {
+        public int cb;
+        public string lpReserved, lpDesktop, lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION {
+        public IntPtr hProcess, hThread;
+        public uint dwProcessId, dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcessW(string app, string cmd, IntPtr pa, IntPtr ta, bool inh, uint fl, IntPtr env, string dir, ref STARTUPINFOW si, out PROCESS_INFORMATION pi);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
 
@@ -495,6 +539,20 @@ public static class Hk1InstallerTreeGuard {
             CloseHandle(h);
         }
     }
+
+    public static void StartDetachedNoInherit(string exe, string args, int waitMs) {
+        STARTUPINFOW si = new STARTUPINFOW();
+        si.cb = Marshal.SizeOf(typeof(STARTUPINFOW));
+        PROCESS_INFORMATION pi;
+        string cmd = "\"" + exe + "\" " + args;
+        if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x08000000u, IntPtr.Zero, null, ref si, out pi)) return;
+        try {
+            if (WaitForSingleObject(pi.hProcess, (uint)(waitMs > 0 ? waitMs : 8000)) == 258u) TerminateProcess(pi.hProcess, 1u);
+        } finally {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
 }
 '@ -ErrorAction Stop
     }
@@ -529,6 +587,30 @@ public static class Hk1InstallerTreeGuard {
     }
 }
 
+function Initialize-AdbServerPrewarmed {
+    param([string]$AdbExe, [string[]]$AdbArgs)
+    if ([string]::IsNullOrWhiteSpace($AdbExe) -or ($AdbExe -match '\.(?:cmd|bat)\z') -or ([System.IO.Path]::GetFileName($AdbExe) -notmatch '^(?i)adb(?:\.exe)?\z') -or -not (Test-Path -LiteralPath $AdbExe -PathType Leaf)) { return }
+    $srvPort = 5037; $hasCliPort = $false; $subCmd = ''; $nArgs = if ($null -ne $AdbArgs) { $AdbArgs.Count } else { 0 }
+    for ($ai = 0; $ai -lt $nArgs; $ai++) {
+        $tok = [string]$AdbArgs[$ai]
+        if ($tok -eq '-P') {
+            $tmpP = 0
+            if (($ai + 1) -ge $nArgs -or -not ([int]::TryParse($AdbArgs[$ai + 1], [ref]$tmpP) -and $tmpP -ge 1 -and $tmpP -le 65535)) { return }
+            $srvPort = $tmpP; $hasCliPort = $true; $ai++; continue
+        }
+        if ($tok -in @('-H', '-L')) { return }
+        if ($tok -in @('-s', '-t') -and ($ai + 1) -lt $nArgs) { $ai++; continue }
+        if ($tok -in @('-a', '-d', '-e')) { continue }
+        if ([string]::IsNullOrEmpty($subCmd) -and -not $tok.StartsWith('-')) { $subCmd = $tok }
+    }
+    if ($subCmd -in @('kill-server', 'version', 'help') -or ($AdbArgs -contains '--version') -or ($AdbArgs -contains '--help') -or ($AdbArgs -contains '-h')) { return }
+    if (-not $hasCliPort -and -not [string]::IsNullOrWhiteSpace($env:ANDROID_ADB_SERVER_PORT)) { $envP = 0; if ([int]::TryParse($env:ANDROID_ADB_SERVER_PORT.Trim(), [ref]$envP) -and $envP -ge 1 -and $envP -le 65535) { $srvPort = $envP } }
+    $up = $false; $cli = New-Object System.Net.Sockets.TcpClient
+    try { $ar = $cli.BeginConnect('127.0.0.1', $srvPort, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(120)) { $cli.EndConnect($ar); $up = $true } } catch { $up = $false } finally { $cli.Close() }
+    if ($up) { return }
+    try { Invoke-KillProcessTreeSafe -Process $null; [Hk1InstallerTreeGuard]::StartDetachedNoInherit($AdbExe, "-P $srvPort start-server", 8000) } catch { $null = $_ }
+}
+
 function Invoke-AdbCapture {
     param(
         [string[]]$AdbArgs,
@@ -541,6 +623,7 @@ function Invoke-AdbCapture {
     if ($adbCmd.Source -match '[\r\n\0]') {
         throw "Unsafe control character in adb path: $($adbCmd.Source)"
     }
+    try { Invoke-KillProcessTreeSafe -Process $null; Initialize-AdbServerPrewarmed -AdbExe $adbCmd.Source -AdbArgs $AdbArgs } catch { $null = $_ }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     if ($adbCmd.Source -match '\.(?:cmd|bat)\z') {
         if ($adbCmd.Source.IndexOf('"') -ge 0) {

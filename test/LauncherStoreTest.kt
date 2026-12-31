@@ -8,6 +8,7 @@ import com.will.ambienthome.model.AppEntry
 import com.will.ambienthome.model.AppOrdering
 import com.will.ambienthome.model.AppearanceState
 import com.will.ambienthome.model.AppsLayoutState
+import com.will.ambienthome.model.BootAutoLaunch
 import com.will.ambienthome.model.BootAutoLaunchConfig
 import com.will.ambienthome.model.CustomShortcuts
 import com.will.ambienthome.model.FeatureState
@@ -16,6 +17,7 @@ import com.will.ambienthome.model.LauncherState
 import com.will.ambienthome.model.MiniJson
 import com.will.ambienthome.model.NightConfig
 import com.will.ambienthome.model.NightMode
+import com.will.ambienthome.model.NightSchedule
 import com.will.ambienthome.model.WallpaperSource
 import com.will.ambienthome.model.WeatherConfig
 import com.will.ambienthome.model.WebRemoteConfig
@@ -96,6 +98,14 @@ object LauncherStoreTest {
                 "BUG-084" -> testCc7Bug084PreserveLegacyUndoOnFailedMigrationAndNoop()
                 "CONCURRENCY-042" -> testCc7Concurrency042ReadStateNotBlockedByUndoFsync()
                 "CONCURRENCY-043" -> testCc7Concurrency043BackupIoLockExportImportSerialization()
+                "CC7P42_CONCURRENCY_007" -> testCc7P42Concurrency007UiWritesNotBlockedByUndoFsync()
+                "CC7P42_PERF_005" -> testCc7P42Perf005DecoupledSyncCommitAndZeroLostUpdates()
+                "CC7P42_BUG_005" -> testCc7P42Bug005StagedUndoPreservedOnCommitFailure()
+                "CC7P42_BUG_004" -> testCc7P42Bug004BackupImportAndRollbackStampBootId()
+                "CC7P42_BUG_014" -> testCc7P42Bug014MediaStoreOrphanCleanupOnPostPublishFailure()
+                "CC7P42_PERF_019" -> testCc7P42Perf019UndoStatCacheAndBoundedImportDecodePasses()
+                "CC7P42_FEAT_QW_04" -> testCc7P42FeatQw04LauncherStoreSolarPersistence()
+                "W5-QA52-001" -> testW5Qa52001AtomicUndoPromotionAndCommitRollback()
                 else -> {
                     System.err.println("Unknown --only ID for LauncherStoreTest: $onlyId")
                     System.exit(2)
@@ -147,6 +157,14 @@ object LauncherStoreTest {
         testCc7Concurrency042ReadStateNotBlockedByUndoFsync()
         testCc7Concurrency043BackupIoLockExportImportSerialization()
         testPrereqArch001ReadWebRemotePin()
+        testCc7P42Concurrency007UiWritesNotBlockedByUndoFsync()
+        testCc7P42Perf005DecoupledSyncCommitAndZeroLostUpdates()
+        testCc7P42Bug005StagedUndoPreservedOnCommitFailure()
+        testCc7P42Bug004BackupImportAndRollbackStampBootId()
+        testCc7P42Bug014MediaStoreOrphanCleanupOnPostPublishFailure()
+        testCc7P42Perf019UndoStatCacheAndBoundedImportDecodePasses()
+        testCc7P42FeatQw04LauncherStoreSolarPersistence()
+        testW5Qa52001AtomicUndoPromotionAndCommitRollback()
 
         println("LauncherStoreTest: passed=$passed failed=$failed")
         if (failed > 0) {
@@ -3339,6 +3357,431 @@ object LauncherStoreTest {
             checkEq("[ARCH-001-PREREQ] readWebRemotePin returns sanitized 6-digit PIN", "739104", m.invoke(store))
             val badSp = CommitTrackingPrefs(mutableMapOf("migrated_v2" to true, "web_remote_pin" to 12345))
             checkEq("[ARCH-001-PREREQ] readWebRemotePin survives ClassCastException", "", m.invoke(LauncherStore(badSp, null)))
+        }
+    }
+
+    private fun testCc7P42Concurrency007UiWritesNotBlockedByUndoFsync() {
+        val tmp = Files.createTempDirectory("cc7_conc007_").toFile()
+        val origForce = atomicWriteForce
+        try {
+            val sp = CommitTrackingPrefs()
+            val store = LauncherStore(sp, null)
+            store.updateAppearance { it.copy(dimPercent = 18) }
+            val undoFile = File(tmp, "pre_import_undo.json")
+            val enteredFsync = CountDownLatch(1)
+            val releaseFsync = CountDownLatch(1)
+            atomicWriteForce = { ch ->
+                enteredFsync.countDown()
+                if (!releaseFsync.await(2, TimeUnit.SECONDS)) throw RuntimeException("fsync latch timeout")
+                ch.force(true)
+            }
+            val impRes = AtomicReference<SettingsBackupCodec.ImportApplyResult?>(null)
+            val bg = Thread {
+                impRes.set(SettingsBackupCodec.applyImportedJsonDetailed(store, """{"schemaVersion":3,"appearance":{"dimPercent":52}}""", undoFile))
+            }.apply { isDaemon = true; start() }
+
+            check("[CONCURRENCY-007] background import entered undo fsync", enteredFsync.await(2, TimeUnit.SECONDS))
+            val uiWriteMs = AtomicReference(Long.MAX_VALUE)
+            val uiDone = CountDownLatch(1)
+            val uiThread = Thread {
+                val t0 = System.nanoTime()
+                store.recordWallpaperIndex(WallpaperSource.CUSTOM, 4, persistImmediately = false)
+                store.flushWallpaperIndices()
+                store.updateAppearance { it.copy(wallpaperLocked = true) }
+                uiWriteMs.set((System.nanoTime() - t0) / 1_000_000L)
+                uiDone.countDown()
+            }.apply { isDaemon = true; start() }
+
+            val finishedFast = uiDone.await(90, TimeUnit.MILLISECONDS)
+            releaseFsync.countDown()
+            uiThread.join(3_000L)
+            bg.join(3_000L)
+            check("[CONCURRENCY-007] UI preference & wallpaper writes complete in <90ms while undo fsync is blocked (elapsed=${uiWriteMs.get()}ms)",
+                finishedFast && uiWriteMs.get() < 90L, "finishedFast=$finishedFast elapsed=${uiWriteMs.get()}")
+            checkEq("[CONCURRENCY-007] background import committed APPLIED", SettingsBackupCodec.ImportStatus.APPLIED, impRes.get()?.status)
+            checkEq("[CONCURRENCY-007] wallpaper index preserved across import", 4, store.wallpaperIndexFor(WallpaperSource.CUSTOM))
+        } finally {
+            atomicWriteForce = origForce
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Perf005DecoupledSyncCommitAndZeroLostUpdates() {
+        val tmp = Files.createTempDirectory("cc7_perf005_").toFile()
+        val origForce = atomicWriteForce
+        try {
+            val sp = CommitTrackingPrefs()
+            val store = LauncherStore(sp, null)
+            store.updateAppearance { it.copy(dimPercent = 20) }
+            val undoFile = File(tmp, "pre_import_undo.json")
+            val inUndoFsync = CountDownLatch(1)
+            val releaseUndoFsync = CountDownLatch(1)
+            atomicWriteForce = { ch ->
+                if (inUndoFsync.count > 0) {
+                    inUndoFsync.countDown()
+                    if (!releaseUndoFsync.await(2, TimeUnit.SECONDS)) throw RuntimeException("perf005 latch timeout")
+                }
+                ch.force(true)
+            }
+            val impRes = AtomicReference<SettingsBackupCodec.ImportApplyResult?>(null)
+            val bg = Thread {
+                impRes.set(SettingsBackupCodec.applyImportedJsonDetailed(store, """{"schemaVersion":3,"appearance":{"homeMode":"GRID","dimPercent":54}}""", undoFile))
+            }.apply { isDaemon = true; start() }
+
+            check("[PERF-005] import entered 150ms undo fsync window", inUndoFsync.await(2, TimeUnit.SECONDS))
+            val tRead0 = System.nanoTime()
+            val snap = store.readState()
+            val readMs = (System.nanoTime() - tRead0) / 1_000_000L
+            val tUpd0 = System.nanoTime()
+            // Concurrent UI mutation changes webRemote PIN (which mergeRestoredState preserves from live state!)
+            store.updateFeatures { it.copy(webRemote = it.webRemote.copy(pin = "654321")) }
+            val updMs = (System.nanoTime() - tUpd0) / 1_000_000L
+
+            Thread.sleep(150L)
+            releaseUndoFsync.countDown()
+            bg.join(3_000L)
+
+            check("[PERF-005] UI readState (${readMs}ms) and updateFeatures (${updMs}ms) both complete < 25ms during undo fsync",
+                readMs < 25L && updMs < 25L && snap.appearance.dimPercent == 20, "readMs=$readMs updMs=$updMs")
+            checkEq("[PERF-005] import applied cleanly", SettingsBackupCodec.ImportStatus.APPLIED, impRes.get()?.status)
+            val finalSt = store.readState()
+            checkEq("[PERF-005] imported homeMode=GRID applied", HomeMode.GRID, finalSt.appearance.homeMode)
+            checkEq("[PERF-005] concurrent UI PIN update NEVER lost during background undo fsync", "654321", finalSt.features.webRemote.pin)
+        } finally {
+            atomicWriteForce = origForce
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug005StagedUndoPreservedOnCommitFailure() {
+        val tmp = Files.createTempDirectory("cc7_bug005_").toFile()
+        try {
+            val sp = CommitTrackingPrefs()
+            val store = LauncherStore(sp, null)
+            store.updateAppearance { it.copy(dimPercent = 15) }
+            val undoFile = File(tmp, "pre_import_undo.json")
+
+            // Import #1 (15 -> 48) succeeds and writes S0 (dimPercent=15) into undoFile
+            val r1 = SettingsBackupCodec.applyImportedJsonDetailed(store, """{"schemaVersion":3,"appearance":{"dimPercent":48}}""", undoFile)
+            checkEq("[BUG-005] Import #1 APPLIED", SettingsBackupCodec.ImportStatus.APPLIED, r1.status)
+            val s0Bytes = undoFile.readBytes()
+            val s0State = SettingsBackupCodec.decode(s0Bytes.toString(Charsets.UTF_8), LauncherState())
+            checkEq("[BUG-005] undoFile holds S0 (dimPercent=15)", 15, s0State?.appearance?.dimPercent)
+
+            // (a) Import #2 (48 -> 61) fails at Editor.commit() == false -> undoFile MUST retain S0 (dimPercent=15)!
+            sp.failCommitReturnFalse = true
+            val r2 = SettingsBackupCodec.applyImportedJsonDetailed(store, """{"schemaVersion":3,"appearance":{"dimPercent":61}}""", undoFile)
+            sp.failCommitReturnFalse = false
+            checkEq("[BUG-005] (a) store stays at S1 (dimPercent=48)", 48, store.readState().appearance.dimPercent)
+            check("[BUG-005] (a) undoFile bytes preserved identically as S0 (dimPercent=15)",
+                undoFile.isFile && undoFile.readBytes().contentEquals(s0Bytes))
+
+            val commitFailedGetter = SettingsBackupCodec.ImportApplyResult::class.java.declaredMethods.firstOrNull {
+                it.name == "getCommitFailed" && it.parameterCount == 0
+            }?.apply { isAccessible = true }
+            check("[BUG-005] ImportApplyResult exposes commitFailed distinction", commitFailedGetter != null)
+            if (commitFailedGetter != null) {
+                checkEq("[BUG-005] (a) commit()==false sets commitFailed=true", true, commitFailedGetter.invoke(r2))
+            }
+
+            // (b) When undoFile does NOT exist and commit() returns false -> !undoFile.exists() and 0 staging .tmp files remain!
+            val freshDir = File(tmp, "fresh").apply { mkdirs() }
+            val freshUndo = File(freshDir, "pre_import_undo.json")
+            sp.failCommitReturnFalse = true
+            val rFresh = SettingsBackupCodec.applyImportedJsonDetailed(store, """{"schemaVersion":3,"appearance":{"dimPercent":63}}""", freshUndo)
+            sp.failCommitReturnFalse = false
+            checkEq("[BUG-005] (b) absent undoFile stays absent on commit()==false", false, freshUndo.exists())
+            checkEq("[BUG-005] (b) zero staging .tmp files leaked in freshDir", 0, freshDir.listFiles()?.size ?: 0)
+            if (commitFailedGetter != null) {
+                checkEq("[BUG-005] (b) commitFailed=true when absent undoFile + commit()==false", true, commitFailedGetter.invoke(rFresh))
+            }
+
+            // (c) undoFile == null with commit()==false vs genuine undo write failure
+            sp.failCommitReturnFalse = true
+            val rNullUndo = SettingsBackupCodec.applyImportedJsonDetailed(store, """{"schemaVersion":3,"appearance":{"dimPercent":64}}""", null)
+            sp.failCommitReturnFalse = false
+            val blockedUndo = File(tmp, "dir_blocker").apply { mkdirs(); File(this, "keep").writeText("x") }
+            val rRealUndoFail = SettingsBackupCodec.applyImportedJsonDetailed(store, """{"schemaVersion":3,"appearance":{"dimPercent":64}}""", blockedUndo)
+            if (commitFailedGetter != null) {
+                checkEq("[BUG-005] (c) undoFile==null + commit()==false reports commitFailed=true", true, commitFailedGetter.invoke(rNullUndo))
+                checkEq("[BUG-005] (c) genuine undo write failure reports commitFailed=false", false, commitFailedGetter.invoke(rRealUndoFail))
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug004BackupImportAndRollbackStampBootId() {
+        val tmp = Files.createTempDirectory("cc7_bug004_l1_").toFile()
+        val bootField = SettingsBackupCodec::class.java.declaredFields.firstOrNull { it.name == "bootIdProvider" }?.apply { isAccessible = true }
+        check("[BUG-004] SettingsBackupCodec exposes bootIdProvider hook", bootField != null)
+        if (bootField == null) { tmp.deleteRecursively(); return }
+        val origBoot = bootField.get(SettingsBackupCodec)
+        try {
+            var fakeBootId = "boot-session-2026-alpha"
+            bootField.set(SettingsBackupCodec, { fakeBootId })
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val extDir = File(tmp, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestUndoContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(CommitTrackingPrefs(), null)
+
+            // 1. Import enabling bootAutoLaunch from disabled state MUST stamp current bootId (preventing immediate mid-session hijack)
+            val backupEnableA = """{"schemaVersion":3,"bootAutoLaunch":{"enabled":true,"packageName":"org.smarttube.stable"}}"""
+            val imp1 = SettingsBackupCodec.applyImportedJsonWithContext(ctx, store, backupEnableA)
+            checkEq("[BUG-004] import enabling bootAutoLaunch APPLIED", SettingsBackupCodec.ImportStatus.APPLIED, imp1.status)
+            checkEq("[BUG-004] import stamped current bootId", "boot-session-2026-alpha", store.readState().features.bootAutoLaunch.lastHandledBootId)
+            checkEq("[BUG-004] BootAutoLaunch.shouldTrigger is FALSE during same boot session", false,
+                BootAutoLaunch.shouldTrigger(fakeBootId, store.readState().features.bootAutoLaunch))
+            checkEq("[BUG-004] BootAutoLaunch.shouldTrigger is TRUE on next real reboot", true,
+                BootAutoLaunch.shouldTrigger("boot-session-2026-next-reboot", store.readState().features.bootAutoLaunch))
+
+            // 2. Rollback transitioning back to a different enabled bootAutoLaunch target MUST ALSO stamp current bootId!
+            fakeBootId = "boot-session-2026-beta"
+            val backupDisable = """{"schemaVersion":3,"bootAutoLaunch":{"enabled":false,"packageName":"org.smarttube.stable"}}"""
+            checkEq("[BUG-004] second import disabling bootAutoLaunch APPLIED", SettingsBackupCodec.ImportStatus.APPLIED,
+                SettingsBackupCodec.applyImportedJsonWithContext(ctx, store, backupDisable).status)
+            fakeBootId = "boot-session-2026-gamma"
+            val rb = SettingsBackupCodec.restorePreImportUndo(ctx, store)
+            checkEq("[BUG-004] rollback succeeded", true, rb.success)
+            checkEq("[BUG-004] rollback re-enabling bootAutoLaunch stamped live gamma bootId",
+                "boot-session-2026-gamma", store.readState().features.bootAutoLaunch.lastHandledBootId)
+        } finally {
+            bootField.set(SettingsBackupCodec, origBoot)
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug014MediaStoreOrphanCleanupOnPostPublishFailure() {
+        val coreM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull {
+            it.name.startsWith("mirrorToMediaStoreCore") && it.parameterCount == 8
+        }?.apply { isAccessible = true }
+        check("[BUG-014] SettingsBackupCodec exposes mirrorToMediaStoreCore(8)", coreM != null)
+        if (coreM == null) return
+
+        fun runCore(
+            oldIds: List<Long>,
+            deleteResult: (Long) -> Boolean,
+            renameResult: Boolean = true,
+            finalDisplayName: String? = "ambient_home_backup.json",
+            deletedOut: MutableList<Long>
+        ): Boolean = coreM.invoke(
+            SettingsBackupCodec,
+            LauncherState(),
+            { oldIds },
+            { _: Map<String, Any> -> 99L },
+            { _: Long -> java.io.ByteArrayOutputStream() },
+            { _: Long -> true },
+            { _: Long -> renameResult },
+            { id: Long -> deletedOut.add(id); deleteResult(id) },
+            { _: Long -> finalDisplayName }
+        ) as Boolean
+
+        // (a) oldIds empty + MediaStore auto-deduplicated to 'ambient_home_backup (1).json' -> MUST deleteId(99L) and return false!
+        val delA = ArrayList<Long>()
+        val okA = runCore(emptyList(), { true }, renameResult = true, finalDisplayName = "ambient_home_backup (1).json", deletedOut = delA)
+        checkEq("[BUG-014] (a) auto-deduplicated displayName returns false", false, okA)
+        checkEq("[BUG-014] (a) auto-deduplicated newId=99 deleted to prevent orphan leak", listOf(99L), delA)
+
+        // (b) oldIds=[10L] + deleteId(10L) returns false -> MUST deleteId(99L) and return false!
+        val delB = ArrayList<Long>()
+        val okB = runCore(listOf(10L), { id -> id == 99L }, renameResult = true, deletedOut = delB)
+        checkEq("[BUG-014] (b) failed old-row delete returns false", false, okB)
+        check("[BUG-014] (b) deleteId invoked on old=10 AND orphan newId=99 (got $delB)", delB == listOf(10L, 99L))
+
+        // (c) oldIds=[10L] + deleteId(10L)=true + renameToFinal(99L)=false -> returns false and cleans up orphan 99L (or verifies cleanup)!
+        val delC = ArrayList<Long>()
+        val okC = runCore(listOf(10L), { true }, renameResult = false, deletedOut = delC)
+        checkEq("[BUG-014] (c) failed renameToFinal returns false", false, okC)
+        check("[BUG-014] (c) failed renameToFinal deletes orphan newId=99 (got $delC)", 99L in delC)
+
+        // (d) Negative control: insertPending failure MUST NOT delete existing user-owned oldIds=[10L]!
+        val delD = ArrayList<Long>()
+        val okD = coreM.invoke(
+            SettingsBackupCodec, LauncherState(), { listOf(10L) }, { _: Map<String, Any> -> null },
+            { _: Long -> java.io.ByteArrayOutputStream() }, { _: Long -> true }, { _: Long -> true },
+            { id: Long -> delD.add(id); true }, { _: Long -> "ambient_home_backup.json" }
+        ) as Boolean
+        checkEq("[BUG-014] (d) insertPending failure returns false", false, okD)
+        checkEq("[BUG-014] (d) existing row 10L untouched on insertPending failure", emptyList<Long>(), delD)
+    }
+
+    private fun testCc7P42Perf019UndoStatCacheAndBoundedImportDecodePasses() {
+        val tmp = Files.createTempDirectory("cc7_perf019_").toFile()
+        try {
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val extDir = File(tmp, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestUndoContext::class.java).init(filesDir, extDir)
+            val s0 = LauncherState(appearance = AppearanceState(homeMode = HomeMode.GRID, dimPercent = 31))
+            checkEq("[PERF-019] savePreImportUndo succeeds", true, SettingsBackupCodec.savePreImportUndo(ctx, s0))
+
+            val readCounterField = SettingsBackupCodec::class.java.declaredFields.firstOrNull {
+                it.name == "undoDiskReadCountForTest"
+            }?.apply { isAccessible = true }
+            check("[PERF-019] SettingsBackupCodec tracks undoDiskReadCountForTest for cache verification", readCounterField != null)
+            if (readCounterField == null) return
+
+            val inspectM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull {
+                it.name == "inspectPreImportUndo" && it.parameterCount == 1
+            }?.apply { isAccessible = true }
+            check("[PERF-019] SettingsBackupCodec exposes inspectPreImportUndo(ctx)", inspectM != null)
+            if (inspectM == null) return
+
+            // Prime cache once, then 20 steady-state inspectPreImportUndo calls MUST perform 0 disk reads!
+            inspectM.invoke(SettingsBackupCodec, ctx)
+            val readsAfterPrime = (readCounterField.get(SettingsBackupCodec) as AtomicInteger).get()
+            repeat(20) {
+                val res = inspectM.invoke(SettingsBackupCodec, ctx) as Pair<*, *>
+                checkEq("[PERF-019] cached inspectPreImportUndo reports available=true", true, res.first)
+            }
+            val readsAfter20 = (readCounterField.get(SettingsBackupCodec) as AtomicInteger).get()
+            checkEq("[PERF-019] 20 steady-state inspectPreImportUndo calls execute 0 disk reads", readsAfterPrime, readsAfter20)
+
+            // File modification (size/mtime change) MUST immediately invalidate cache and re-read!
+            val undoFile = File(filesDir, "pre_import_undo.json")
+            val s1 = LauncherState(
+                appearance = AppearanceState(homeMode = HomeMode.DOCK, dimPercent = 44),
+                features = FeatureState(webRemote = WebRemoteConfig(enabled = false, port = 9012))
+            )
+            undoFile.writeText(SettingsBackupCodec.encode(s1) + "\n", Charsets.UTF_8)
+            undoFile.setLastModified(undoFile.lastModified() + 5_000L)
+            val mutatedPair = inspectM.invoke(SettingsBackupCodec, ctx) as Pair<*, *>
+            val mutatedWr = mutatedPair.second as? WebRemoteConfig
+            val readsAfterMut = (readCounterField.get(SettingsBackupCodec) as AtomicInteger).get()
+            check("[PERF-019] mutated undo file invalidated cache (reads=${readsAfterMut - readsAfter20}) & updated port=9012",
+                readsAfterMut == readsAfter20 + 1 && mutatedWr?.port == 9012 && mutatedWr.enabled == false)
+
+            // Deletion MUST immediately invalidate cache!
+            Files.deleteIfExists(undoFile.toPath())
+            val afterDel = inspectM.invoke(SettingsBackupCodec, ctx) as Pair<*, *>
+            checkEq("[PERF-019] deleted undo file immediately reports available=false", false, afterDel.first)
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42FeatQw04LauncherStoreSolarPersistence() {
+        val sp = CommitTrackingPrefs()
+        val store = LauncherStore(sp, null)
+        val solarNight = NightConfig(
+            mode = NightMode.AUTO,
+            startHour = 22,
+            endHour = 7,
+            nightDimPercent = 62,
+            useSunSchedule = true,
+            sunriseMin = 8 * 60 + 47,
+            sunsetMin = 15 * 60 + 58
+        )
+        store.updateFeatures { it.copy(night = solarNight) }
+
+        // Cold-boot reload from same SharedPreferences MUST preserve useSunSchedule, sunriseMin, sunsetMin!
+        val coldReloaded = LauncherStore(sp, null).readState().features.night
+        checkEq("[FEAT-QW-04] cold-boot reloaded useSunSchedule == true", true, coldReloaded.useSunSchedule)
+        checkEq("[FEAT-QW-04] cold-boot reloaded sunriseMin == 527", 8 * 60 + 47, coldReloaded.sunriseMin)
+        checkEq("[FEAT-QW-04] cold-boot reloaded sunsetMin == 958", 15 * 60 + 58, coldReloaded.sunsetMin)
+        checkEq("[FEAT-QW-04] cold-boot NightSchedule active at 16:05", true, NightSchedule.isNightActive(16, 5, coldReloaded))
+        checkEq("[FEAT-QW-04] cold-boot NightSchedule inactive at 09:00", false, NightSchedule.isNightActive(9, 0, coldReloaded))
+
+        // Invalid or degenerate sunriseMin == sunsetMin normalizes solar mins to UNSET (-1) while keeping useSunSchedule=true
+        store.updateFeatures {
+            it.copy(night = it.night.copy(useSunSchedule = true, sunriseMin = 600, sunsetMin = 600))
+        }
+        val normReloaded = LauncherStore(sp, null).readState().features.night
+        checkEq("[FEAT-QW-04] degenerate sunrise==sunset keeps useSunSchedule=true", true, normReloaded.useSunSchedule)
+        checkEq("[FEAT-QW-04] degenerate sunrise==sunset resets hasSolarWindow=false", false, normReloaded.hasSolarWindow)
+    }
+
+    private fun testW5Qa52001AtomicUndoPromotionAndCommitRollback() {
+        val tmp = Files.createTempDirectory("cc7_w5_qa52_001_").toFile()
+        try {
+            val sp = CommitTrackingPrefs()
+            val store = LauncherStore(sp, null)
+            val s0 = LauncherState(
+                appearance = AppearanceState(homeMode = HomeMode.DOCK, dimPercent = 14),
+                features = FeatureState(webRemote = WebRemoteConfig(enabled = true, port = 8421))
+            )
+            val s1 = LauncherState(
+                appearance = AppearanceState(homeMode = HomeMode.DOCK, dimPercent = 33),
+                features = FeatureState(webRemote = WebRemoteConfig(enabled = true, port = 8421))
+            )
+            val s2 = LauncherState(
+                appearance = AppearanceState(homeMode = HomeMode.GRID, dimPercent = 67),
+                features = FeatureState(webRemote = WebRemoteConfig(enabled = false, port = 9123))
+            )
+            store.updateAppearance { s0.appearance }
+            store.updateFeatures { s0.features }
+
+            val undoFile = File(tmp, "pre_import_undo.json")
+            val r1 = SettingsBackupCodec.applyImportedJsonDetailed(store, SettingsBackupCodec.encode(s1), undoFile)
+            checkEq("[W5-QA52-001] initial S0->S1 import applied", SettingsBackupCodec.ImportStatus.APPLIED, r1.status)
+            checkEq("[W5-QA52-001] store holds S1 dimPercent=33", 33, store.readState().appearance.dimPercent)
+
+            // 1) Promotion failure in finalizeStage MUST NOT leave S2 committed in SharedPreferences!
+            val commitsBeforeFail = sp.commitCount
+            val (codeFail, beforeFail, afterFail) = store.replaceStateIfChanged(
+                resolveCandidate = { s2 },
+                syncCommit = true,
+                stageBeforeCommit = { _ -> { _, promote -> !promote } }
+            )
+            checkEq("[W5-QA52-001] failed undo promotion returns -2", -2, codeFail)
+            checkEq("[W5-QA52-001] before==after==S1 on failed promotion", 33 to 33, beforeFail.appearance.dimPercent to afterFail.appearance.dimPercent)
+            checkEq("[W5-QA52-001] live store stays at S1 (dimPercent=33, mode=DOCK)",
+                HomeMode.DOCK to 33, store.readState().appearance.homeMode to store.readState().appearance.dimPercent)
+            checkEq("[W5-QA52-001] cold-reloaded SharedPreferences stays at S1 (0 partial commits)",
+                33 to commitsBeforeFail, LauncherStore(sp, null).readState().appearance.dimPercent to sp.commitCount)
+
+            // 2) Concurrent UI mutation during stageBeforeCommit fsync + undo target failure (directory obstruction)
+            // MUST NOT overwrite live S1' in SharedPreferences!
+            val dirTarget = File(tmp, "blocked_dir_undo.json")
+            val s2Json = SettingsBackupCodec.encode(s2)
+            val origStage = SettingsBackupCodec.javaClass.getDeclaredMethod(
+                "stagePreImportUndoToFile", File::class.java, LauncherState::class.java, Path::class.java
+            ).apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val stagedClosure = origStage.invoke(SettingsBackupCodec, dirTarget, s1, tmp.toPath()) as ((LauncherState, Boolean) -> Boolean)
+            // Concurrent UI mutation changes dimPercent 33 -> 41 while dirTarget becomes a non-replaceable directory
+            store.updateAppearance { it.copy(dimPercent = 41) }
+            Files.createDirectories(dirTarget.toPath())
+            File(dirTarget, "pin_non_empty.txt").writeText("keep", Charsets.UTF_8)
+            val (codeRace, _, _) = store.replaceStateIfChanged(
+                resolveCandidate = { s2 },
+                syncCommit = true,
+                stageBeforeCommit = { _ -> stagedClosure }
+            )
+            checkEq("[W5-QA52-001] concurrent race + undo save failure returns -2", -2, codeRace)
+            checkEq("[W5-QA52-001] SharedPreferences preserves concurrent S1' dimPercent=41",
+                41, LauncherStore(sp, null).readState().appearance.dimPercent)
+            dirTarget.deleteRecursively()
+
+            // 3) Commit failure AFTER undo promotion MUST restore previous pre_import_undo.json (S0, dimPercent=14)!
+            store.updateAppearance { it.copy(dimPercent = 33) }
+            sp.failCommitReturnFalse = true
+            val rCommitFail = try {
+                SettingsBackupCodec.applyImportedJsonDetailed(store, s2Json, undoFile)
+            } finally {
+                sp.failCommitReturnFalse = false
+            }
+            checkEq("[W5-QA52-001] commit failure returns UNDO_WRITE_FAILED with commitFailed=true",
+                SettingsBackupCodec.ImportStatus.UNDO_WRITE_FAILED to true, rCommitFail.status to rCommitFail.commitFailed)
+            checkEq("[W5-QA52-001] store remains at S1 dimPercent=33 after commit failure",
+                33, LauncherStore(sp, null).readState().appearance.dimPercent)
+            val restoredUndoJson = undoFile.readText(Charsets.UTF_8)
+            val parsedUndo = MiniJson.parseObject(restoredUndoJson)
+            val decodedUndo = if (parsedUndo != null) com.will.ambienthome.model.BackupSchemaCodec.decodeParsed(parsedUndo, LauncherState()) else null
+            checkEq("[W5-QA52-001] pre_import_undo.json rolled back to prior S0 (dimPercent=14)",
+                14, decodedUndo?.appearance?.dimPercent)
+
+            // 4) Commit failure when NO prior undo file existed MUST remove the promoted undo file cleanly!
+            val freshUndo = File(tmp, "fresh_no_prior_undo.json")
+            sp.failCommitReturnFalse = true
+            val rFreshFail = try {
+                SettingsBackupCodec.applyImportedJsonDetailed(store, s2Json, freshUndo)
+            } finally {
+                sp.failCommitReturnFalse = false
+            }
+            checkEq("[W5-QA52-001] fresh commit failure cleans promoted undo file",
+                true, rFreshFail.commitFailed && !freshUndo.exists())
+        } finally {
+            tmp.deleteRecursively()
         }
     }
 }

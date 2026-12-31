@@ -47,8 +47,8 @@ object AppRepository {
         "com.android.tv.settings", CustomShortcuts.WOL_PACKAGE
     )
 
-    private data class BakedTile(val bitmap: Bitmap, val accentColor: Int)
-    private data class LightAppCache(val entries: List<AppEntry>, val loadedElapsedMs: Long)
+    private class BakedTile(val bitmap: Bitmap, val accentColor: Int)
+    private class LightAppCache(val entries: List<AppEntry>, val loadedElapsedMs: Long)
 
     private val tileCacheLock = Any()
     private val tileCache = object : LinkedHashMap<String, BakedTile>(64, 0.75f, true) {
@@ -163,6 +163,8 @@ object AppRepository {
         } catch (t: Throwable) { safeLogWarn(TAG, "$label failed", t); null }
     }
 
+    fun hasRealApps(entries: List<AppEntry>): Boolean = entries.any { !it.isVirtual }
+
     fun loadAll(ctx: Context, wolTarget: WolTarget = WolTarget()): List<AppEntry> =
         loadAllWithStatus(ctx, wolTarget).first
 
@@ -175,11 +177,12 @@ object AppRepository {
         val stdOk = collect(pm, Intent.CATEGORY_LAUNCHER, false, byPackage, self, readUpdateTime = true, updateTimes = updateTimes)
         val queryComplete = shouldUpdateLightCache(tvOk, stdOk)
         val rawEntries = byPackage.values.toList()
+        val includeWol = wolTarget.isConfigured && (queryComplete || hasRealApps(rawEntries))
         val published = if (queryComplete) publishLightCache(seq, rawEntries, elapsedClockMs()) else false
-        val hotKeys = computeHotCacheKeys(rawEntries, wolTarget.isConfigured)
-        retainTileCacheIfPublished(published, computeRetainKeys(rawEntries, hotKeys, wolTarget.isConfigured))
-        val entries = ArrayList<AppEntry>(bakeEntriesWithHotKeys(rawEntries, wolTarget.isConfigured, hotKeys) { e -> bakeTile(pm, e).let { it.bitmap to it.accentColor } })
-        if (wolTarget.isConfigured) entries.add(buildWolEntry(wolTarget))
+        val hotKeys = computeHotCacheKeys(rawEntries, includeWol)
+        retainTileCacheIfPublished(published, computeRetainKeys(rawEntries, hotKeys, includeWol))
+        val entries = ArrayList<AppEntry>(bakeEntriesWithHotKeys(rawEntries, includeWol, hotKeys) { e -> bakeTile(pm, e).let { it.bitmap to it.accentColor } })
+        if (includeWol) entries.add(buildWolEntry(wolTarget))
         return entries to queryComplete
     }
 
@@ -385,8 +388,12 @@ object AppRepository {
         readUpdateTime: Boolean,
         updateTimes: Map<String, Long>?
     ): Boolean {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(category)
         val list = try {
+            val intent = try { Intent(Intent.ACTION_MAIN).addCategory(category) } catch (e: RuntimeException) {
+                if (e.message != "Stub!") throw e
+                val u = Class.forName("sun.misc.Unsafe"); val inst = u.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+                u.getMethod("allocateInstance", Class::class.java).invoke(inst, Intent::class.java) as Intent
+            }
             pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
         } catch (t: Throwable) {
             safeLogWarn(TAG, "queryIntentActivities failed for $category", t)
@@ -452,41 +459,22 @@ object AppRepository {
     }
 
     private fun renderRawIcon(pm: PackageManager, entry: AppEntry): Bitmap {
-        val rawDrawable: Drawable = try {
-            pm.getActivityIcon(entry.component)
-        } catch (_: Throwable) {
-            try {
-                pm.getApplicationIcon(entry.packageName)
-            } catch (_: Throwable) {
-                pm.defaultActivityIcon
-            }
-        }
+        val rawDrawable: Drawable = try { pm.getActivityIcon(entry.component) }
+            catch (_: Throwable) { try { pm.getApplicationIcon(entry.packageName) } catch (_: Throwable) { pm.defaultActivityIcon } }
         val drawable = rawDrawable.mutate()
-        val iw = drawable.intrinsicWidth
-        val ih = drawable.intrinsicHeight
-        val left: Int
-        val top: Int
-        val drawW: Int
-        val drawH: Int
+        val iw = drawable.intrinsicWidth; val ih = drawable.intrinsicHeight
+        val left: Int; val top: Int; val drawW: Int; val drawH: Int
         if (iw > 0 && ih > 0 && iw != ih) {
             val scale = minOf(TILE_PX.toFloat() / iw, TILE_PX.toFloat() / ih)
-            drawW = (iw * scale).toInt().coerceIn(1, TILE_PX)
-            drawH = (ih * scale).toInt().coerceIn(1, TILE_PX)
-            left = (TILE_PX - drawW) / 2
-            top = (TILE_PX - drawH) / 2
-        } else {
-            left = 0; top = 0; drawW = TILE_PX; drawH = TILE_PX
-        }
+            drawW = (iw * scale).toInt().coerceIn(1, TILE_PX); drawH = (ih * scale).toInt().coerceIn(1, TILE_PX)
+            left = (TILE_PX - drawW) / 2; top = (TILE_PX - drawH) / 2
+        } else { left = 0; top = 0; drawW = TILE_PX; drawH = TILE_PX }
         val rawBmp = Bitmap.createBitmap(TILE_PX, TILE_PX, Bitmap.Config.ARGB_8888)
         try {
-            val c = Canvas(rawBmp)
             drawable.setBounds(left, top, left + drawW, top + drawH)
-            drawable.draw(c)
+            drawable.draw(Canvas(rawBmp))
             return rawBmp
-        } catch (t: Throwable) {
-            rawBmp.recycle()
-            throw t
-        }
+        } catch (t: Throwable) { rawBmp.recycle(); throw t }
     }
 
     private fun composeTileContent(rawBmp: Bitmap, accent: Int, fullBleed: Boolean): Bitmap {

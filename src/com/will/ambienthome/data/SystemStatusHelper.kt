@@ -39,7 +39,7 @@ object SystemStatusHelper {
 
     data class ExactDisplayMode(val width: Int, val height: Int, val refreshRate: Float, val refreshRateStr: String, val fps: Int)
     internal data class NetworkCandidate(val isActive: Boolean, val hasWifi: Boolean, val hasEthernet: Boolean, val isVpn: Boolean, val hasNotVpn: Boolean, val ipv4Addresses: List<String> = emptyList(), val interfaceName: String = "")
-    internal data class LocalIfaceSnapshot(val name: String, val isUp: Boolean, val isLoopback: Boolean, val isPointToPoint: Boolean, val ipv4Addresses: List<String>)
+    internal class LocalIfaceSnapshot(val name: String, val isUp: Boolean, val isLoopback: Boolean, val isPointToPoint: Boolean, val ipv4Addresses: List<String>)
 
     private val torrCacheLock = Any()
     private val torrProbeLock = Any()
@@ -49,7 +49,7 @@ object SystemStatusHelper {
     private var torrCacheEpoch: Long = 0L
     @Volatile internal var elapsedClockMs: () -> Long = { safeElapsedMs() }
 
-    private data class WifiMeta(val ssid: String = "", val rssi: Int = -127, val linkSpeedMbps: Int = 0)
+    private class WifiMeta(val ssid: String = "", val rssi: Int = -127, val linkSpeedMbps: Int = 0)
 
     @Suppress("DEPRECATION")
     fun readSystemStatus(ctx: Context): SystemStatus {

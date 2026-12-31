@@ -9,7 +9,7 @@
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<title>Ambient Home 3.2.1 — Web-пульт</title>
+<title>Ambient Home 3.2.2 — Web-пульт</title>
 <style>
 :root{color-scheme:dark;--bg:#090d14;--card:#121926;--card-top:#172133;--card2:#0e1522;--btn:#1a2436;--btn-top:#223047;--btn2:#233149;--btn-hv:#24344e;--acc:#7fd8a0;--acc-bg:rgba(127,216,160,.18);--acc-bg-soft:rgba(127,216,160,.1);--bd-acc:rgba(127,216,160,.62);--warn:#fbbf24;--err:#f87171;--txt:#f3f6fb;--mut:#9cb0c9;--ph:#8fa3be;--bd-surface:rgba(255,255,255,.18);--bd-control:rgba(255,255,255,.46);--bd:var(--bd-control);--glint:rgba(255,255,255,.09);--track-unfilled:#576f94;--glass-bg:rgba(15,22,35,.82);--toast-bg:rgba(22,31,48,.92)}
 html.night-cinema{--bg:#0b0807;--card:#16110e;--card-top:#1e1712;--card2:#110d0a;--btn:#211a15;--btn-top:#2a211b;--btn2:#31261f;--btn-hv:#2e241d;--acc:#f3b868;--acc-bg:rgba(243,184,104,.2);--acc-bg-soft:rgba(243,184,104,.12);--bd-acc:rgba(243,184,104,.65);--txt:#f6ede3;--mut:#b8a391;--ph:#a7927f;--bd-surface:rgba(255,235,210,.2);--bd-control:rgba(255,235,210,.46);--glint:rgba(255,230,196,.1);--track-unfilled:#806c59;--glass-bg:rgba(22,17,14,.84);--toast-bg:rgba(28,21,16,.94)}
@@ -132,13 +132,13 @@ input[type=range]::-moz-range-thumb{width:1.25rem;height:1.25rem;border-radius:5
 .touchpad.edge-ok{box-shadow:inset 0 0 18px var(--bd-acc)}
 .pad-ghost{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:2rem;font-weight:700;color:var(--acc);opacity:0;pointer-events:none;transition:opacity .18s}
 .pad-ghost.show{opacity:.92}
-.nav3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
-.nav3 button{padding:.625rem .375rem;min-width:0;font-size:.875rem}
+.nav3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,4.75rem),1fr));gap:.5rem}
+.nav3 button{padding:.625rem .375rem;min-width:0;font-size:.875rem;white-space:normal;overflow-wrap:anywhere}
 .kbd-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}
 #kbdToggle{min-block-size:2.75rem;padding:.375rem .75rem;font-size:.8125rem}
 @media (pointer:coarse){body:not(.kbd-used) .kbd-bar,body:not(.kbd-used) #kbdToggle{display:none!important}}
-.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
-.grid2 button{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9.25rem),1fr));gap:.5rem}
+.grid2 button{min-width:0;white-space:normal;overflow-wrap:anywhere}
 .grid6{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-template-columns:repeat(auto-fit,minmax(min(100%,2.75rem),1fr));gap:.375rem}
 .grid6 button{min-width:0;min-block-size:2.75rem;padding:.5rem .25rem;font-size:1.125rem}
 @media (max-width:400px){.grid6{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-columns:repeat(auto-fit,minmax(min(100%,max(2.75rem,30%)),1fr))}}
@@ -154,8 +154,8 @@ input[type=range]::-moz-range-thumb{width:1.25rem;height:1.25rem;border-radius:5
 #wpListRefreshBtn{min-block-size:2.75rem;padding:.375rem .75rem;font-size:.8125rem}
 #usbRow button{max-width:100%;min-width:0;overflow-wrap:anywhere;white-space:normal;text-align:left}
 .apps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.5rem}
-.app-item{display:flex;gap:.375rem;align-items:center;min-width:0;content-visibility:auto;contain-intrinsic-size:auto 3rem}
-.app-item .launch{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app-item{display:flex;flex-wrap:wrap;gap:.375rem;align-items:center;min-width:0;content-visibility:auto;contain-intrinsic-size:auto 3rem}
+.app-item .launch{flex:1 1 8rem;min-width:0;text-align:left;white-space:normal;overflow-wrap:anywhere}
 .app-item .info-btn{min-width:2.75rem;min-block-size:2.75rem;padding:.5rem;font-size:.9375rem;flex-shrink:0}
 .app-item .kill{min-width:2.75rem;min-block-size:2.75rem;padding:.5rem;font-size:.875rem;flex-shrink:0;background:rgba(248,113,113,.14);border-color:rgba(248,113,113,.78);color:#fecaca}
 .dock-row{display:flex;flex-wrap:wrap;align-items:center;gap:.375rem;padding:.375rem .5rem;border-radius:.75rem;background:var(--card2);border:1px solid var(--bd-surface);margin-bottom:.375rem;content-visibility:auto;contain-intrinsic-size:auto 3rem}
@@ -169,9 +169,27 @@ input[type=range]::-moz-range-thumb{width:1.25rem;height:1.25rem;border-radius:5
 .auto-snippets > summary{cursor:pointer;color:var(--mut);font-size:.8125rem;min-block-size:2.75rem;display:inline-flex;align-items:center}
 .snip-box{margin-top:.5rem;padding:.5rem;border-radius:.75rem;background:var(--card2);border:1px solid var(--bd-surface)}
 pre.snip{margin:.375rem 0 0;padding:.5rem;border-radius:.5rem;background:#080c13;color:#bfead0;font-size:.75rem;overflow-x:auto;white-space:pre-wrap;word-break:break-word}
-.mob-nav{position:fixed;left:calc(.75rem + env(safe-area-inset-left,0px));right:calc(.75rem + env(safe-area-inset-right,0px));bottom:calc(.5rem + env(safe-area-inset-bottom,0px));max-width:63.5rem;margin:0 auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.375rem;padding:.5rem;background:rgba(18,25,38,.96);border:1px solid var(--bd-surface);border-radius:1rem;z-index:40;box-shadow:inset 0 1px 0 var(--glint),0 -4px 18px rgba(0,0,0,.45)}
-.mob-nav button{min-width:0;min-block-size:2.75rem;padding:.375rem .25rem;font-size:.8125rem;border-radius:.625rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mob-nav{position:fixed;left:calc(.75rem + env(safe-area-inset-left,0px));right:calc(.75rem + env(safe-area-inset-right,0px));bottom:calc(.5rem + env(safe-area-inset-bottom,0px));max-width:63.5rem;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,4.25rem),1fr));gap:.375rem;padding:.5rem;background:rgba(18,25,38,.96);border:1px solid var(--bd-surface);border-radius:1rem;z-index:40;box-shadow:inset 0 1px 0 var(--glint),0 -4px 18px rgba(0,0,0,.45)}
+.mob-nav button{min-width:0;min-block-size:2.75rem;padding:.375rem .25rem;font-size:.8125rem;border-radius:.625rem;white-space:normal;overflow-wrap:anywhere;line-height:1.18}
 .mob-nav button.active{background:var(--acc-bg);border-color:var(--bd-acc);color:var(--acc)}
+.tel-head{display:flex;align-items:center;gap:.5rem;min-width:0;max-width:100%}
+.tel-details{flex:1;min-width:0;max-width:100%}
+.tel-details > summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:.375rem;flex-wrap:wrap;min-width:0;max-width:100%;min-block-size:2.75rem;padding:.125rem 0}
+.tel-details > summary::-webkit-details-marker{display:none}
+.tel-details > summary::after{content:'▾';color:var(--mut);font-size:.8125rem;flex-shrink:0}
+.tel-details[open] > summary::after{content:'▴'}
+.tel-sum-chip{font-size:.75rem;color:var(--acc);font-variant-numeric:tabular-nums;white-space:normal;overflow-wrap:anywhere}
+.mob-quick-media{display:none;padding:.5rem .625rem;margin-bottom:.625rem}
+.mob-quick-media .row{justify-content:space-between;flex-wrap:wrap;gap:.375rem}
+.mob-quick-media button{flex:1 1 2.75rem;min-width:2.75rem;min-block-size:2.75rem;padding:.375rem .5rem}
+.fav-strip{padding:.5rem .75rem}
+.fav-strip-row{display:flex;align-items:center;gap:.375rem;overflow-x:auto;padding-bottom:.125rem;scrollbar-width:thin}
+.fav-chip{flex:0 0 auto;min-block-size:2.75rem;padding:.375rem .75rem;border-radius:999px;font-size:.8125rem;white-space:nowrap}
+#weatherCredit a{color:var(--acc);text-decoration:underline}
+.diff-box{margin:.5rem 0 0;padding:.5rem .625rem;border-radius:.625rem;background:var(--card2);border:1px solid var(--bd-surface);font-size:.8125rem;max-height:11rem;overflow-y:auto}
+.diff-line{margin:.1875rem 0;font-variant-numeric:tabular-nums}
+@media (max-width:899px){#appHeader h1{flex-wrap:nowrap;font-size:1.05rem}#appHeader .brand-sub{display:none}#appHeader h1 > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#appHeader #badge{flex-shrink:0;white-space:nowrap}#telCard{padding:.5rem .75rem;margin-bottom:.5rem}.mob-quick-media{display:block}}
+@media (max-width:24rem){#appHeader h1{flex-wrap:wrap}#appHeader h1 > span:first-child,#appHeader #badge{white-space:normal}}
 .is-unconfigured{border-style:dashed;color:var(--mut)}
 #textInput,#wpFile{flex:1}
 @media (max-width:480px){#textInput,#wpFile{flex:1 0 100%}.mob-nav{gap:.25rem;padding:.375rem}.mob-nav button{font-size:.75rem;padding:.375rem .125rem}}
@@ -203,7 +221,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
 </head>
 <body>
 <header id="appHeader">
-  <h1><span>Ambient Home 3.2.1</span><span class="brand-sub">Web-пульт</span><span class="tag" id="badge">LAN</span></h1>
+  <h1><span>Ambient Home 3.2.2</span><span class="brand-sub">Web-пульт</span><span class="tag" id="badge">LAN</span></h1>
 </header>
 
 <main id="appMain">
@@ -223,13 +241,24 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
 
 <div id="appWrap" class="hidden">
   <div class="card" id="telCard">
-    <div class="row" style="justify-content:space-between;margin-bottom:.25rem">
-      <strong id="telNet">Сеть: —</strong>
+    <div class="tel-head">
+      <details id="telDetails" class="tel-details" open>
+        <summary id="telSummary"><strong id="telNet">Сеть: —</strong><span id="telSumChip" class="tel-sum-chip"></span></summary>
+        <div class="pill-row" id="telHw"><span class="mut">Телеметрия загружается…</span></div>
+        <div class="mut" id="telMeta" style="margin-top:.5rem"></div>
+        <div class="mut" id="telFresh" style="margin-top:.25rem;font-variant-numeric:tabular-nums"></div>
+      </details>
       <button id="refreshBtn" type="button" aria-label="Обновить статус" title="Обновить статус"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></span></button>
     </div>
-    <div class="pill-row" id="telHw"><span class="mut">Телеметрия загружается…</span></div>
-    <div class="mut" id="telMeta" style="margin-top:.5rem"></div>
-    <div class="mut" id="telFresh" style="margin-top:.25rem;font-variant-numeric:tabular-nums"></div>
+  </div>
+
+  <div class="card mob-quick-media" id="mobQuickMedia" role="region" aria-label="Быстрая громкость и воспроизведение">
+    <div class="row">
+      <button id="mobVolDownBtn" type="button" aria-label="Тише (быстро)"><span aria-hidden="true">−</span></button>
+      <button id="mobMuteBtn" type="button" aria-pressed="false" aria-label="Звук вкл/выкл"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg></span></button>
+      <button id="mobVolUpBtn" type="button" aria-label="Громче (быстро)"><span aria-hidden="true">+</span></button>
+      <button id="mobPlayPauseBtn" type="button" class="primary" aria-label="Воспроизведение или пауза (быстро)"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><polygon points="5 4 14 12 5 20 5 4"/><line x1="17" y1="5" x2="17" y2="19"/><line x1="21" y1="5" x2="21" y2="19"/></svg></span></button>
+    </div>
   </div>
 
   <div class="card offline-banner hidden" id="offlineBanner">
@@ -258,7 +287,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       </button>
       <button id="npToggleBtn" type="button" class="np-toggle primary" aria-label="Пауза" title="Пауза"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg></span></button>
     </div>
-  </div>
+  </div><div class="card fav-strip hidden" id="favStrip" role="region" aria-label="Избранные приложения"><div class="fav-strip-row" id="favStripRow"></div></div>
 
   <details id="dpadDetails" class="root-wrap" open>
     <summary>Навигация D-pad / Touchpad (нужен root-мост)</summary>
@@ -299,12 +328,23 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       <h2>Громкость и медиа</h2>
       <span class="tag">без root</span>
     </div>
-    <div class="row vol-row" style="margin-bottom:.625rem">
+    <div class="row vol-row" style="margin-bottom:.5rem">
       <button id="muteBtn" type="button" aria-pressed="false" aria-label="Отключить звук"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></span></button>
       <button id="volDownBtn" class="vol-step" type="button" aria-label="Тише"><span aria-hidden="true">−</span></button>
       <input id="volSlider" type="range" min="0" max="15" value="0" aria-label="Громкость ТВ" aria-valuetext="0 из 15">
       <button id="volUpBtn" class="vol-step" type="button" aria-label="Громче"><span aria-hidden="true">+</span></button>
       <span id="volVal" class="vol-val">0/15</span>
+    </div>
+    <div class="row" style="margin-bottom:.625rem">
+      <div class="chip-row" style="margin:0" role="group" aria-label="Громкость в процентах">
+        <button type="button" class="chip" data-vol-pct="0">0%</button>
+        <button type="button" class="chip" data-vol-pct="25">25%</button>
+        <button type="button" class="chip" data-vol-pct="50">50%</button>
+        <button type="button" class="chip" data-vol-pct="75">75%</button>
+        <button type="button" class="chip" data-vol-pct="100">100%</button>
+      </div>
+      <input id="volPctIn" type="number" min="0" max="100" placeholder="0–100%" aria-label="Громкость в процентах (0–100)" style="flex:1 1 5.25rem;min-width:min(100%,5.25rem)">
+      <button id="volPctBtn" type="button" aria-label="Задать громкость в процентах">%</button>
     </div>
     <div class="grid6">
       <button type="button" data-act="media_prev" aria-label="Предыдущий трек"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg></span></button>
@@ -381,6 +421,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       <button type="button" data-act="next_wallpaper"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><polyline points="9 18 15 12 9 6"/></svg></span><span> След. обои</span></button>
       <button type="button" data-act="ambient_now"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg></span><span> Заставка</span></button>
       <button type="button" data-act="audio_blackout"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="8"/><line x1="4" y1="4" x2="20" y2="20"/></svg></span><span> Тёмный экран</span></button>
+      <button type="button" id="oledBlackoutBtn"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="9"/><line x1="5" y1="12" x2="19" y2="12"/></svg></span><span> OLED Blackout</span></button>
       <button type="button" id="wolBtn"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span><span> Включить ПК</span></button>
       <button type="button" data-act="open_android_settings"><span aria-hidden="true"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span> Настройки ТВ</span></button>
     </div>
@@ -442,6 +483,32 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         <option value="GRADIENT">Тёмный градиент</option>
         <option value="ONLINE_DAILY">Фото дня (онлайн)</option>
       </select>
+      <button type="button" id="wpRefreshDailyBtn">Обновить Фото дня</button>
+    </div>
+    <div class="row" style="margin-bottom:.5rem">
+      <select id="wpIntervalSel" aria-label="Интервал смены обоев">
+        <option value="0">Смена обоев: Выкл</option>
+        <option value="1">Смена обоев: 1 мин</option>
+        <option value="2">Смена обоев: 2 мин</option>
+        <option value="5">Смена обоев: 5 мин</option>
+        <option value="10">Смена обоев: 10 мин</option>
+        <option value="15">Смена обоев: 15 мин</option>
+        <option value="30">Смена обоев: 30 мин</option>
+        <option value="60">Смена обоев: 1 ч</option>
+        <option value="120">Смена обоев: 2 ч</option>
+        <option value="240">Смена обоев: 4 ч</option>
+        <option value="360">Смена обоев: 6 ч</option>
+        <option value="720">Смена обоев: 12 ч</option>
+        <option value="1440">Смена обоев: 24 ч</option>
+      </select>
+      <select id="dimPercentSel" aria-label="Затемнение обоев днём">
+        <option value="0">Затемнение днём: 0%</option>
+        <option value="15">Затемнение днём: 15%</option>
+        <option value="22">Затемнение днём: 22%</option>
+        <option value="35">Затемнение днём: 35%</option>
+        <option value="50">Затемнение днём: 50%</option>
+        <option value="70">Затемнение днём: 70%</option>
+      </select>
     </div>
     <label class="chk-row" style="margin-bottom:.375rem">
       <input id="wpLockChk" type="checkbox">
@@ -488,7 +555,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       <input id="cityIn" type="text" placeholder="Например: Москва" aria-label="Город погоды">
       <button id="saveCityBtn" class="save-btn" type="button" aria-label="Сохранить город погоды">Сохранить</button>
     </div>
-    <div id="weatherCredit" class="mut" style="margin:-.25rem 0 .5rem;font-size:.75rem">Weather data by Open-Meteo.com (CC BY 4.0)</div>
+    <div id="weatherCredit" class="mut" style="margin:-.25rem 0 .5rem;font-size:.75rem"><span>Weather data by&#160;</span><a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo.com</a><span>&#160;(</span><a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a><span>) · Free API строго для некоммерческого использования (&lt;10 000 запросов/день)</span></div>
     <label class="fld-lbl" for="macIn">MAC ПК</label>
     <div class="row" style="margin-bottom:.5rem">
       <input id="macIn" type="text" placeholder="AA:BB:CC:DD:EE:FF" aria-label="MAC ПК — для Wake-on-LAN">
@@ -499,7 +566,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       <input id="wolNameIn" type="text" maxlength="32" placeholder="Имя ПК для Wake-on-LAN" aria-label="Имя ПК (WOL) — для Wake-on-LAN">
       <button id="saveWolNameBtn" class="save-btn" type="button" aria-label="Сохранить имя ПК">Сохранить</button>
     </div>
-    <label class="fld-lbl" for="clockStyleSel">Стиль часов заставки</label>
+    <label class="fld-lbl" for="clockStyleSel">Стиль часов и таймер заставки</label>
     <div class="row" style="margin-bottom:.5rem">
       <select id="clockStyleSel" aria-label="Стиль часов заставки">
         <option value="THIN">Часы: Тонкие</option>
@@ -507,6 +574,45 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         <option value="MINIMAL">Часы: Минимал</option>
         <option value="ANALOG">Часы: Аналоговые</option>
       </select>
+      <select id="ambientTimeoutSel" aria-label="Таймер автозапуска заставки">
+        <option value="0">Заставка: Выкл</option>
+        <option value="1">Заставка: 1 мин</option>
+        <option value="2">Заставка: 2 мин</option>
+        <option value="3">Заставка: 3 мин</option>
+        <option value="5">Заставка: 5 мин</option>
+        <option value="10">Заставка: 10 мин</option>
+        <option value="15">Заставка: 15 мин</option>
+        <option value="30">Заставка: 30 мин</option>
+        <option value="60">Заставка: 60 мин</option>
+      </select>
+    </div>
+    <div class="row" style="margin-bottom:.5rem">
+      <label class="chk-row">
+        <input id="showClockChk" type="checkbox" checked>
+        <span>Часы на главном экране</span>
+      </label>
+      <label class="chk-row">
+        <input id="dockPinnedOnlyChk" type="checkbox">
+        <span>Только избранные в доке</span>
+      </label>
+    </div>
+    <label class="fld-lbl" for="nightDimSel">Ночное затемнение и расписание</label>
+    <div class="row" style="margin-bottom:.375rem">
+      <select id="nightDimSel" aria-label="Ночное затемнение экрана">
+        <option value="30">Ночное затемнение: 30%</option>
+        <option value="40">Ночное затемнение: 40%</option>
+        <option value="50">Ночное затемнение: 50%</option>
+        <option value="55">Ночное затемнение: 55%</option>
+        <option value="68">Ночное затемнение: 68%</option>
+        <option value="82">Ночное затемнение: 82%</option>
+      </select>
+    </div>
+    <div class="row" style="margin-bottom:.375rem;justify-content:space-between">
+      <label class="chk-row">
+        <input id="nightSunChk" type="checkbox">
+        <span>По закату / рассвету</span>
+      </label>
+      <span id="nightSunStatus" class="mut"></span>
     </div>
     <label class="fld-lbl" for="nightStartIn">Ночной режим (часы, с / до)</label>
     <div class="row" style="margin-bottom:.5rem">
@@ -518,22 +624,22 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       <summary>Автоматизация (Home Assistant / MacroDroid / curl)</summary>
       <div class="snip-box">
         <div class="row" style="justify-content:space-between"><strong>curl</strong><button type="button" class="copy-snip" data-snip="curl" aria-label="Копировать curl-команду">Копировать</button></div>
-        <pre class="snip" id="snipCurl">curl -X POST http://&lt;TV-IP&gt;:8765/api/action -H "X-Auth-Token: &lt;PIN&gt;" -H "Content-Type: application/json" -d '{"action":"night_toggle"}'</pre>
+        <pre class="snip" id="snipCurl">curl -X POST http://&lt;TV-IP&gt;:8765/api/action -H "X-Auth-Token: &lt;PIN&gt;" -H "Content-Type: application/json" -d '{"action":"volume_set","percent":35}'</pre>
       </div>
       <div class="snip-box">
         <div class="row" style="justify-content:space-between"><strong>Home Assistant</strong><button type="button" class="copy-snip" data-snip="ha" aria-label="Копировать конфиг Home Assistant">Копировать</button></div>
         <pre class="snip" id="snipHa">rest_command:
-  tv_night:
+  tv_volume_pct:
     url: "http://&lt;TV-IP&gt;:8765/api/action"
     method: POST
     headers:
       X-Auth-Token: "&lt;PIN&gt;"
       Content-Type: "application/json"
-    payload: '{"action":"night_toggle"}'</pre>
+    payload: '{"action":"volume_set","percent":35}'</pre>
       </div>
       <div class="snip-box">
         <div class="row" style="justify-content:space-between"><strong>MacroDroid</strong><button type="button" class="copy-snip" data-snip="md" aria-label="Копировать рецепт MacroDroid">Копировать</button></div>
-        <pre class="snip" id="snipMd">POST http://&lt;TV-IP&gt;:8765/api/action | Header X-Auth-Token: &lt;PIN&gt; | JSON: {"action":"ambient_now"}</pre>
+        <pre class="snip" id="snipMd">POST http://&lt;TV-IP&gt;:8765/api/action | Header X-Auth-Token: &lt;PIN&gt; | JSON: {"action":"volume_set","percent":35}</pre>
       </div>
     </details>
     <div id="a2hsHint" class="a2hs-hint">
@@ -757,8 +863,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     not_found: 'Команда не найдена',
     city_not_found: 'Город не найден',
     weather_network_error: 'Нет ответа от сервера погоды — проверьте сеть на ТВ',
-    invalid_mac: 'Некорректный MAC-адрес (нужен unicast формата AA:BB:CC:DD:EE:FF)',
-    invalid_broadcast_ip: 'Некорректный широковещательный IP (например, 192.168.1.255)',
+    invalid_mac: 'Некорректный одноадресный MAC-адрес (формат AA:BB:CC:DD:EE:FF)',
+    invalid_broadcast_ip: 'Некорректный широковещательный IP (например, 192.168.50.255)',
     invalid_chunk: 'Повреждённая передача запроса (chunked) — повторите попытку',
     settings_open_failed: 'Не удалось открыть системные настройки на ТВ',
     app_not_found: 'Приложение не найдено',
@@ -773,11 +879,73 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     url_too_long: 'Ссылка слишком длинная (максимум 2048 символов)',
     open_url_failed: 'Не удалось открыть ссылку на ТВ',
     invalid_wallpaper_source: 'Некорректный источник обоев',
+    invalid_wallpaper_interval: 'Некорректный интервал смены обоев',
+    invalid_dim_percent: 'Некорректный уровень затемнения обоев',
+    invalid_night_dim: 'Некорректный уровень ночного затемнения (30–82%)',
+    invalid_ambient_timeout: 'Некорректный таймер заставки',
+    invalid_percent: 'Укажите громкость от 0 до 100%',
     invalid_home_mode: 'Некорректный режим главного экрана',
     uri_too_long: 'Слишком длинный адрес запроса',
     http_version_not_supported: 'Версия HTTP не поддерживается',
     not_implemented: 'Метод передачи не поддерживается'
   });
+  const BACKUP_SECTIONS_RU = Object.assign(Object.create(null), {
+    appearance: 'Оформление',
+    layout: 'Приложения и док',
+    night: 'Ночной режим',
+    sleep: 'Таймер сна',
+    weather: 'Погода',
+    bootAutoLaunch: 'Автозапуск',
+    wol: 'Включение ПК (WoL)',
+    webRemote: 'LAN Web-пульт'
+  });
+  const BACKUP_FIELDS_RU = Object.assign(Object.create(null), {
+    'appearance.homeMode': 'Режим главного экрана',
+    'appearance.wallpaperSource': 'Источник обоев',
+    'appearance.clockStyle': 'Стиль часов заставки',
+    'appearance.wallpaperIntervalMin': 'Интервал смены обоев',
+    'appearance.dimPercent': 'Затемнение обоев',
+    'appearance.ambientTimeoutMin': 'Таймер заставки',
+    'appearance.showClock': 'Часы на главном экране',
+    'appearance.wallpaperLocked': 'Фиксация обоев',
+    'appearance.dockPinnedOnly': 'Только избранные в доке',
+    'layout.pinnedPackages': 'Избранные приложения',
+    'layout.dockOrder': 'Порядок приложений в доке',
+    'layout.hiddenPackages': 'Скрытые приложения',
+    'night.mode': 'Ночной кино-режим',
+    'night.startHour': 'Начало ночного режима',
+    'night.endHour': 'Конец ночного режима',
+    'night.nightDimPercent': 'Ночное затемнение',
+    'night.useSunSchedule': 'Ночной режим по закату/рассвету',
+    'sleep.hdmiOff': 'Гашение HDMI по таймеру сна',
+    'weather.cityName': 'Город погоды',
+    'weather.latitude': 'Широта погоды',
+    'weather.longitude': 'Долгота погоды',
+    'bootAutoLaunch.enabled': 'Холодный автозапуск',
+    'bootAutoLaunch.packageName': 'Приложение автозапуска',
+    'wol.name': 'Имя ПК (WoL)',
+    'wol.mac': 'MAC-адрес ПК (WoL)',
+    'wol.broadcastIp': 'Широковещательный IP (WoL)',
+    'webRemote.enabled': 'Состояние LAN Web-пульта',
+    'webRemote.port': 'Порт LAN Web-пульта'
+  });
+  function isProtoKey(s){ return s === '__proto__' || s === 'prototype' || s === 'constructor' || s === 'toString' || s === 'valueOf' || s === 'hasOwnProperty'; }
+  function localizeBackupSection(k){ return (typeof k === 'string' && !isProtoKey(k)) ? (BACKUP_SECTIONS_RU[k] || '') : ''; }
+  function localizeBackupField(p){
+    if(typeof p !== 'string') return '';
+    const s = p.trim();
+    if(!s || isProtoKey(s)) return '';
+    if(BACKUP_FIELDS_RU[s]) return BACKUP_FIELDS_RU[s];
+    if(BACKUP_SECTIONS_RU[s]) return BACKUP_SECTIONS_RU[s];
+    if(/[А-Яа-яЁё]/.test(s)) return s;
+    const dot = s.indexOf('.');
+    if(dot > 0 && s.indexOf(' ') < 0){
+      const sec = s.slice(0, dot);
+      if(isProtoKey(sec)) return '';
+      if(BACKUP_SECTIONS_RU[sec]) return BACKUP_SECTIONS_RU[sec] + ' (доп. поле)';
+    }
+    return s;
+  }
   const OK_MAP = Object.assign(Object.create(null), {
     night_updated: 'Ночной режим обновлён',
     next_wallpaper: 'Обои переключены',
@@ -811,7 +979,9 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     app_info: 'Сведения о приложении открыты на ТВ',
     open_bt_settings: 'Открыты настройки Bluetooth',
     open_wifi_settings: 'Открыты настройки Wi-Fi',
-    open_android_settings: 'Открыты настройки Android'
+    open_android_settings: 'Открыты настройки Android',
+    daily_wallpaper_refreshed: 'Обновление «Фото дня» запущено',
+    refresh_daily_wallpaper: 'Обновление «Фото дня» запущено'
   });
   function ssGet(k){ try{ return (typeof sessionStorage !== 'undefined' && sessionStorage) ? (sessionStorage.getItem(k) || '') : ''; }catch(_){ return ''; } }
   function ssSet(k, v){ try{ if(typeof sessionStorage !== 'undefined' && sessionStorage) sessionStorage.setItem(k, v); }catch(_){} }
@@ -931,8 +1101,40 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
   let backupInFlight = 0;
   let backupUndoDisablesWebRemote = false;
   let backupUndoWebRemotePort = 0;
+  let backupUndoSummary = '';
+  let backupUndoSavedAtMs = 0;
   let lastWebRemotePort = 0;
   let dockOpInFlight = false;
+  let dockMutationSeq = 0;
+  const cfgKeyEpochs = Object.create(null);
+  const cfgQueues = Object.create(null);
+  let lastSavedWpInterval = 15;
+  let lastSavedDimPercent = 22;
+  let lastSavedNightDim = 55;
+  let lastSavedAmbientTimeout = 5;
+  let lastSavedDockPinnedOnly = false;
+  let lastSavedShowClock = true;
+  let lastSavedUseSun = false;
+  let wpIntervalSeq = 0, wpIntervalInFlight = 0;
+  let dimPercentSeq = 0, dimPercentInFlight = 0;
+  let nightDimSeq = 0, nightDimInFlight = 0;
+  let ambientTimeoutSeq = 0, ambientTimeoutInFlight = 0;
+  let dockPinnedOnlySeq = 0, dockPinnedOnlyInFlight = 0;
+  let showClockSeq = 0, showClockInFlight = 0;
+  let useSunSeq = 0, useSunInFlight = 0;
+  let urlPkgExpanded = false;
+  let pendingUrlPkgApps = [];
+  let lastFavSig = '';
+  let favPkgMap = new Map();
+  let padCachedRect = null;
+  let padSpotRaf = null;
+  let padPendingPx = 50;
+  let padPendingPy = 45;
+  let toastActionBtn = null;
+  let toastCloseBtn = null;
+  let toastOpenerEl = null;
+  let telCollapseInitialized = false;
+  let lastStatusData = null;
   let wpListSeq = 0;
   let wpListInFlight = 0;
   let wpPreviewSeq = 0;
@@ -1400,11 +1602,20 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     window.addEventListener('pointerup', padWinFallbackFn);
     window.addEventListener('pointercancel', padWinFallbackFn);
   }
+  function cancelPadSpotRaf(){
+    if(padSpotRaf === null) return;
+    const id = padSpotRaf;
+    padSpotRaf = null;
+    if(typeof cancelAnimationFrame === 'function'){ try{ cancelAnimationFrame(id); }catch(_){} }
+    else clearTimeout(id);
+  }
   function resetPadGesture(preserveTapTimer){
     padDown = false;
     activePadPointerId = null;
     padStepCount = 0;
     padLastStepMs = 0;
+    padCachedRect = null;
+    cancelPadSpotRaf();
     detachPadWinFallback();
     if(!preserveTapTimer){
       clearTimeout(tapTimer); tapTimer = null;
@@ -1475,7 +1686,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
   }
   if(typeof window !== 'undefined' && typeof window.addEventListener === 'function'){
     window.addEventListener('blur', ()=>{ stopActiveHold(); resetPadGesture(); });
-    window.addEventListener('resize', ()=>{ syncDpadDomOrder(); });
+    window.addEventListener('resize', ()=>{ padCachedRect = null; syncDpadDomOrder(); });
+    window.addEventListener('orientationchange', ()=>{ padCachedRect = null; });
     window.addEventListener('offline', ()=>{ setOfflineState(true); });
     window.addEventListener('online', ()=>{
       if(pin && $('appWrap') && !$('appWrap').classList.contains('hidden')) loadStatus(false);
@@ -1488,6 +1700,30 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
           try{ parsed = JSON.parse(e.newValue); }catch(_){}
           if(!parsed || parsed.tabId !== TAB_ID) handleExternalLogout();
         }
+        return;
+      }
+      if(e.key === LS_KBD_KEY){
+        const nextKbd = e.newValue !== '0';
+        if(kbdOn !== nextKbd){
+          kbdOn = nextKbd;
+          if($('kbdToggle')){
+            setIconBtn($('kbdToggle'), 'kbd', kbdOn ? 'ПК: ВКЛ' : 'ПК: ВЫКЛ');
+            $('kbdToggle').setAttribute('aria-pressed', kbdOn ? 'true' : 'false');
+            $('kbdToggle').classList.toggle('primary', kbdOn);
+          }
+        }
+        return;
+      }
+      if(e.key === LS_NAV_KEY){
+        selectNavTab(e.newValue === 'pad', false, true);
+        return;
+      }
+      if(e.key === LS_A2HS_KEY){
+        syncA2hsHint();
+        return;
+      }
+      if(e.key === LS_URL_PKG_KEY){
+        if($('urlPkgSel')) syncUrlPkgSelect(lastApps);
         return;
       }
       if(e.key !== null && e.key !== LS_KEY) return;
@@ -1511,7 +1747,30 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     const bg = $('modalBg');
     return !!(bg && !bg.classList.contains('hidden'));
   }
-  function hideToast(){
+  function resolveToastOpenerFallback(opener){
+    if(isFocusableControl(opener)) return opener;
+    const ed = $('dockEditor');
+    if(opener && opener.dataset && opener.dataset.pkg && ed && !ed.classList.contains('hidden')){
+      const pkg = opener.dataset.pkg;
+      const act = opener.dataset.dockAction || '';
+      let rowFb = null;
+      for(let i = 0; i < ed.children.length; i++){
+        const r = ed.children[i];
+        if(!r || !r.children) continue;
+        for(let j = 0; j < r.children.length; j++){
+          const b = r.children[j];
+          if(b && b.tagName === 'BUTTON' && !b.disabled && b.dataset && b.dataset.pkg === pkg){
+            if(b.dataset.dockAction === act) return b;
+            if(!rowFb) rowFb = b;
+          }
+        }
+      }
+      if(rowFb) return rowFb;
+      if(isFocusableControl($('toggleDockEdit'))) return $('toggleDockEdit');
+    }
+    return resolveModalReturnFocus(opener, null);
+  }
+  function hideToast(restoreFocus){
     clearTimeout(toastTimer); toastTimer = null;
     toastHasAction = false;
     toastPaused = false;
@@ -1519,16 +1778,24 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     toastFocus = false;
     toastRemainingMs = 0;
     toastDeadlineMs = 0;
+    toastActionBtn = null;
+    toastCloseBtn = null;
+    const opener = toastOpenerEl;
+    toastOpenerEl = null;
     const t = $('toast');
     if(!t) return;
     t.style.display = 'none';
     t.className = 'toast';
     t.textContent = '';
+    if(restoreFocus && !isModalOpen()){
+      const target = resolveToastOpenerFallback(opener);
+      if(target){ try{ target.focus(); }catch(_){} }
+    }
   }
   function pauseToastTimer(){
     if(!toastHasAction || toastPaused || toastTimer === null) return;
     clearTimeout(toastTimer); toastTimer = null;
-    toastRemainingMs = Math.max(1200, Math.min(toastRemainingMs || 8000, toastDeadlineMs - monoNow()));
+    toastRemainingMs = Math.max(1200, Math.min(toastRemainingMs || 20000, toastDeadlineMs - monoNow()));
     toastPaused = true;
   }
   function resumeToastTimer(){
@@ -1554,6 +1821,22 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     const t = $('toast');
     if(!t) return;
     const hasAct = !!(actionOpts && typeof actionOpts.label === 'string' && typeof actionOpts.onClick === 'function');
+    toastActionBtn = null;
+    toastCloseBtn = null;
+    if(hasAct){
+      let opEl = actionOpts.openerEl || null;
+      if(!opEl && busyFocusedEls.size > 0){
+        const arr = Array.from(busyFocusedEls);
+        opEl = arr[arr.length - 1] || null;
+      }
+      if(!opEl && typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement){
+        opEl = document.activeElement;
+      }
+      if(!opEl && backupInFlight > 0 && $('importBtn')) opEl = $('importBtn');
+      toastOpenerEl = opEl;
+    } else {
+      toastOpenerEl = null;
+    }
     t.className = 'toast is-' + k + (hasAct ? ' has-action' : '');
     t.textContent = '';
     const ico = document.createElement('span');
@@ -1576,11 +1859,24 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       btn.onclick = ()=>{
         if(fired || actEpoch !== sessionEpoch || !pin) return;
         fired = true;
-        hideToast();
+        const hadToastFocus = (typeof document !== 'undefined' && (document.activeElement === btn || document.activeElement === toastCloseBtn));
+        hideToast(hadToastFocus);
         return actionOpts.onClick();
       };
+      const clsBtn = document.createElement('button');
+      clsBtn.type = 'button';
+      clsBtn.textContent = '✕';
+      clsBtn.setAttribute('aria-label', 'Закрыть уведомление');
+      clsBtn.title = 'Закрыть уведомление';
+      clsBtn.onclick = ()=>{
+        const hadToastFocus = (typeof document !== 'undefined' && (document.activeElement === clsBtn || document.activeElement === btn));
+        hideToast(hadToastFocus);
+      };
+      toastActionBtn = btn;
+      toastCloseBtn = clsBtn;
       t.appendChild(btn);
-      dur = actionOpts.durationMs || 6000;
+      t.appendChild(clsBtn);
+      dur = Math.max(20000, Number(actionOpts.durationMs) || 20000);
     }
     t.style.display = 'flex';
     toastHasAction = hasAct;
@@ -1591,7 +1887,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     toastDeadlineMs = monoNow() + dur;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(hideToast, dur);
-    announceLive(cleanMsg);
+    announceLive(hasAct ? (cleanMsg + ' — доступно действие «' + actionOpts.label + '» (Tab или Alt+Z)') : cleanMsg);
   }
   function setBgInert(on){
     ['appHeader', 'appMain', 'mobNav'].forEach(id => {
@@ -1756,7 +2052,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       else img.src = '';
     }
   }
-  function isRawCode(s){ return typeof s === 'string' && /^[a-z0-9_]+$/i.test(s) && (s.indexOf('_') >= 0 || /^[a-z0-9]+$/.test(s) || s === 'toString' || s === 'constructor' || s === 'valueOf' || s === 'hasOwnProperty'); }
+  function isRawCode(s){ return typeof s === 'string' && /^[a-z0-9_]+$/i.test(s) && (s.indexOf('_') >= 0 || /^[a-z0-9]+$/i.test(s) || s === 'toString' || s === 'constructor' || s === 'valueOf' || s === 'hasOwnProperty'); }
   function errMsg(r, fallback){
     const d = (r && r.data && typeof r.data === 'object' && !Array.isArray(r.data)) ? r.data : {};
     const errCode = typeof d.error === 'string' ? d.error : '';
@@ -1781,7 +2077,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       return 'Запрос слишком большой';
     }
     if(errCode === 'storage_write_failed'){
-      if(r && r.path === '/api/backup') return 'Не удалось сохранить резервный снимок для отката бэкапа на ТВ';
+      if(r && r.path === '/api/backup/rollback') return 'Не удалось записать откаченные настройки на ТВ';
+      if(r && (r.path === '/api/backup' || r.path === '/api/backup?dryRun=1')) return 'Не удалось сохранить резервный снимок для отката бэкапа на ТВ';
       return ERR_MAP.storage_write_failed;
     }
     if(r && r.status === 503){
@@ -1835,8 +2132,14 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
   function setPinBtnLockState(){
     const pb = $('pinBtn');
     if(!pb) return;
-    if(loginLockSec > 0) pb.disabled = true;
-    else if(!(pb.dataset && pb.dataset.busy === '1')) pb.disabled = false;
+    if(loginLockSec > 0){
+      pb.disabled = true;
+      pb.setAttribute('aria-disabled', 'true');
+    } else if(!(pb.dataset && pb.dataset.busy === '1')){
+      pb.disabled = false;
+      if(typeof pb.removeAttribute === 'function') pb.removeAttribute('aria-disabled');
+      else pb.setAttribute('aria-disabled', 'false');
+    }
   }
   function abortControllers(set){
     Array.from(set).forEach(entry => {
@@ -2010,6 +2313,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     keyInFlight = false;
     pasteInFlight = false;
     dockOpInFlight = false;
+    dockMutationSeq++;
+    Object.keys(cfgQueues).forEach(k => { delete cfgQueues[k]; });
     fullStatusSeq++;
     liteStatusSeq++;
     latestStatusSeq++;
@@ -2022,6 +2327,13 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     wpSourceSeq++; wpSourceConfirmedSeq = 0; wpSourceInFlight = 0; wpSourceNeedsSync = false;
     wpLockSeq++; wpLockConfirmedSeq = 0; wpLockInFlight = 0; wpLockNeedsSync = false;
     clockStyleSeq++; clockStyleConfirmedSeq = 0; clockStyleInFlight = 0; clockStyleNeedsSync = false;
+    wpIntervalSeq++; wpIntervalInFlight = 0;
+    dimPercentSeq++; dimPercentInFlight = 0;
+    nightDimSeq++; nightDimInFlight = 0;
+    ambientTimeoutSeq++; ambientTimeoutInFlight = 0;
+    dockPinnedOnlySeq++; dockPinnedOnlyInFlight = 0;
+    showClockSeq++; showClockInFlight = 0;
+    useSunSeq++; useSunInFlight = 0;
     afrSeq++; afrInFlight = 0;
     nightSeq++; nightInFlight = 0;
     muteSeq++; muteInFlight = 0;
@@ -2060,6 +2372,13 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     lastSleepMins = 0;
     lastSleepHdmiOff = true;
     lastSavedWpLocked = false;
+    lastSavedWpInterval = 15;
+    lastSavedDimPercent = 22;
+    lastSavedNightDim = 55;
+    lastSavedAmbientTimeout = 5;
+    lastSavedDockPinnedOnly = false;
+    lastSavedShowClock = true;
+    lastSavedUseSun = false;
     bridgeModeInitialized = false;
     lastBridgeError = null;
     lastBalEligible = null;
@@ -2084,6 +2403,12 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     pendingDockFocus = null;
     lastAppsSig = '';
     lastUrlPkgSig = '';
+    urlPkgExpanded = false;
+    pendingUrlPkgApps = [];
+    lastFavSig = '';
+    favPkgMap.clear();
+    telCollapseInitialized = false;
+    lastStatusData = null;
     lastDockSig = '';
     lastAfrSig = '';
     lastUsbSig = '';
@@ -2109,8 +2434,12 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     if($('telCard')) $('telCard').classList.remove('tel-stale');
     backupUndoDisablesWebRemote = false;
     backupUndoWebRemotePort = 0;
+    backupUndoSummary = '';
+    backupUndoSavedAtMs = 0;
     lastWebRemotePort = 0;
     if($('backupUndoRow')) $('backupUndoRow').classList.add('hidden');
+    if($('favStrip')) $('favStrip').classList.add('hidden');
+    if($('favStripRow')) $('favStripRow').textContent = '';
     if($('wpListBox')) $('wpListBox').textContent = '';
     if($('wpListEmpty')) $('wpListEmpty').classList.remove('hidden');
     ssRemove(LS_KEY);
@@ -2268,6 +2597,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         bgPollControllers.delete(ctrlEntry);
         statusControllers.delete(ctrlEntry);
         wpListControllers.delete(ctrlEntry);
+        if(ro.trackSet && typeof ro.trackSet.delete === 'function') ro.trackSet.delete(ctrlEntry);
         ctrlEntry = null;
       }
     };
@@ -2728,14 +3058,20 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     const ip = (typeof safeT.ip === 'string' && safeT.ip.trim()) ? safeT.ip.trim() : '';
     const rssiOk = typeof safeT.rssi === 'number' && Number.isFinite(safeT.rssi) && safeT.rssi > -120;
     const linkOk = typeof safeT.linkSpeedMbps === 'number' && Number.isFinite(safeT.linkSpeedMbps) && safeT.linkSpeedMbps > 0;
-    $('telNet').textContent = (ssid ? 'Wi-Fi: '+ssid : 'LAN') + (ip ? ' · '+ip : '') + (rssiOk ? ' · '+safeT.rssi+' dBm' : '') + (linkOk ? ' · '+safeT.linkSpeedMbps+' Mbps' : '');
+    $('telNet').textContent = (ssid ? 'Wi-Fi: '+ssid : 'LAN') + (ip ? ' · '+ip : '') + (rssiOk ? ' · '+safeT.rssi+' dBm' : '') + (linkOk ? ' · '+safeT.linkSpeedMbps+' Мбит/с' : '');
+    const hasTemp = typeof safeT.socTempC === 'number' && Number.isFinite(safeT.socTempC) && safeT.socTempC >= 1 && safeT.socTempC <= 125;
+    if($('telSumChip')){
+      const sumParts = [];
+      if(hasTemp) sumParts.push('SoC ' + safeT.socTempC.toFixed(1) + '°C');
+      $('telSumChip').textContent = sumParts.join(' · ');
+    }
     const box = $('telHw');
     const directSpecs = [];
     if(lastBalEligible === false){
       directSpecs.push({key:'bal', type:'pill', text:'Запуск из фона ограничен', cls:'warn', title: ERR_MAP.bal_blocked_not_default_home});
     }
     if(rssiOk) directSpecs.push({key:'wifi', type:'wifi', rssi: safeT.rssi});
-    if(typeof safeT.socTempC === 'number' && Number.isFinite(safeT.socTempC) && safeT.socTempC >= 1 && safeT.socTempC <= 125){
+    if(hasTemp){
       const cls = safeT.socTempC < 60 ? 'ok' : (safeT.socTempC < 73 ? 'warm' : 'hot');
       const stateLbl = cls === 'ok' ? 'OK' : (cls === 'warm' ? 'Тёплый' : 'Горячий');
       directSpecs.push({key:'soc', type:'pill', text:'SoC '+safeT.socTempC.toFixed(1)+'°C · '+stateLbl, cls, progVal: safeT.socTempC, progMax: 90});
@@ -2748,7 +3084,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     if(typeof safeT.storageTotalMb === 'number' && Number.isFinite(safeT.storageTotalMb) && safeT.storageTotalMb > 0){
       const rawSAvail = (typeof safeT.storageAvailMb === 'number' && Number.isFinite(safeT.storageAvailMb) && safeT.storageAvailMb >= 0) ? safeT.storageAvailMb : 0;
       const sAvail = Math.min(safeT.storageTotalMb, rawSAvail);
-      directSpecs.push({key:'disk', type:'pill', text:'Disk '+(sAvail/1024).toFixed(1)+'/'+(safeT.storageTotalMb/1024).toFixed(1)+' ГБ', cls:'', progVal: Math.max(0, safeT.storageTotalMb - sAvail), progMax: safeT.storageTotalMb});
+      directSpecs.push({key:'disk', type:'pill', text:'Диск '+(sAvail/1024).toFixed(1)+'/'+(safeT.storageTotalMb/1024).toFixed(1)+' ГБ', cls:'', progVal: Math.max(0, safeT.storageTotalMb - sAvail), progMax: safeT.storageTotalMb});
     }
     const extSpecs = [];
     const gov = typeof safeT.cpuGov === 'string' ? safeT.cpuGov.trim() : '';
@@ -2758,11 +3094,11 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     else if(gov) extSpecs.push({key:'cpu', type:'pill', text:'CPU '+gov, cls:''});
     if(typeof safeT.gpuFreqMhz === 'number' && Number.isFinite(safeT.gpuFreqMhz) && safeT.gpuFreqMhz > 0) extSpecs.push({key:'gpu', type:'pill', text:'GPU '+safeT.gpuFreqMhz+' МГц', cls:''});
     if(typeof safeT.uptimeSec === 'number' && Number.isFinite(safeT.uptimeSec) && safeT.uptimeSec > 0){
-      const upStr = safeT.uptimeSec >= 86400 ? ('Uptime '+Math.floor(safeT.uptimeSec/86400)+'д '+Math.floor((safeT.uptimeSec%86400)/3600)+'ч') : ('Uptime '+Math.floor(safeT.uptimeSec/3600)+'ч '+Math.floor((safeT.uptimeSec%3600)/60)+'м');
+      const upStr = safeT.uptimeSec >= 86400 ? ('Аптайм '+Math.floor(safeT.uptimeSec/86400)+'д '+Math.floor((safeT.uptimeSec%86400)/3600)+'ч') : ('Аптайм '+Math.floor(safeT.uptimeSec/3600)+'ч '+Math.floor((safeT.uptimeSec%3600)/60)+'м');
       extSpecs.push({key:'uptime', type:'pill', text:upStr, cls:''});
     }
     const showTorr = torrInstalled !== false && safeT.torrServeInstalled !== false && typeof safeT.torrServeUp === 'boolean';
-    if(showTorr) extSpecs.push({key:'torr', type:'pill', text: safeT.torrServeUp ? 'TorrServe: ON' : 'TorrServe: OFF', cls: safeT.torrServeUp ? 'ok' : 'warn'});
+    if(showTorr) extSpecs.push({key:'torr', type:'pill', text: safeT.torrServeUp ? 'TorrServe: ВКЛ' : 'TorrServe: ВЫКЛ', cls: safeT.torrServeUp ? 'ok' : 'warn'});
 
     let det = Array.from(box.children || []).find(c => c.tagName === 'DETAILS') || null;
     if(extSpecs.length === 0 && det){
@@ -2778,7 +3114,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         det.className = 'tel-more';
         det.dataset.telKey = 'more';
         const sum = document.createElement('summary');
-        sum.textContent = 'Подробнее (CPU / GPU / Uptime)';
+        sum.textContent = 'Подробнее (CPU / GPU / Аптайм)';
         row = document.createElement('div');
         row.className = 'pill-row';
         det.appendChild(sum);
@@ -2800,6 +3136,13 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     btn.classList.toggle('danger', !!muted);
     setIconBtn(btn, muted ? 'mute' : 'vol', '');
     btn.setAttribute('aria-label', muted ? 'Включить звук' : 'Отключить звук');
+    const mobBtn = $('mobMuteBtn');
+    if(mobBtn){
+      mobBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+      mobBtn.classList.toggle('danger', !!muted);
+      setIconBtn(mobBtn, muted ? 'mute' : 'vol', '');
+      mobBtn.setAttribute('aria-label', muted ? 'Включить звук (быстро)' : 'Звук вкл/выкл');
+    }
   }
   function updateVolDisplay(val){
     const slider = $('volSlider');
@@ -3113,6 +3456,13 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         }
       }
       if(typeof s.wifiRssi === 'number' && Number.isFinite(s.wifiRssi)){ mergedTel.rssi = s.wifiRssi; telChanged = true; }
+      const prevUp = (typeof lastTelemetry.uptimeSec === 'number' && Number.isFinite(lastTelemetry.uptimeSec)) ? lastTelemetry.uptimeSec : null;
+      const incomingUp = (typeof s.uptimeSec === 'number' && Number.isFinite(s.uptimeSec) && s.uptimeSec >= 0)
+        ? s.uptimeSec
+        : ((s.telemetry && typeof s.telemetry.uptimeSec === 'number' && Number.isFinite(s.telemetry.uptimeSec) && s.telemetry.uptimeSec >= 0) ? s.telemetry.uptimeSec : null);
+      if(prevUp !== null && prevUp > 0 && incomingUp !== null && incomingUp < prevUp){
+        triggerFullBridgeRestore = true;
+      }
       if(typeof s.uptimeSec === 'number' && Number.isFinite(s.uptimeSec) && s.uptimeSec >= 0){ mergedTel.uptimeSec = s.uptimeSec; telChanged = true; }
       if(s.ram && typeof s.ram === 'object' && !Array.isArray(s.ram)){
         if(typeof s.ram.availMb === 'number' && Number.isFinite(s.ram.availMb)){ mergedTel.memAvailMb = s.ram.availMb; telChanged = true; }
@@ -3157,12 +3507,17 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       const isFresh = snapStateSeq === latestStatusSeq;
       if(r.ok){
         if(isFresh){
+          const wasOffline = isOffline;
           lastSyncAtMs = Date.now();
           lastSyncRttMs = Math.max(0, Math.round(monoNow() - reqStartMs));
           setOfflineState(false, r.netSeq);
           applyLiteState(r.data, { snap });
           statusSnapshotSeq++;
           renderTelFreshness();
+          if(wasOffline && pin && isPageVisible() && !rebootWatching){
+            loadStatus(false);
+            return;
+          }
         }
       } else if(r.status === 429 || r.status === 503){
         if(r.retryAfter > 0) nextDelay = Math.max(25000, r.retryAfter * 1000);
@@ -3187,6 +3542,14 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     const myWpSourceSnap = wpSourceInFlight === 0 ? wpSourceSeq : -1;
     const myWpLockSnap = wpLockInFlight === 0 ? wpLockSeq : -1;
     const myClockStyleSnap = clockStyleInFlight === 0 ? clockStyleSeq : -1;
+    const myWpIntervalSnap = wpIntervalInFlight === 0 ? wpIntervalSeq : -1;
+    const myDimPercentSnap = dimPercentInFlight === 0 ? dimPercentSeq : -1;
+    const myNightDimSnap = nightDimInFlight === 0 ? nightDimSeq : -1;
+    const myAmbientTimeoutSnap = ambientTimeoutInFlight === 0 ? ambientTimeoutSeq : -1;
+    const myDockPinnedOnlySnap = dockPinnedOnlyInFlight === 0 ? dockPinnedOnlySeq : -1;
+    const myShowClockSnap = showClockInFlight === 0 ? showClockSeq : -1;
+    const myUseSunSnap = useSunInFlight === 0 ? useSunSeq : -1;
+    const myDockSnap = dockOpInFlight ? -1 : dockMutationSeq;
     const myAfrSnap = afrInFlight === 0 ? afrSeq : -1;
     const myWpSnap = wpListInFlight === 0 ? wpListSeq : -1;
     const myCitySnap = cityInFlight === 0 ? citySeq : -1;
@@ -3219,6 +3582,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         return false;
       }
       if(typeof candidatePin === 'string' && /^\d{6}$/.test(candidatePin)) pin = candidatePin;
+      if(/^\d{6}$/.test(pin)) ssSet(LS_KEY, pin);
       const data = r.data;
       latestStatusSeq++;
       statusSnapshotSeq++;
@@ -3231,6 +3595,11 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       $('loginCard').classList.add('hidden');
       $('appWrap').classList.remove('hidden');
       if($('mobNav')) $('mobNav').classList.remove('hidden');
+      if(!telCollapseInitialized){
+        telCollapseInitialized = true;
+        if($('telDetails')) $('telDetails').open = !isMobileViewport();
+      }
+      lastStatusData = data;
       const avail = !!data.bridgeAvailable;
       lastBridgeError = (!avail && typeof data.bridgeError === 'string' && data.bridgeError.trim()) ? data.bridgeError.trim() : null;
       lastBalEligible = typeof data.balEligible === 'boolean' ? data.balEligible : null;
@@ -3293,6 +3662,43 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       if(myClockStyleSnap === clockStyleSeq && clockStyleInFlight === 0 && typeof data.clockStyle === 'string'){ lastSavedClockStyle = data.clockStyle; clockStyleConfirmedSeq = clockStyleSeq; clockStyleNeedsSync = false; if($('clockStyleSel') && ae !== $('clockStyleSel')) $('clockStyleSel').value = data.clockStyle; }
       if(myWpSourceSnap === wpSourceSeq && wpSourceInFlight === 0 && typeof data.wallpaperSource === 'string'){ lastSavedWpSource = data.wallpaperSource; wpSourceConfirmedSeq = wpSourceSeq; wpSourceNeedsSync = false; if($('wpSourceSel') && ae !== $('wpSourceSel')) $('wpSourceSel').value = data.wallpaperSource; }
       if(myWpLockSnap === wpLockSeq && wpLockInFlight === 0 && typeof data.wallpaperLocked === 'boolean'){ lastSavedWpLocked = data.wallpaperLocked; wpLockConfirmedSeq = wpLockSeq; wpLockNeedsSync = false; if($('wpLockChk')) $('wpLockChk').checked = data.wallpaperLocked; }
+      if(myWpIntervalSnap === wpIntervalSeq && wpIntervalInFlight === 0 && typeof data.wallpaperIntervalMin === 'number' && Number.isFinite(data.wallpaperIntervalMin)){
+        lastSavedWpInterval = Math.max(0, Math.min(1440, Math.round(data.wallpaperIntervalMin)));
+        if($('wpIntervalSel') && ae !== $('wpIntervalSel')) $('wpIntervalSel').value = String(lastSavedWpInterval);
+      }
+      if(myDimPercentSnap === dimPercentSeq && dimPercentInFlight === 0 && typeof data.dimPercent === 'number' && Number.isFinite(data.dimPercent)){
+        lastSavedDimPercent = Math.max(0, Math.min(70, Math.round(data.dimPercent)));
+        if($('dimPercentSel') && ae !== $('dimPercentSel')) $('dimPercentSel').value = String(lastSavedDimPercent);
+      }
+      if(myNightDimSnap === nightDimSeq && nightDimInFlight === 0 && typeof data.nightDimPercent === 'number' && Number.isFinite(data.nightDimPercent)){
+        lastSavedNightDim = Math.max(30, Math.min(82, Math.round(data.nightDimPercent)));
+        if($('nightDimSel') && ae !== $('nightDimSel')) $('nightDimSel').value = String(lastSavedNightDim);
+      }
+      if(myAmbientTimeoutSnap === ambientTimeoutSeq && ambientTimeoutInFlight === 0 && typeof data.ambientTimeoutMin === 'number' && Number.isFinite(data.ambientTimeoutMin)){
+        lastSavedAmbientTimeout = Math.max(0, Math.min(240, Math.round(data.ambientTimeoutMin)));
+        if($('ambientTimeoutSel') && ae !== $('ambientTimeoutSel')) $('ambientTimeoutSel').value = String(lastSavedAmbientTimeout);
+      }
+      if(myDockPinnedOnlySnap === dockPinnedOnlySeq && dockPinnedOnlyInFlight === 0 && typeof data.dockPinnedOnly === 'boolean'){
+        lastSavedDockPinnedOnly = data.dockPinnedOnly;
+        if($('dockPinnedOnlyChk')) $('dockPinnedOnlyChk').checked = data.dockPinnedOnly;
+      }
+      if(myShowClockSnap === showClockSeq && showClockInFlight === 0 && typeof data.showClock === 'boolean'){
+        lastSavedShowClock = data.showClock;
+        if($('showClockChk')) $('showClockChk').checked = data.showClock;
+      }
+      const rawUseSun = typeof data.useSunSchedule === 'boolean' ? data.useSunSchedule : (typeof data.nightUseSunSchedule === 'boolean' ? data.nightUseSunSchedule : null);
+      if(myUseSunSnap === useSunSeq && useSunInFlight === 0 && rawUseSun !== null){
+        lastSavedUseSun = rawUseSun;
+        if($('nightSunChk')) $('nightSunChk').checked = rawUseSun;
+      }
+      if($('nightSunStatus')){
+        const lbl = typeof data.nightLabel === 'string' ? data.nightLabel : lastNightLabel;
+        if(lastSavedUseSun){
+          $('nightSunStatus').textContent = (lbl && lbl.indexOf('По солнцу') >= 0) ? lbl : 'По солнцу (ожидание данных погоды)';
+        } else {
+          $('nightSunStatus').textContent = '';
+        }
+      }
       if(myNightHoursSnap === nightHoursSeq && nightHoursInFlight === 0){
         if(typeof data.nightStart === 'number') lastSavedNightStart = data.nightStart;
         if(typeof data.nightEnd === 'number') lastSavedNightEnd = data.nightEnd;
@@ -3308,6 +3714,9 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         backupUndoDisablesWebRemote = undoAvail && !!data.backupUndoDisablesWebRemote;
         backupUndoWebRemotePort = (undoAvail && typeof data.backupUndoWebRemotePort === 'number' && data.backupUndoWebRemotePort > 0)
           ? data.backupUndoWebRemotePort : 0;
+        backupUndoSummary = (undoAvail && typeof data.backupUndoSummary === 'string') ? data.backupUndoSummary.trim() : '';
+        backupUndoSavedAtMs = (undoAvail && typeof data.backupUndoSavedAtMs === 'number' && Number.isFinite(data.backupUndoSavedAtMs) && data.backupUndoSavedAtMs > 0)
+          ? data.backupUndoSavedAtMs : 0;
         if($('backupUndoRow')) $('backupUndoRow').classList.toggle('hidden', !undoAvail);
       }
       if(Array.isArray(data.uploadedWallpapers) && myWpSnap === wpListSeq && wpListInFlight === 0){
@@ -3320,18 +3729,24 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         activeAfrRateStr = parsedAfr ? parsedAfr.rateStr : '0';
         activeAfrFps = parsedAfr ? parsedAfr.fps : 0;
       }
-      lastApps = Array.isArray(data.apps) ? data.apps : [];
-      lastLayout = data.layout;
-      renderApps(lastApps, avail, lastLayout);
-      syncUrlPkgSelect(lastApps);
-      lastDockList = Array.isArray(data.allApps) ? data.allApps : data.apps;
-      lastDockLayout = data.layout;
-      if(dockEdit){
-        dockEditorDirty = false;
-        renderDockEditor(lastDockList, lastDockLayout);
-      } else {
+      const canApplyDock = myDockSnap === dockMutationSeq && !dockOpInFlight;
+      if(canApplyDock){
+        lastApps = Array.isArray(data.apps) ? data.apps : [];
+        lastLayout = data.layout;
+        renderFavStrip(lastApps, lastLayout);
+        renderApps(lastApps, avail, lastLayout);
+        syncUrlPkgSelect(lastApps);
+        lastDockList = Array.isArray(data.allApps) ? data.allApps : data.apps;
+        lastDockLayout = data.layout;
+        if(dockEdit){
+          dockEditorDirty = false;
+          renderDockEditor(lastDockList, lastDockLayout);
+        } else {
+          dockEditorDirty = true;
+          if($('dockEditor')) $('dockEditor').textContent = '';
+        }
+      } else if(dockEdit){
         dockEditorDirty = true;
-        if($('dockEditor')) $('dockEditor').textContent = '';
       }
       renderAfr(avail ? data.displayModes : [], activeAfrRate);
       renderUsb(avail ? data.usb : [], avail);
@@ -3386,12 +3801,30 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         else if(c.parentNode) c.parentNode.removeChild(c);
       }
     }
+    const remLen = container.children ? container.children.length : 0;
+    if(remLen === 0 && desired.length > 0 && typeof document.createDocumentFragment === 'function'){
+      const frag = document.createDocumentFragment();
+      for(let i = 0; i < desired.length; i++) frag.appendChild(desired[i]);
+      container.appendChild(frag);
+      return;
+    }
+    let tailStart = desired.length;
     for(let i = 0; i < desired.length; i++){
       const want = desired[i];
       const curAt = container.children ? container.children[i] : null;
       if(curAt === want) continue;
-      if(curAt && typeof container.insertBefore === 'function') container.insertBefore(want, curAt);
+      if(!curAt){ tailStart = i; break; }
+      if(typeof container.insertBefore === 'function') container.insertBefore(want, curAt);
       else container.appendChild(want);
+    }
+    if(tailStart < desired.length){
+      if(desired.length - tailStart > 1 && typeof document.createDocumentFragment === 'function'){
+        const frag = document.createDocumentFragment();
+        for(let i = tailStart; i < desired.length; i++) frag.appendChild(desired[i]);
+        container.appendChild(frag);
+      } else {
+        for(let i = tailStart; i < desired.length; i++) container.appendChild(desired[i]);
+      }
     }
   }
   function applyAppSearchFilter(force){
@@ -3445,27 +3878,21 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     }
     syncContainerChildren(box, desired);
   }
-  function syncUrlPkgSelect(apps){
+  function materializeUrlPkgOptions(forceFull){
     const sel = $('urlPkgSel');
     if(!sel) return;
+    if(forceFull) urlPkgExpanded = true;
     const saved = lsGet(LS_URL_PKG_KEY);
     const curVal = sel.value || saved || '';
-    const valid = Array.isArray(apps)
-      ? apps.filter(a => a && typeof a === 'object' && !a.virtual && typeof a.package === 'string' && a.package && a.package !== SELF_PKG)
-      : [];
-    const sigParts = new Array(valid.length);
-    for(let i = 0; i < valid.length; i++){
-      const a = valid[i];
-      const lbl = (typeof a.label === 'string' && a.label.trim()) ? a.label.trim() : a.package;
-      sigParts[i] = a.package + '\x01' + lbl;
-    }
-    const sig = sigParts.join('\x02');
-    if(sig === lastUrlPkgSig && sel.children && sel.children.length === valid.length + 1){
+    const valid = pendingUrlPkgApps;
+    const expectedCount = urlPkgExpanded ? (valid.length + 1) : (curVal && valid.some(a => a.package === curVal) ? 2 : 1);
+    const modeSig = (urlPkgExpanded ? 'full:' : 'lazy:') + lastUrlPkgSig;
+    if(sel._urlModeSig === modeSig && sel.children && sel.children.length === expectedCount){
       const hasCur = !curVal || valid.some(a => a.package === curVal);
       if(sel.value !== (hasCur ? curVal : '')) sel.value = hasCur ? curVal : '';
       return;
     }
-    lastUrlPkgSig = sig;
+    sel._urlModeSig = modeSig;
     sel.textContent = '';
     const target = (typeof document.createDocumentFragment === 'function') ? document.createDocumentFragment() : sel;
     const defOpt = document.createElement('option');
@@ -3473,16 +3900,115 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     defOpt.textContent = 'По умолчанию (выбор системы ТВ)';
     target.appendChild(defOpt);
     let matched = false;
-    for(let i = 0; i < valid.length; i++){
-      const a = valid[i];
-      const opt = document.createElement('option');
-      opt.value = a.package;
-      opt.textContent = (typeof a.label === 'string' && a.label.trim()) ? a.label.trim() : a.package;
-      if(curVal && a.package === curVal) matched = true;
-      target.appendChild(opt);
+    if(urlPkgExpanded){
+      for(let i = 0; i < valid.length; i++){
+        const a = valid[i];
+        const opt = document.createElement('option');
+        opt.value = a.package;
+        opt.textContent = a.lbl;
+        if(curVal && a.package === curVal) matched = true;
+        target.appendChild(opt);
+      }
+    } else if(curVal){
+      for(let i = 0; i < valid.length; i++){
+        if(valid[i].package === curVal){
+          const opt = document.createElement('option');
+          opt.value = valid[i].package;
+          opt.textContent = valid[i].lbl;
+          target.appendChild(opt);
+          matched = true;
+          break;
+        }
+      }
     }
     if(target !== sel) sel.appendChild(target);
     sel.value = matched ? curVal : '';
+  }
+  function syncUrlPkgSelect(apps){
+    const sel = $('urlPkgSel');
+    if(!sel) return;
+    const raw = Array.isArray(apps) ? apps : [];
+    const valid = [];
+    const sigParts = [];
+    for(let i = 0; i < raw.length; i++){
+      const a = raw[i];
+      if(!a || typeof a !== 'object' || a.virtual || typeof a.package !== 'string' || !a.package || a.package === SELF_PKG) continue;
+      const lbl = (typeof a.label === 'string' && a.label.trim()) ? a.label.trim() : a.package;
+      valid.push({ package: a.package, lbl });
+      sigParts.push(a.package + '\x01' + lbl);
+    }
+    lastUrlPkgSig = sigParts.join('\x02');
+    pendingUrlPkgApps = valid;
+    materializeUrlPkgOptions(false);
+  }
+  function renderFavStrip(list, layout){
+    const strip = $('favStrip'), row = $('favStripRow');
+    if(!strip || !row) return;
+    const ly = (layout && typeof layout === 'object' && !Array.isArray(layout)) ? layout : {};
+    const pinnedSet = new Set(Array.isArray(ly.pinned) ? ly.pinned : []);
+    const arr = Array.isArray(list) ? list : [];
+    const favs = [];
+    for(let i = 0; i < arr.length && favs.length < 8; i++){
+      const a = arr[i];
+      if(!a || typeof a !== 'object' || typeof a.package !== 'string' || !a.package || a.package === SELF_PKG) continue;
+      const isPinned = typeof a.pinned === 'boolean' ? a.pinned : pinnedSet.has(a.package);
+      if(!isPinned) continue;
+      const appName = (typeof a.label === 'string' && a.label.trim()) ? a.label.trim() : a.package;
+      favs.push({ pkg: a.package, appName });
+    }
+    if(favs.length === 0){
+      lastFavSig = '';
+      favPkgMap.clear();
+      row.textContent = '';
+      strip.classList.add('hidden');
+      return;
+    }
+    strip.classList.remove('hidden');
+    const sig = favs.map(f => f.pkg + '\x01' + f.appName).join('\x02');
+    if(sig === lastFavSig && row.children && row.children.length === favs.length + 1) return;
+    lastFavSig = sig;
+    row.textContent = '';
+    favPkgMap.clear();
+    const frag = (typeof document.createDocumentFragment === 'function') ? document.createDocumentFragment() : row;
+    for(let i = 0; i < favs.length; i++){
+      const f = favs[i];
+      favPkgMap.set(f.pkg, f);
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fav-chip';
+      b.dataset.favPkg = f.pkg;
+      b.textContent = '★ ' + f.appName;
+      b.setAttribute('aria-label', 'Запустить ' + f.appName);
+      frag.appendChild(b);
+    }
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'fav-chip primary';
+    allBtn.dataset.favJump = 'appsCard';
+    allBtn.textContent = 'Все →';
+    allBtn.setAttribute('aria-label', 'Перейти ко всем приложениям');
+    frag.appendChild(allBtn);
+    if(frag !== row) row.appendChild(frag);
+  }
+  if($('favStripRow')){
+    $('favStripRow').addEventListener('click', e => {
+      const btn = findChildButton(e && e.target, $('favStripRow'));
+      if(!btn || btn.disabled) return;
+      if(btn.dataset && btn.dataset.favJump === 'appsCard'){
+        const navApps = $('navApps');
+        if(navApps && typeof navApps.click === 'function') navApps.click();
+        return;
+      }
+      const pkg = btn.dataset && btn.dataset.favPkg;
+      const fav = pkg ? favPkgMap.get(pkg) : null;
+      if(!fav) return;
+      return withBusy(btn, async ()=>{
+        const r = await api('POST', '/api/launch', { package: fav.pkg });
+        if(r.stale) return;
+        if(r.ok) showToast('Запуск: ' + fav.appName, 'ok');
+        else if(r.status !== 401) showToast(errMsg(r, 'Не удалось запустить'), 'err');
+      });
+    });
   }
   function matchesAppQuery(name, pkg, q){
     if(!q) return true;
@@ -3585,33 +4111,41 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
   async function sendDockOp(payload, meta){
     if(dockOpInFlight) return;
     const ep = sessionEpoch;
+    const myDockSeq = ++dockMutationSeq;
+    abortControllers(statusControllers);
     dockOpInFlight = true;
+    let r;
     try{
-      const r = await api('POST', '/api/dock', payload);
-      if(r.stale){ pendingDockFocus = null; return; }
-      if(r.ok){
-        latestStatusSeq++;
-        if(r.data.changed !== false){
-          if(payload.op === 'hide' && payload.package){
-            const nm = (meta && meta.appName) ? meta.appName : payload.package;
-            showToast('Скрыто: ' + nm, 'warn', {
-              label: 'Отменить',
-              durationMs: 6000,
-              onClick: ()=> sendDockOp({op: 'unhide', package: payload.package})
-            });
-          } else {
-            const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
-            showToast(okText(rawMsg, OK_MAP.dock_updated), 'ok');
-          }
-        }
-        pendingDockForceRebuild = true;
-        await loadStatus(false);
-      } else {
-        pendingDockFocus = null;
-        if(r.status !== 401) showToast(errMsg(r, 'Ошибка обновления Dock'), 'err');
-      }
+      r = await api('POST', '/api/dock', payload);
     }finally{
       if(ep === sessionEpoch) dockOpInFlight = false;
+    }
+    if(!r || r.stale){ pendingDockFocus = null; return; }
+    if(r.ok){
+      dockMutationSeq++;
+      latestStatusSeq++;
+      abortControllers(statusControllers);
+      if(r.data.changed !== false){
+        if(payload.op === 'hide' && payload.package){
+          const nm = (meta && meta.appName) ? meta.appName : payload.package;
+          showToast('Скрыто: ' + nm, 'warn', {
+            label: 'Отменить',
+            durationMs: 20000,
+            openerEl: (meta && meta.openerEl) ? meta.openerEl : null,
+            onClick: ()=> sendDockOp({op: 'unhide', package: payload.package})
+          });
+        } else {
+          const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
+          showToast(okText(rawMsg, OK_MAP.dock_updated), 'ok');
+        }
+      }
+      pendingDockForceRebuild = true;
+      if(myDockSeq + 1 === dockMutationSeq){
+        await loadStatus(false);
+      }
+    } else {
+      pendingDockFocus = null;
+      if(r.status !== 401) showToast(errMsg(r, 'Ошибка обновления Dock'), 'err');
     }
   }
   function buildDockRow(a, canUp, canDn, filtered){
@@ -3644,6 +4178,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
   }
   function renderDockEditor(list, layout){
     const ed = $('dockEditor');
+    const explicitFocusReq = pendingDockFocus;
+    pendingDockFocus = null;
     let restoreTarget = null;
     const ae = (typeof document !== 'undefined' && 'activeElement' in document) ? document.activeElement : null;
     if(ae && ae.dataset && ae.dataset.pkg){
@@ -3653,10 +4189,9 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         cur = cur.parentNode;
       }
     }
-    if(!restoreTarget && pendingDockFocus){
-      restoreTarget = pendingDockFocus;
+    if(!restoreTarget && explicitFocusReq){
+      restoreTarget = explicitFocusReq;
     }
-    pendingDockFocus = null;
     const q = ($('appSearch') ? $('appSearch').value : '').trim().toLowerCase();
     if(q !== lastDockSearchQuery) dockVisibleLimit = DOCK_WINDOW_SIZE;
     lastDockSearchQuery = q;
@@ -3678,7 +4213,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       sigParts.push(pkg + '\x01' + appName + '\x01' + (pinned ? '1' : '0') + (hidden ? '1' : '0'));
     });
     const sig = sigParts.join('\x02');
-    if(sig === lastDockSig && ed.children && ed.children.length > 0 && !restoreTarget && !pendingDockForceRebuild){
+    if(sig === lastDockSig && ed.children && ed.children.length > 0 && !explicitFocusReq && !pendingDockForceRebuild){
       return;
     }
     pendingDockForceRebuild = false;
@@ -3758,7 +4293,15 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         if(exact) break;
       }
       const focusEl = exact || rowFallback || (isFocusableControl($('toggleDockEdit')) ? $('toggleDockEdit') : null);
-      if(focusEl && typeof focusEl.focus === 'function'){ try{ focusEl.focus(); }catch(_){} }
+      if(focusEl && typeof focusEl.focus === 'function'){
+        try{ focusEl.focus(); }catch(_){}
+        if(toastHasAction && (!toastOpenerEl || !isAttachedEl(toastOpenerEl) || (toastOpenerEl.dataset && toastOpenerEl.dataset.pkg))){
+          toastOpenerEl = focusEl;
+        }
+      }
+    } else if(toastHasAction && toastOpenerEl && !isAttachedEl(toastOpenerEl) && toastOpenerEl.dataset && toastOpenerEl.dataset.pkg && !ed.classList.contains('hidden')){
+      const repl = resolveToastOpenerFallback(toastOpenerEl);
+      if(repl) toastOpenerEl = repl;
     }
   }
   if($('dockEditor')){
@@ -3800,7 +4343,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       } else if(act === 'down'){
         return withBusy(btn, ()=> sendDockOp({op: 'move', package: item.pkg, direction: 'down'}));
       } else if(act === 'hide'){
-        return withBusy(btn, ()=> sendDockOp({op: item.hidden ? 'unhide' : 'hide', package: item.pkg}, {appName: item.appName}));
+        return withBusy(btn, ()=> sendDockOp({op: item.hidden ? 'unhide' : 'hide', package: item.pkg}, {appName: item.appName, openerEl: btn}));
       }
     });
   }
@@ -4004,15 +4547,26 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       if(!name || !wpItemMap.has(name)) return;
       if(act === 'select'){
         return withBusy(btn, async ()=>{
+          abortControllers(statusControllers);
+          invalidateWpSourceQueue();
+          latestStatusSeq++;
           const r = await api('POST', '/api/wallpaper/select', {name});
           if(r.stale) return;
           if(r.ok){
+            abortControllers(statusControllers);
+            invalidateWpSourceQueue();
+            const targetSrc = (lastSavedWpSource === 'CUSTOM' || lastSavedWpSource === 'ALL') ? lastSavedWpSource : 'ALL';
+            lastSavedWpSource = targetSrc;
+            wpSourceNeedsSync = false;
+            wpSourceConfirmedSeq = wpSourceSeq;
+            if($('wpSourceSel')) $('wpSourceSel').value = targetSrc;
             latestStatusSeq++;
             const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
             const okKey = (rawMsg === 'wallpaper_selected' || rawMsg.startsWith('wallpaper_selected:')) ? 'wallpaper_selected' : rawMsg;
             showToast(okText(okKey, OK_MAP.wallpaper_selected), 'ok');
             scheduleStatusRefresh(350);
           } else if(r.status !== 401){
+            if($('wpSourceSel') && !cfgQueues.wallpaperSource) $('wpSourceSel').value = lastSavedWpSource;
             showToast(errMsg(r, ERR_MAP.wallpaper_not_found), 'err');
           }
         });
@@ -4028,6 +4582,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
           fallbackFocusEl: ()=> $('wpListRefreshBtn') || $('wpUploadBtn'),
           onConfirm: ()=> withBusy(btn, async ()=>{
             const ep = sessionEpoch;
+            abortControllers(statusControllers);
             wpListSeq++;
             latestStatusSeq++;
             wpListInFlight++;
@@ -4039,6 +4594,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
             }
             if(r.stale) return;
             if(r.ok){
+              abortControllers(statusControllers);
               wpListSeq++;
               latestStatusSeq++;
               const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
@@ -4155,10 +4711,9 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
           }
           if(r.stale || ep !== sessionEpoch) return false;
           if(r.ok){
-            if(mySeq === volSeq){
-              volSeq++;
-              latestStatusSeq++;
-            }
+            if(mySeq !== volSeq) continue;
+            volSeq++;
+            latestStatusSeq++;
             const srvVol = r.data && r.data.state && r.data.state.volume;
             const confirmed = (srvVol && typeof srvVol.level === 'number' && Number.isFinite(srvVol.level))
               ? Math.max(0, Math.min(volMax, Math.round(srvVol.level)))
@@ -4714,6 +5269,111 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     $('kbdToggle').setAttribute('aria-pressed', kbdOn ? 'true' : 'false');
     $('kbdToggle').classList.toggle('primary', kbdOn);
   };
+  function sendVolumePercent(rawPct, sourceBtn){
+    if(!pin) return Promise.resolve(false);
+    const s = String(rawPct === undefined || rawPct === null ? '' : rawPct).trim();
+    if(!/^\d{1,3}$/.test(s)){
+      showToast(ERR_MAP.invalid_percent, 'err');
+      return Promise.resolve(false);
+    }
+    const pct = Number(s);
+    if(!Number.isInteger(pct) || pct < 0 || pct > 100){
+      showToast(ERR_MAP.invalid_percent, 'err');
+      return Promise.resolve(false);
+    }
+    const mapped = Math.max(0, Math.min(volMax, Math.round((pct / 100) * volMax)));
+    clearTimeout(volTimer); volTimer = null;
+    volHasPendingSlider = false;
+    pendingVolSet = null;
+    pendingVolTarget = null;
+    const ep = sessionEpoch;
+    const mySeq = ++volSeq;
+    const snap = snapLiteSeqs();
+    latestStatusSeq++;
+    lastSentVol = mapped;
+    $('volSlider').value = String(mapped);
+    updateVolDisplay(mapped);
+    const run = async ()=>{
+      volInFlight++;
+      syncVolPendingUi();
+      let r;
+      try{
+        r = await api('POST', '/api/action', {action: 'volume_set', percent: pct});
+      }finally{
+        if(ep === sessionEpoch){ volInFlight = Math.max(0, volInFlight - 1); syncVolPendingUi(); }
+      }
+      if(r.stale || ep !== sessionEpoch) return false;
+      if(r.ok){
+        if(mySeq !== volSeq) return false;
+        volSeq++;
+        latestStatusSeq++;
+        const srvVol = r.data && r.data.state && r.data.state.volume;
+        const confirmed = (srvVol && typeof srvVol.level === 'number' && Number.isFinite(srvVol.level))
+          ? Math.max(0, Math.min(volMax, Math.round(srvVol.level)))
+          : mapped;
+        lastConfirmedVol = confirmed;
+        lastSentVol = confirmed;
+        if(r.data.state) applyLiteState(r.data.state, { snap, ownVol: true });
+        else { $('volSlider').value = String(confirmed); updateVolDisplay(confirmed); }
+        showToast(OK_MAP.volume_updated + ' (' + pct + '%)', 'ok');
+        return true;
+      }
+      if(mySeq === volSeq){
+        $('volSlider').value = String(lastConfirmedVol);
+        updateVolDisplay(lastConfirmedVol);
+        lastSentVol = lastConfirmedVol;
+        if(r.status !== 401) showToast(errMsg(r, ERR_MAP.invalid_percent), 'err');
+      }
+      return false;
+    };
+    return sourceBtn ? withBusy(sourceBtn, run) : run();
+  }
+  document.querySelectorAll('button[data-vol-pct]').forEach(b => {
+    b.onclick = ()=> sendVolumePercent(b.dataset.volPct, b);
+  });
+  if($('volPctBtn')){
+    $('volPctBtn').onclick = ()=> sendVolumePercent($('volPctIn') ? $('volPctIn').value : '', $('volPctBtn'));
+  }
+  if($('mobVolDownBtn')){
+    attachHoldRepeat($('mobVolDownBtn'), ()=> stepVolume(-1, $('mobVolDownBtn')));
+    $('mobVolDownBtn').onclick = ()=> stepVolume(-1, $('mobVolDownBtn'));
+  }
+  if($('mobVolUpBtn')){
+    attachHoldRepeat($('mobVolUpBtn'), ()=> stepVolume(1, $('mobVolUpBtn')));
+    $('mobVolUpBtn').onclick = ()=> stepVolume(1, $('mobVolUpBtn'));
+  }
+  if($('mobMuteBtn')){
+    $('mobMuteBtn').onclick = ()=>{ if($('muteBtn')) return $('muteBtn').click(); };
+  }
+  if($('mobPlayPauseBtn')){
+    $('mobPlayPauseBtn').onclick = ()=>{ if(playPauseBtn) return playPauseBtn.click(); };
+  }
+  if($('wpRefreshDailyBtn')){
+    $('wpRefreshDailyBtn').onclick = ()=> withBusy($('wpRefreshDailyBtn'), async ()=>{
+      const r = await api('POST', '/api/action', {action: 'refresh_daily_wallpaper'});
+      if(r.stale) return;
+      if(r.ok){
+        const rawMsg = typeof r.data.result === 'string' ? r.data.result : (typeof r.data.message === 'string' ? r.data.message : '');
+        showToast(okText(rawMsg, OK_MAP.daily_wallpaper_refreshed), 'ok');
+        scheduleStatusRefresh(400);
+      } else if(r.status !== 401){
+        showToast(errMsg(r, 'Не удалось обновить «Фото дня»'), 'err');
+      }
+    });
+  }
+  if($('oledBlackoutBtn')){
+    $('oledBlackoutBtn').onclick = ()=> withBusy($('oledBlackoutBtn'), async ()=>{
+      const r = await api('POST', '/api/action', {action: 'audio_blackout', trueBlack: true, preset: 'TRUE_OLED_BLACK'});
+      if(r.stale) return;
+      if(r.ok){
+        const rawMsg = typeof r.data.result === 'string' ? r.data.result : (typeof r.data.message === 'string' ? r.data.message : '');
+        showToast(okText(rawMsg, OK_MAP.audio_blackout), 'ok');
+        scheduleStatusRefresh(350);
+      } else if(r.status !== 401){
+        showToast(errMsg(r, 'Не удалось включить OLED Blackout'), 'err');
+      }
+    });
+  }
   attachHoldRepeat($('volDownBtn'), ()=> stepVolume(-1, $('volDownBtn')));
   attachHoldRepeat($('volUpBtn'), ()=> stepVolume(1, $('volUpBtn')));
   $('volDownBtn').onclick = ()=> stepVolume(-1, $('volDownBtn'));
@@ -4812,6 +5472,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
           showToast(OK_MAP.sleep_sent, 'ok', {
             label: 'Пробудить',
             durationMs: 6000,
+            openerEl: $('hdmiSleepBtn'),
             onClick: async ()=>{
               const rw = await api('POST', '/api/action', {action: 'hdmi_wake'});
               if(rw.stale) return;
@@ -4843,16 +5504,31 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     if(!Number.isFinite(x) || !Number.isFinite(y)) return null;
     return {x, y};
   }
-  function updatePadSpot(e){
+  function flushPadSpot(){
+    padSpotRaf = null;
+    const pad = $('touchpad');
+    if(!pad || !pad.style || typeof pad.style.setProperty !== 'function') return;
+    pad.style.setProperty('--px', padPendingPx + '%');
+    pad.style.setProperty('--py', padPendingPy + '%');
+  }
+  function updatePadSpot(e, immediate){
     const pad = $('touchpad');
     const pt = readFinitePoint(e);
-    if(!pt || !pad || !pad.style || typeof pad.style.setProperty !== 'function' || typeof pad.getBoundingClientRect !== 'function') return;
-    const rc = pad.getBoundingClientRect();
+    if(!pt || !pad || !pad.style || typeof pad.style.setProperty !== 'function') return;
+    if(!padCachedRect && typeof pad.getBoundingClientRect === 'function'){
+      padCachedRect = pad.getBoundingClientRect();
+    }
+    const rc = padCachedRect;
     if(rc && rc.width > 0 && rc.height > 0){
-      const px = Math.max(0, Math.min(100, Math.round(((pt.x - rc.left) / rc.width) * 100)));
-      const py = Math.max(0, Math.min(100, Math.round(((pt.y - rc.top) / rc.height) * 100)));
-      pad.style.setProperty('--px', px + '%');
-      pad.style.setProperty('--py', py + '%');
+      padPendingPx = Math.max(0, Math.min(100, Math.round(((pt.x - rc.left) / rc.width) * 100)));
+      padPendingPy = Math.max(0, Math.min(100, Math.round(((pt.y - rc.top) / rc.height) * 100)));
+      if(immediate){
+        cancelPadSpotRaf();
+        flushPadSpot();
+      } else if(padSpotRaf === null){
+        if(typeof requestAnimationFrame === 'function') padSpotRaf = requestAnimationFrame(flushPadSpot);
+        else flushPadSpot();
+      }
     }
   }
   $('touchpad').addEventListener('pointerdown', e => {
@@ -4866,8 +5542,9 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     padSx = pt.x; padSy = pt.y;
     padStepX = padSx; padStepY = padSy;
     padStepCount = 0; padLastStepMs = 0;
+    padCachedRect = (typeof pad.getBoundingClientRect === 'function') ? pad.getBoundingClientRect() : null;
     pad.classList.add('pad-active');
-    updatePadSpot(e);
+    updatePadSpot(e, true);
     let captured = false;
     if(typeof pad.setPointerCapture === 'function' && e && e.pointerId !== undefined){
       try{ pad.setPointerCapture(e.pointerId); captured = true; }catch(_){}
@@ -4990,6 +5667,25 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         }
       }
       return;
+    }
+    if(toastHasAction && toastActionBtn && $('toast') && $('toast').style.display !== 'none'){
+      const aeToast = document.activeElement;
+      const inToast = aeToast === toastActionBtn || aeToast === toastCloseBtn;
+      if(e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyZ' || e.key === 'z' || e.key === 'Z' || e.key === 'я' || e.key === 'Я')){
+        e.preventDefault();
+        toastActionBtn.click();
+        return;
+      }
+      if(e.key === 'Escape' && inToast){
+        e.preventDefault();
+        hideToast(true);
+        return;
+      }
+      if(e.key === 'Tab' && !e.shiftKey && !inToast && toastOpenerEl && (aeToast === toastOpenerEl || ((!aeToast || aeToast === document.body) && busyFocusedEls.has(toastOpenerEl)) || (toastOpenerEl === $('saveCityBtn') && aeToast === $('cityIn')) || (toastOpenerEl === $('saveMacBtn') && aeToast === $('macIn')))){
+        e.preventDefault();
+        if(typeof toastActionBtn.focus === 'function'){ try{ toastActionBtn.focus(); }catch(_){} }
+        return;
+      }
     }
     if(!pin || $('appWrap').classList.contains('hidden')) return;
     if(e.ctrlKey || e.metaKey || e.altKey) return;
@@ -5124,9 +5820,62 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       showToast('Бэкап скачан', 'ok');
     }, 'Экспорт…');
   };
+  function formatSavedAtRu(ms){
+    if(typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
+    const d = new Date(ms);
+    if(!Number.isFinite(d.getTime())) return '';
+    const p = n => (n < 10 ? '0' : '') + n;
+    return p(d.getDate()) + '.' + p(d.getMonth() + 1) + '.' + d.getFullYear() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function buildClientBackupDiffs(parsed){
+    const diffs = [];
+    const cur = (lastStatusData && typeof lastStatusData === 'object') ? lastStatusData : null;
+    if(!cur || !parsed || typeof parsed !== 'object') return diffs;
+    const fmtB = v => v ? 'Вкл' : 'Выкл';
+    const fmtM = m => { const n = Number(m) || 0; if(n <= 0) return 'Выкл'; if(n % 60 === 0 && n >= 120) return (n / 60) + ' ч'; return n + ' мин'; };
+    const homeLbl = {DOCK: 'Док', GRID: 'Сетка'};
+    const wpLbl = {BUILTIN: 'Встроенные фото', CUSTOM: 'Свои (/sdcard/Pictures)', GRADIENT: 'Тёмный градиент', ALL: 'Встроенные + свои', ONLINE_DAILY: 'Фото дня — Bing / Wikimedia'};
+    const clkLbl = {THIN: 'Тонкие', CINEMA: 'Кино', MINIMAL: 'Минимал', ANALOG: 'Аналоговые'};
+    const nModeLbl = {AUTO: 'Авто', ON: 'Вкл', OFF: 'Выкл'};
+    const add = (key, a, b)=>{ if(a !== undefined && b !== undefined && a !== b) diffs.push({key, label: localizeBackupField(key), before: String(a), after: String(b)}); };
+    const ap = parsed.appearance;
+    if(ap && typeof ap === 'object' && !Array.isArray(ap)){
+      if(typeof ap.homeMode === 'string' && typeof cur.homeMode === 'string') add('appearance.homeMode', homeLbl[cur.homeMode.toUpperCase()] || cur.homeMode, homeLbl[ap.homeMode.toUpperCase()] || ap.homeMode);
+      if(typeof ap.wallpaperSource === 'string' && typeof cur.wallpaperSource === 'string') add('appearance.wallpaperSource', wpLbl[cur.wallpaperSource.toUpperCase()] || cur.wallpaperSource, wpLbl[ap.wallpaperSource.toUpperCase()] || ap.wallpaperSource);
+      if(typeof ap.wallpaperIntervalMin === 'number' && typeof cur.wallpaperIntervalMin === 'number') add('appearance.wallpaperIntervalMin', fmtM(cur.wallpaperIntervalMin), fmtM(ap.wallpaperIntervalMin));
+      if(typeof ap.ambientTimeoutMin === 'number' && typeof cur.ambientTimeoutMin === 'number') add('appearance.ambientTimeoutMin', fmtM(cur.ambientTimeoutMin), fmtM(ap.ambientTimeoutMin));
+      if(typeof ap.dimPercent === 'number' && typeof cur.dimPercent === 'number') add('appearance.dimPercent', cur.dimPercent + '%', ap.dimPercent + '%');
+      if(typeof ap.clockStyle === 'string' && typeof cur.clockStyle === 'string') add('appearance.clockStyle', clkLbl[cur.clockStyle.toUpperCase()] || cur.clockStyle, clkLbl[ap.clockStyle.toUpperCase()] || ap.clockStyle);
+      if(typeof ap.wallpaperLocked === 'boolean' && typeof cur.wallpaperLocked === 'boolean') add('appearance.wallpaperLocked', fmtB(cur.wallpaperLocked), fmtB(ap.wallpaperLocked));
+      if(typeof ap.dockPinnedOnly === 'boolean' && typeof cur.dockPinnedOnly === 'boolean') add('appearance.dockPinnedOnly', fmtB(cur.dockPinnedOnly), fmtB(ap.dockPinnedOnly));
+      if(typeof ap.showClock === 'boolean' && typeof cur.showClock === 'boolean') add('appearance.showClock', fmtB(cur.showClock), fmtB(ap.showClock));
+    }
+    const ni = parsed.night;
+    if(ni && typeof ni === 'object' && !Array.isArray(ni)){
+      if(typeof ni.mode === 'string' && typeof cur.nightMode === 'string') add('night.mode', nModeLbl[cur.nightMode.toUpperCase()] || cur.nightMode, nModeLbl[ni.mode.toUpperCase()] || ni.mode);
+      if(typeof ni.startHour === 'number' && typeof cur.nightStart === 'number') add('night.startHour', cur.nightStart + ':00', ni.startHour + ':00');
+      if(typeof ni.endHour === 'number' && typeof cur.nightEnd === 'number') add('night.endHour', cur.nightEnd + ':00', ni.endHour + ':00');
+      if(typeof ni.nightDimPercent === 'number' && typeof cur.nightDimPercent === 'number') add('night.nightDimPercent', cur.nightDimPercent + '%', ni.nightDimPercent + '%');
+      if(typeof ni.useSunSchedule === 'boolean' && typeof cur.useSunSchedule === 'boolean') add('night.useSunSchedule', fmtB(cur.useSunSchedule), fmtB(ni.useSunSchedule));
+    }
+    if(parsed.sleep && typeof parsed.sleep === 'object' && typeof parsed.sleep.hdmiOff === 'boolean' && typeof cur.sleepHdmiOff === 'boolean'){
+      add('sleep.hdmiOff', fmtB(cur.sleepHdmiOff), fmtB(parsed.sleep.hdmiOff));
+    }
+    if(parsed.weather && typeof parsed.weather === 'object' && typeof parsed.weather.cityName === 'string' && typeof cur.weatherCity === 'string'){
+      add('weather.cityName', cur.weatherCity || 'Выкл', parsed.weather.cityName || 'Выкл');
+    }
+    return diffs;
+  }
   function openBackupRollbackModal(returnEl){
     if(backupInFlight > 0) return;
     let desc = 'Восстановится снимок настроек, сохранённый автоматически перед последним импортом бэкапа (PIN не изменится).';
+    if(backupUndoSavedAtMs > 0){
+      const tsLbl = formatSavedAtRu(backupUndoSavedAtMs);
+      if(tsLbl) desc += ' Снимок от: ' + tsLbl + '.';
+    }
+    if(backupUndoSummary){
+      desc += ' До импорта: ' + backupUndoSummary.replace(/\s*\n\s*/g, ' · ') + '.';
+    }
     const curPort = lastWebRemotePort || (typeof location !== 'undefined' && location && location.port ? Number(location.port) : 0);
     if(backupUndoDisablesWebRemote){
       desc += ' Внимание: откат отключит Web-пульт на ТВ — текущая сессия оборвётся.';
@@ -5146,6 +5895,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         if(backupInFlight > 0) return;
         const ep = sessionEpoch;
         const mySeq = ++backupSeq;
+        abortControllers(statusControllers);
+        bumpAllConfigSeqs();
         latestStatusSeq++;
         backupInFlight++;
         syncBackupButtonsLock();
@@ -5158,10 +5909,14 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         if(r.stale || mySeq !== backupSeq) return;
         if(r.ok){
           backupSeq++;
+          abortControllers(statusControllers);
+          bumpAllConfigSeqs();
           latestStatusSeq++;
           clearConfigInputDirty();
           backupUndoDisablesWebRemote = false;
           backupUndoWebRemotePort = 0;
+          backupUndoSummary = '';
+          backupUndoSavedAtMs = 0;
           if($('backupUndoRow')) $('backupUndoRow').classList.add('hidden');
           const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
           showToast(okText(rawMsg, OK_MAP.backup_rolled_back), 'ok');
@@ -5171,6 +5926,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
           if(r.status === 409 || eCode === 'undo_unavailable' || eCode === 'no_undo_snapshot'){
             backupUndoDisablesWebRemote = false;
             backupUndoWebRemotePort = 0;
+            backupUndoSummary = '';
+            backupUndoSavedAtMs = 0;
             if($('backupUndoRow')) $('backupUndoRow').classList.add('hidden');
           }
           showToast(errMsg(r, ERR_MAP.undo_unavailable), 'err');
@@ -5261,7 +6018,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       let wrWarn = '';
       const wr = parsed.webRemote;
       if(wr && typeof wr === 'object' && !Array.isArray(wr)){
-        const curPort = (typeof location !== 'undefined' && location && location.port) ? Number(location.port) : 8765;
+        const curPort = lastWebRemotePort || ((typeof location !== 'undefined' && location && location.port) ? Number(location.port) : 8765);
         if(wr.enabled === false){
           wrWarn = ' ⚠ Внимание: бэкап отключит Web-пульт на ТВ — текущая сессия оборвётся.';
         } else if(typeof wr.port === 'number' && Number.isFinite(wr.port) && Number.isInteger(wr.port)){
@@ -5271,10 +6028,44 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
           }
         }
       }
+      let dryChanges = [];
+      let dryWarns = [];
+      if(reqEpoch === sessionEpoch && pin){
+        const dr = await api('POST', '/api/backup?dryRun=1', undefined, txt, {'Content-Type':'application/json; charset=utf-8'}, 5000, true);
+        if(reqEpoch !== sessionEpoch || !pin) return;
+        if(dr.ok && dr.data && typeof dr.data === 'object'){
+          const rawCh = Array.isArray(dr.data.changes) ? dr.data.changes : (Array.isArray(dr.data.diffs) ? dr.data.diffs : []);
+          for(let i = 0; i < rawCh.length; i++){
+            const c = rawCh[i];
+            if(c && typeof c === 'object'){
+              const lbl = localizeBackupField(typeof c.label === 'string' && c.label ? c.label : (typeof c.key === 'string' ? c.key : ''));
+              const b = c.before !== undefined ? String(c.before) : '';
+              const a = c.after !== undefined ? String(c.after) : '';
+              if(lbl) dryChanges.push({ label: lbl, before: b, after: a });
+            } else if(typeof c === 'string' && c.trim()){
+              dryChanges.push({ line: c.trim() });
+            }
+          }
+          if(Array.isArray(dr.data.warnings)){
+            dryWarns = dr.data.warnings.filter(w => typeof w === 'string' && w.trim()).map(w => localizeBackupField(w.trim())).filter(Boolean);
+          }
+          if(!wrWarn && dr.data.disablesWebRemote === true){
+            wrWarn = ' ⚠ Внимание: бэкап отключит Web-пульт на ТВ — текущая сессия оборвётся.';
+          }
+        }
+      }
+      if(dryChanges.length === 0) dryChanges = buildClientBackupDiffs(parsed);
+      const ruSections = keys.map(localizeBackupSection).filter(Boolean);
+      let diffNote = '';
+      if(dryChanges.length > 0){
+        const lines = dryChanges.slice(0, 12).map(c => c.line ? c.line : (c.label + ': ' + c.before + ' → ' + c.after));
+        diffNote = ' Изменения (Было → Станет): ' + lines.join(' · ') + (dryChanges.length > 12 ? (' (+' + (dryChanges.length - 12) + ')') : '') + '.';
+      }
+      const dryWarnNote = dryWarns.length > 0 ? (' Предупреждения: ' + dryWarns.join(', ') + '.') : '';
       const previewInfo = 'Файл: ' + (f.name || 'backup.json') + ' (' + Math.max(1, Math.round(utf8ByteLen(txt) / 1024)) + ' КБ)' +
         ' · схема v' + parsed.schemaVersion +
-        ' · разделы: ' + keys.join(', ') +
-        '. Текущие настройки будут перезаписаны (PIN сохранится).' + wrWarn;
+        ' · разделы: ' + ruSections.join(', ') +
+        '. Текущие настройки будут перезаписаны (PIN сохранится).' + diffNote + dryWarnNote + wrWarn;
       openConfirmModal({
         title: 'Импортировать настройки из JSON?',
         desc: previewInfo,
@@ -5287,6 +6078,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
           if(backupInFlight > 0) return;
           const ep = sessionEpoch;
           const mySeq = ++backupSeq;
+          abortControllers(statusControllers);
+          bumpAllConfigSeqs();
           latestStatusSeq++;
           backupInFlight++;
           syncBackupButtonsLock();
@@ -5299,11 +6092,13 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
           if(r.stale || mySeq !== backupSeq) return;
           if(r.ok){
             backupSeq++;
+            abortControllers(statusControllers);
+            bumpAllConfigSeqs();
             latestStatusSeq++;
             const changed = r.data.changed !== false;
             if(changed) clearConfigInputDirty();
             const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
-            const warns = Array.isArray(r.data.warnings) ? r.data.warnings.filter(w => typeof w === 'string').map(w => w.trim()).filter(Boolean) : [];
+            const warns = Array.isArray(r.data.warnings) ? r.data.warnings.filter(w => typeof w === 'string').map(w => localizeBackupField(w.trim())).filter(Boolean) : [];
             if(warns.length > 0){
               const summary = warns.slice(0, 3).join('; ') + (warns.length > 3 ? (' (+' + (warns.length - 3) + ')') : '');
               const warnMsg = (changed ? 'Настройки восстановлены с предупреждениями: ' : 'Пропущенные поля бэкапа: ') + summary;
@@ -5311,7 +6106,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
                 if($('backupUndoRow')) $('backupUndoRow').classList.remove('hidden');
                 showToast(warnMsg, 'warn', {
                   label: 'Откатить',
-                  durationMs: 8000,
+                  durationMs: 20000,
+                  openerEl: $('importBtn'),
                   onClick: ()=> openBackupRollbackModal($('importBtn'))
                 });
               } else {
@@ -5321,7 +6117,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
               if($('backupUndoRow')) $('backupUndoRow').classList.remove('hidden');
               showToast(okText(rawMsg, OK_MAP.backup_restored), 'ok', {
                 label: 'Откатить',
-                durationMs: 8000,
+                durationMs: 20000,
+                openerEl: $('importBtn'),
                 onClick: ()=> openBackupRollbackModal($('importBtn'))
               });
             } else {
@@ -5349,6 +6146,14 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       }, 250);
     }
   });
+  if($('rememberPin')){
+    $('rememberPin').addEventListener('change', ()=>{
+      if(!$('rememberPin').checked){
+        if(/^\d{6}$/.test(pin) && !$('appWrap').classList.contains('hidden')) ssSet(LS_KEY, pin);
+        lsRemove(LS_KEY);
+      } else if(pin && !$('appWrap').classList.contains('hidden')) lsSet(LS_KEY, pin);
+    });
+  }
   $('pinBtn').onclick = ()=> {
     if(loginLockSec > 0) return;
     return withBusy($('pinBtn'), async ()=>{
@@ -5366,6 +6171,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         ssSet(LS_KEY, v);
         const rem = $('rememberPin');
         if(rem && rem.checked) lsSet(LS_KEY, v);
+        else lsRemove(LS_KEY);
       }
     }, 'Вход…');
   };
@@ -5477,6 +6283,9 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
   $('sendTextBtn').onclick = ()=> sendTextFlow(false, $('sendTextBtn'));
   $('pasteEnterBtn').onclick = ()=> sendTextFlow(true, $('pasteEnterBtn'));
   if($('urlPkgSel')){
+    ['focus', 'pointerdown', 'mousedown', 'keydown'].forEach(ev => {
+      $('urlPkgSel').addEventListener(ev, ()=>{ materializeUrlPkgOptions(true); });
+    });
     $('urlPkgSel').addEventListener('change', ()=>{
       lsSet(LS_URL_PKG_KEY, String($('urlPkgSel').value || '').trim());
     });
@@ -5544,51 +6353,98 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
   document.querySelectorAll('button[data-sleep]').forEach(b => {
     b.onclick = ()=> applySleepTimer(b.dataset.sleep, b);
   });
-  if($('sleepHdmiOff')){
-    $('sleepHdmiOff').addEventListener('change', async ()=>{
-      if(!bridgeAvail) return;
-      const ep = sessionEpoch;
-      const mySeq = ++sleepHdmiSeq;
-      const hadOverlap = sleepHdmiInFlight > 0;
-      latestStatusSeq++;
-      const checked = !!$('sleepHdmiOff').checked;
-      sleepHdmiInFlight++;
-      let r;
+  const INSTANT_CFG_KEYS = ['sleepHdmiOff','wallpaperSource','wallpaperLocked','clockStyle','wallpaperIntervalMin','dimPercent','nightDimPercent','ambientTimeoutMin','dockPinnedOnly','showClock','useSunSchedule'];
+  function bumpCfgKeyEpoch(k){
+    cfgKeyEpochs[k] = (cfgKeyEpochs[k] || 0) + 1;
+    const oldQ = cfgQueues[k];
+    if(oldQ && oldQ.controllers) abortControllers(oldQ.controllers);
+    delete cfgQueues[k];
+  }
+  function invalidateWpSourceQueue(){
+    bumpCfgKeyEpoch('wallpaperSource');
+    wpSourceInFlight = 0;
+    wpSourceSeq++;
+  }
+  function bumpAllConfigSeqs(){
+    INSTANT_CFG_KEYS.forEach(bumpCfgKeyEpoch);
+    Object.keys(cfgQueues).forEach(k => { delete cfgQueues[k]; });
+    sleepHdmiInFlight = 0; wpSourceInFlight = 0; wpLockInFlight = 0; clockStyleInFlight = 0;
+    wpIntervalInFlight = 0; dimPercentInFlight = 0; nightDimInFlight = 0; ambientTimeoutInFlight = 0;
+    dockPinnedOnlyInFlight = 0; showClockInFlight = 0; useSunInFlight = 0;
+    citySeq++; macSeq++; wolNameSeq++; nightSeq++; nightHoursSeq++;
+    sleepTimerSeq++; sleepHdmiSeq++; wpSourceSeq++; wpLockSeq++; clockStyleSeq++;
+    wpIntervalSeq++; dimPercentSeq++; nightDimSeq++; ambientTimeoutSeq++;
+    dockPinnedOnlySeq++; showClockSeq++; useSunSeq++; wpListSeq++; dockMutationSeq++;
+  }
+  function enqueueInstantConfig(key, val, hooks){
+    let q = cfgQueues[key];
+    if(!q){
+      q = { busy: false, hasNext: false, nextVal: undefined, nextEpoch: 0, controllers: new Set() };
+      cfgQueues[key] = q;
+    }
+    const ep = sessionEpoch;
+    hooks.bumpSeq();
+    latestStatusSeq++;
+    q.hasNext = true;
+    q.nextVal = val;
+    q.nextEpoch = cfgKeyEpochs[key] || 0;
+    if(q.busy) return Promise.resolve();
+    q.busy = true;
+    hooks.setInFlight(1);
+    return (async ()=>{
+      let anyConfirmed = false;
       try{
-        r = await api('POST', '/api/config', {sleepHdmiOff: checked});
-      }finally{
-        if(ep === sessionEpoch) sleepHdmiInFlight = Math.max(0, sleepHdmiInFlight - 1);
-      }
-      if(r.stale) return;
-      if(mySeq !== sleepHdmiSeq){
-        if(r.ok){
-          if(mySeq > sleepHdmiConfirmedSeq){
-            sleepHdmiConfirmedSeq = mySeq;
-            lastSleepHdmiOff = checked;
-            if(sleepHdmiNeedsSync){
-              sleepHdmiNeedsSync = false;
-              $('sleepHdmiOff').checked = bridgeAvail ? lastSleepHdmiOff : false;
+        while(q.hasNext && ep === sessionEpoch && pin && cfgQueues[key] === q){
+          const curVal = q.nextVal;
+          const myCfgEpoch = q.nextEpoch;
+          q.hasNext = false;
+          if(myCfgEpoch !== (cfgKeyEpochs[key] || 0)) continue;
+          const r = await api('POST', '/api/config', {[key]: curVal}, undefined, undefined, undefined, false, undefined, {trackSet: q.controllers});
+          if(r.stale || r.abortedByClient || ep !== sessionEpoch || cfgQueues[key] !== q) return;
+          const epochStillMine = (cfgKeyEpochs[key] || 0) === myCfgEpoch;
+          if(q.hasNext){
+            if(r.ok && epochStillMine){
+              anyConfirmed = true;
+              hooks.onConfirmed(curVal);
             }
+            continue;
           }
-          scheduleStatusRefresh(250);
+          if(!epochStillMine) return;
+          if(r.ok){
+            hooks.bumpSeq();
+            latestStatusSeq++;
+            hooks.onConfirmed(curVal);
+            hooks.applyUi(curVal);
+            const okM = typeof hooks.okMsg === 'function' ? hooks.okMsg(curVal) : hooks.okMsg;
+            if(okM) showToast(okM, 'ok');
+            if(hooks.refreshMs) scheduleStatusRefresh(hooks.refreshMs);
+          } else if(r.status !== 401){
+            hooks.rollbackUi();
+            showToast(errMsg(r, hooks.errFallback || 'Ошибка сохранения настройки'), 'err');
+            if(anyConfirmed && hooks.refreshMs) scheduleStatusRefresh(hooks.refreshMs);
+          }
         }
-        return;
-      }
-      if(r.ok){
-        sleepHdmiSeq++;
-        latestStatusSeq++;
-        if(mySeq > sleepHdmiConfirmedSeq){
-          sleepHdmiConfirmedSeq = mySeq;
-          lastSleepHdmiOff = checked;
+      }finally{
+        if(ep === sessionEpoch && cfgQueues[key] === q){
+          q.busy = false;
+          hooks.setInFlight(0);
         }
-        sleepHdmiNeedsSync = false;
-        $('sleepHdmiOff').checked = bridgeAvail ? checked : false;
-        showToast(checked ? 'HDMI-CEC по таймеру включён' : 'HDMI-CEC по таймеру выключен', 'ok');
-      } else if(r.status !== 401){
-        $('sleepHdmiOff').checked = bridgeAvail ? lastSleepHdmiOff : false;
-        showToast(errMsg(r, 'Ошибка сохранения настройки'), 'err');
-        if(hadOverlap || sleepHdmiInFlight > 0){ sleepHdmiNeedsSync = true; scheduleStatusRefresh(250); }
       }
+    })();
+  }
+  if($('sleepHdmiOff')){
+    $('sleepHdmiOff').addEventListener('change', ()=>{
+      if(!bridgeAvail) return;
+      return enqueueInstantConfig('sleepHdmiOff', !!$('sleepHdmiOff').checked, {
+        bumpSeq: ()=> ++sleepHdmiSeq,
+        getSeq: ()=> sleepHdmiSeq,
+        setInFlight: n => { sleepHdmiInFlight = n; },
+        onConfirmed: v => { sleepHdmiConfirmedSeq = sleepHdmiSeq; lastSleepHdmiOff = v; sleepHdmiNeedsSync = false; },
+        applyUi: v => { $('sleepHdmiOff').checked = bridgeAvail ? v : false; },
+        rollbackUi: ()=> { $('sleepHdmiOff').checked = bridgeAvail ? lastSleepHdmiOff : false; },
+        okMsg: v => v ? 'HDMI-CEC по таймеру включён' : 'HDMI-CEC по таймеру выключен',
+        errFallback: 'Ошибка сохранения настройки'
+      });
     });
   }
   if($('wpPreview')){
@@ -5622,84 +6478,119 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     });
   }
   if($('wpSourceSel')){
-    $('wpSourceSel').addEventListener('change', async ()=>{
-      const ep = sessionEpoch;
-      const mySeq = ++wpSourceSeq;
-      const hadOverlap = wpSourceInFlight > 0;
-      latestStatusSeq++;
-      const src = $('wpSourceSel').value;
-      wpSourceInFlight++;
-      let r;
-      try{
-        r = await api('POST', '/api/config', {wallpaperSource: src});
-      }finally{
-        if(ep === sessionEpoch) wpSourceInFlight = Math.max(0, wpSourceInFlight - 1);
-      }
-      if(r.stale) return;
-      if(mySeq !== wpSourceSeq){
-        if(r.ok){
-          if(mySeq > wpSourceConfirmedSeq){
-            wpSourceConfirmedSeq = mySeq;
-            lastSavedWpSource = src;
-            if(wpSourceNeedsSync){
-              wpSourceNeedsSync = false;
-              $('wpSourceSel').value = lastSavedWpSource;
-            }
-          }
-          scheduleStatusRefresh(250);
-        }
-        return;
-      }
-      if(r.ok){
-        wpSourceSeq++; latestStatusSeq++;
-        if(mySeq > wpSourceConfirmedSeq){ wpSourceConfirmedSeq = mySeq; lastSavedWpSource = src; }
-        wpSourceNeedsSync = false; $('wpSourceSel').value = src; showToast('Источник обоев обновлён', 'ok'); scheduleStatusRefresh(400);
-      } else if(r.status !== 401){
-        $('wpSourceSel').value = lastSavedWpSource;
-        showToast(errMsg(r, 'Ошибка смены источника обоев'), 'err');
-        if(hadOverlap || wpSourceInFlight > 0){ wpSourceNeedsSync = true; scheduleStatusRefresh(250); }
-      }
-    });
+    $('wpSourceSel').addEventListener('change', ()=> enqueueInstantConfig('wallpaperSource', $('wpSourceSel').value, {
+      bumpSeq: ()=> ++wpSourceSeq,
+      getSeq: ()=> wpSourceSeq,
+      setInFlight: n => { wpSourceInFlight = n; },
+      onConfirmed: v => { wpSourceConfirmedSeq = wpSourceSeq; lastSavedWpSource = v; wpSourceNeedsSync = false; },
+      applyUi: v => { $('wpSourceSel').value = v; },
+      rollbackUi: ()=> { $('wpSourceSel').value = lastSavedWpSource; },
+      okMsg: 'Источник обоев обновлён',
+      errFallback: 'Ошибка смены источника обоев',
+      refreshMs: 400
+    }));
   }
   if($('wpLockChk')){
-    $('wpLockChk').addEventListener('change', async ()=>{
-      const ep = sessionEpoch;
-      const mySeq = ++wpLockSeq;
-      const hadOverlap = wpLockInFlight > 0;
-      latestStatusSeq++;
-      const locked = !!$('wpLockChk').checked;
-      wpLockInFlight++;
-      let r;
-      try{
-        r = await api('POST', '/api/config', {wallpaperLocked: locked});
-      }finally{
-        if(ep === sessionEpoch) wpLockInFlight = Math.max(0, wpLockInFlight - 1);
-      }
-      if(r.stale) return;
-      if(mySeq !== wpLockSeq){
-        if(r.ok){
-          if(mySeq > wpLockConfirmedSeq){
-            wpLockConfirmedSeq = mySeq;
-            lastSavedWpLocked = locked;
-            if(wpLockNeedsSync){
-              wpLockNeedsSync = false;
-              $('wpLockChk').checked = lastSavedWpLocked;
-            }
-          }
-          scheduleStatusRefresh(250);
+    $('wpLockChk').addEventListener('change', ()=> enqueueInstantConfig('wallpaperLocked', !!$('wpLockChk').checked, {
+      bumpSeq: ()=> ++wpLockSeq,
+      getSeq: ()=> wpLockSeq,
+      setInFlight: n => { wpLockInFlight = n; },
+      onConfirmed: v => { wpLockConfirmedSeq = wpLockSeq; lastSavedWpLocked = v; wpLockNeedsSync = false; },
+      applyUi: v => { $('wpLockChk').checked = v; },
+      rollbackUi: ()=> { $('wpLockChk').checked = lastSavedWpLocked; },
+      okMsg: v => v ? 'Автосмена обоев на паузе' : 'Автосмена обоев возобновлена',
+      errFallback: 'Ошибка сохранения настройки'
+    }));
+  }
+  if($('wpIntervalSel')){
+    $('wpIntervalSel').addEventListener('change', ()=> enqueueInstantConfig('wallpaperIntervalMin', Number($('wpIntervalSel').value) || 0, {
+      bumpSeq: ()=> ++wpIntervalSeq,
+      getSeq: ()=> wpIntervalSeq,
+      setInFlight: n => { wpIntervalInFlight = n; },
+      onConfirmed: v => { lastSavedWpInterval = v; },
+      applyUi: v => { $('wpIntervalSel').value = String(v); },
+      rollbackUi: ()=> { $('wpIntervalSel').value = String(lastSavedWpInterval); },
+      okMsg: 'Интервал смены обоев сохранён',
+      errFallback: ERR_MAP.invalid_wallpaper_interval
+    }));
+  }
+  if($('dimPercentSel')){
+    $('dimPercentSel').addEventListener('change', ()=> enqueueInstantConfig('dimPercent', Number($('dimPercentSel').value) || 0, {
+      bumpSeq: ()=> ++dimPercentSeq,
+      getSeq: ()=> dimPercentSeq,
+      setInFlight: n => { dimPercentInFlight = n; },
+      onConfirmed: v => { lastSavedDimPercent = v; },
+      applyUi: v => { $('dimPercentSel').value = String(v); },
+      rollbackUi: ()=> { $('dimPercentSel').value = String(lastSavedDimPercent); },
+      okMsg: 'Затемнение обоев сохранено',
+      errFallback: ERR_MAP.invalid_dim_percent
+    }));
+  }
+  if($('nightDimSel')){
+    $('nightDimSel').addEventListener('change', ()=> enqueueInstantConfig('nightDimPercent', Number($('nightDimSel').value) || 55, {
+      bumpSeq: ()=> ++nightDimSeq,
+      getSeq: ()=> nightDimSeq,
+      setInFlight: n => { nightDimInFlight = n; },
+      onConfirmed: v => { lastSavedNightDim = v; },
+      applyUi: v => { $('nightDimSel').value = String(v); },
+      rollbackUi: ()=> { $('nightDimSel').value = String(lastSavedNightDim); },
+      okMsg: 'Ночное затемнение сохранено',
+      errFallback: ERR_MAP.invalid_night_dim
+    }));
+  }
+  if($('ambientTimeoutSel')){
+    $('ambientTimeoutSel').addEventListener('change', ()=> enqueueInstantConfig('ambientTimeoutMin', Number($('ambientTimeoutSel').value) || 0, {
+      bumpSeq: ()=> ++ambientTimeoutSeq,
+      getSeq: ()=> ambientTimeoutSeq,
+      setInFlight: n => { ambientTimeoutInFlight = n; },
+      onConfirmed: v => { lastSavedAmbientTimeout = v; },
+      applyUi: v => { $('ambientTimeoutSel').value = String(v); },
+      rollbackUi: ()=> { $('ambientTimeoutSel').value = String(lastSavedAmbientTimeout); },
+      okMsg: 'Таймер заставки сохранён',
+      errFallback: ERR_MAP.invalid_ambient_timeout
+    }));
+  }
+  if($('dockPinnedOnlyChk')){
+    $('dockPinnedOnlyChk').addEventListener('change', ()=> enqueueInstantConfig('dockPinnedOnly', !!$('dockPinnedOnlyChk').checked, {
+      bumpSeq: ()=> ++dockPinnedOnlySeq,
+      getSeq: ()=> dockPinnedOnlySeq,
+      setInFlight: n => { dockPinnedOnlyInFlight = n; },
+      onConfirmed: v => { lastSavedDockPinnedOnly = v; },
+      applyUi: v => { $('dockPinnedOnlyChk').checked = v; },
+      rollbackUi: ()=> { $('dockPinnedOnlyChk').checked = lastSavedDockPinnedOnly; },
+      okMsg: v => v ? 'В доке показываются только избранные' : 'В доке показываются все приложения',
+      errFallback: 'Ошибка сохранения настройки'
+    }));
+  }
+  if($('showClockChk')){
+    $('showClockChk').addEventListener('change', ()=> enqueueInstantConfig('showClock', !!$('showClockChk').checked, {
+      bumpSeq: ()=> ++showClockSeq,
+      getSeq: ()=> showClockSeq,
+      setInFlight: n => { showClockInFlight = n; },
+      onConfirmed: v => { lastSavedShowClock = v; },
+      applyUi: v => { $('showClockChk').checked = v; },
+      rollbackUi: ()=> { $('showClockChk').checked = lastSavedShowClock; },
+      okMsg: v => v ? 'Часы на главном экране включены' : 'Часы на главном экране скрыты',
+      errFallback: 'Ошибка сохранения настройки'
+    }));
+  }
+  if($('nightSunChk')){
+    $('nightSunChk').addEventListener('change', ()=> enqueueInstantConfig('useSunSchedule', !!$('nightSunChk').checked, {
+      bumpSeq: ()=> ++useSunSeq,
+      getSeq: ()=> useSunSeq,
+      setInFlight: n => { useSunInFlight = n; },
+      onConfirmed: v => {
+        lastSavedUseSun = v;
+        if($('nightSunStatus')){
+          $('nightSunStatus').textContent = v ? ((lastNightLabel && lastNightLabel.indexOf('По солнцу') >= 0) ? lastNightLabel : 'По солнцу (ожидание данных погоды)') : '';
         }
-        return;
-      }
-      if(r.ok){
-        wpLockSeq++; latestStatusSeq++;
-        if(mySeq > wpLockConfirmedSeq){ wpLockConfirmedSeq = mySeq; lastSavedWpLocked = locked; }
-        wpLockNeedsSync = false; $('wpLockChk').checked = locked; showToast(locked ? 'Автосмена обоев на паузе' : 'Автосмена обоев возобновлена', 'ok');
-      } else if(r.status !== 401){
-        $('wpLockChk').checked = lastSavedWpLocked;
-        showToast(errMsg(r, 'Ошибка сохранения настройки'), 'err');
-        if(hadOverlap || wpLockInFlight > 0){ wpLockNeedsSync = true; scheduleStatusRefresh(250); }
-      }
-    });
+      },
+      applyUi: v => { $('nightSunChk').checked = v; },
+      rollbackUi: ()=> { $('nightSunChk').checked = lastSavedUseSun; },
+      okMsg: v => v ? 'Ночной режим по закату/рассвету включён' : 'Ночной режим по фиксированным часам',
+      errFallback: 'Ошибка сохранения расписания',
+      refreshMs: 400
+    }));
   }
   if($('wpListRefreshBtn')){
     $('wpListRefreshBtn').onclick = ()=> withBusy($('wpListRefreshBtn'), ()=> loadUploadedWallpapers(true));
@@ -5766,7 +6657,9 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       }
       const safe = 'web_'+Date.now()+'.'+ext;
       updateWpProgressUi(0, bytes.length);
+      abortControllers(statusControllers);
       wpListSeq++;
+      wpSourceSeq++;
       wpListInFlight++;
       let r;
       try{
@@ -5786,12 +6679,19 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       }
       if(r.ok){
         updateWpProgressUi(bytes.length, bytes.length);
+        abortControllers(statusControllers);
         latestStatusSeq++;
         wpListSeq++;
+        wpSourceSeq++;
         $('wpFile').value = '';
         clearWpPreview();
         const rawMsg = typeof r.data.message === 'string' ? r.data.message : '';
         if(rawMsg === 'saved_switched_all' || rawMsg.startsWith('saved_switched_all:')){
+          invalidateWpSourceQueue();
+          lastSavedWpSource = 'ALL';
+          wpSourceNeedsSync = false;
+          wpSourceConfirmedSeq = wpSourceSeq;
+          if($('wpSourceSel')) $('wpSourceSel').value = 'ALL';
           showToast(OK_MAP.saved_switched_all, 'ok');
           scheduleStatusRefresh(350);
         } else {
@@ -5862,7 +6762,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       if(!cleanCity) lastWeatherSummary = '';
       renderTelMeta();
       if(!cleanCity && prevVal){
-        showToast('Погода отключена', 'warn', {label:'Отменить', onClick:()=>{ $('cityIn').value = prevVal; return withBusy($('saveCityBtn'), ()=> saveCityVal(prevVal, ''), 'Поиск…'); }});
+        const cityOpener = (typeof document !== 'undefined' && document.activeElement === $('cityIn')) ? $('cityIn') : $('saveCityBtn');
+        showToast('Погода отключена', 'warn', {label:'Отменить', openerEl: cityOpener, onClick:()=>{ $('cityIn').value = prevVal; return withBusy($('saveCityBtn'), ()=> saveCityVal(prevVal, ''), 'Поиск…'); }});
       } else {
         showToast(cleanCity ? 'Город сохранён' : 'Погода отключена', 'ok');
       }
@@ -5894,7 +6795,8 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
         $('wolBtn').title = wolDisabled ? 'Нажмите, чтобы указать MAC-адрес ПК в настройках ниже' : '';
       }
       if(!val && prevVal){
-        showToast('Включение ПК отключено', 'warn', {label:'Отменить', onClick:()=>{ $('macIn').value = prevVal; return withBusy($('saveMacBtn'), ()=> saveMacVal(prevVal, '')); }});
+        const macOpener = (typeof document !== 'undefined' && document.activeElement === $('macIn')) ? $('macIn') : $('saveMacBtn');
+        showToast('Включение ПК отключено', 'warn', {label:'Отменить', openerEl: macOpener, onClick:()=>{ $('macIn').value = prevVal; return withBusy($('saveMacBtn'), ()=> saveMacVal(prevVal, '')); }});
       } else {
         showToast(val ? 'MAC сохранён' : 'Включение ПК отключено', 'ok');
       }
@@ -5941,44 +6843,16 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
     });
   }
   if($('clockStyleSel')){
-    $('clockStyleSel').addEventListener('change', async ()=>{
-      const ep = sessionEpoch;
-      const mySeq = ++clockStyleSeq;
-      const hadOverlap = clockStyleInFlight > 0;
-      latestStatusSeq++;
-      const st = $('clockStyleSel').value;
-      clockStyleInFlight++;
-      let r;
-      try{
-        r = await api('POST', '/api/config', {clockStyle: st});
-      }finally{
-        if(ep === sessionEpoch) clockStyleInFlight = Math.max(0, clockStyleInFlight - 1);
-      }
-      if(r.stale) return;
-      if(mySeq !== clockStyleSeq){
-        if(r.ok){
-          if(mySeq > clockStyleConfirmedSeq){
-            clockStyleConfirmedSeq = mySeq;
-            lastSavedClockStyle = st;
-            if(clockStyleNeedsSync){
-              clockStyleNeedsSync = false;
-              $('clockStyleSel').value = lastSavedClockStyle;
-            }
-          }
-          scheduleStatusRefresh(250);
-        }
-        return;
-      }
-      if(r.ok){
-        clockStyleSeq++; latestStatusSeq++;
-        if(mySeq > clockStyleConfirmedSeq){ clockStyleConfirmedSeq = mySeq; lastSavedClockStyle = st; }
-        clockStyleNeedsSync = false; $('clockStyleSel').value = st; showToast('Стиль часов сохранён', 'ok');
-      } else if(r.status !== 401){
-        $('clockStyleSel').value = lastSavedClockStyle;
-        showToast(errMsg(r, ERR_MAP.invalid_clock_style), 'err');
-        if(hadOverlap || clockStyleInFlight > 0){ clockStyleNeedsSync = true; scheduleStatusRefresh(250); }
-      }
-    });
+    $('clockStyleSel').addEventListener('change', ()=> enqueueInstantConfig('clockStyle', $('clockStyleSel').value, {
+      bumpSeq: ()=> ++clockStyleSeq,
+      getSeq: ()=> clockStyleSeq,
+      setInFlight: n => { clockStyleInFlight = n; },
+      onConfirmed: v => { clockStyleConfirmedSeq = clockStyleSeq; lastSavedClockStyle = v; clockStyleNeedsSync = false; },
+      applyUi: v => { $('clockStyleSel').value = v; },
+      rollbackUi: ()=> { $('clockStyleSel').value = lastSavedClockStyle; },
+      okMsg: 'Стиль часов сохранён',
+      errFallback: ERR_MAP.invalid_clock_style
+    }));
   }
   if($('saveNightHoursBtn')){
     $('saveNightHoursBtn').onclick = ()=> withBusy($('saveNightHoursBtn'), async ()=>{
@@ -6183,13 +7057,18 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
       clearTimeout(rebootPollTimer); rebootPollTimer = null;
       return;
     }
-    if(!pin || $('appWrap').classList.contains('hidden')) return;
+    if(!pin || loginLockSec > 0) return;
+    if($('appWrap').classList.contains('hidden')){
+      if(!lastFailedPin && /^\d{6}$/.test(pin)){
+        pendingFullRefresh = false;
+        loadStatus(false);
+      }
+      return;
+    }
     armSleepTick();
-    if(pendingFullRefresh){
+    if(pendingFullRefresh || (!rebootWatching && statusControllers.size === 0)){
       pendingFullRefresh = false;
       loadStatus(false);
-    } else if(!rebootWatching){
-      loadStatusLite();
     }
     if(pendingWpListRefresh){
       pendingWpListRefresh = false;
@@ -6202,6 +7081,7 @@ code{background:#0b1019;padding:.125rem .375rem;border-radius:.375rem;font-size:
   }
   $('refreshBtn').onclick = ()=> withBusy($('refreshBtn'), ()=> loadStatus(true));
   $('logoutBtn').onclick = ()=>{ resetToLogin('', false, {broadcastLogout: true}); };
+  if($('volPctIn')) bindEnter('volPctIn', 'volPctBtn');
   bindEnter('pinInput', 'pinBtn');
   bindEnter('textInput', 'sendTextBtn');
   if($('urlIn')) bindEnter('urlIn', 'openUrlBtn');

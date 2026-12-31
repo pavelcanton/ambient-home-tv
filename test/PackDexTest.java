@@ -4,14 +4,18 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.zip.*;
+import javax.tools.JavaCompiler;
+import javax.tools.ToolProvider;
 
 /**
  * Unit & adversarial contract tests for launcher/scripts/build/PackDex.java.
- * Covers PROTO-015, BUG-012, BUG-016, BUG-014, BUG-017, BUG-003, PROTO-001, PROTO-002.
+ * Covers PROTO-015, BUG-012, BUG-016, BUG-014, BUG-017, BUG-003, PROTO-001, PROTO-002,
+ * PROTO-003, PROTO-004, BUG-110, PERF-007.
  */
 public class PackDexTest {
     private static int passed = 0;
     private static int failed = 0;
+    private static Path precompiledClassesDir = null;
 
     private static void writeLe16(ByteArrayOutputStream baos, int v) {
         baos.write(v & 0xFF);
@@ -990,11 +994,49 @@ public class PackDexTest {
         RunRes(int rc, String out, String err) { exitCode = rc; stdout = out; stderr = err; }
     }
 
-    private static RunRes runPackDex(String javaBin, Path packDexJava, String tz, String epochEnv, String... args) throws Exception {
+    private static Path compilePackDexOnce(Path packDexJava, Path outDir) throws Exception {
+        Files.createDirectories(outDir);
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler != null) {
+            ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+            int rc = compiler.run(null, null, errBuf,
+                "-encoding", "UTF-8", "-source", "11", "-target", "11",
+                "-d", outDir.toString(), packDexJava.toString());
+            if (rc != 0) {
+                throw new RuntimeException("PackDex precompile failed (rc=" + rc + "): " + errBuf.toString(StandardCharsets.UTF_8));
+            }
+            return outDir;
+        }
+        String javacBin = Paths.get(System.getProperty("java.home"), "bin",
+            System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win") ? "javac.exe" : "javac").toString();
+        Process p = new ProcessBuilder(
+            javacBin, "-J-XX:ActiveProcessorCount=4", "-encoding", "UTF-8", "-source", "11", "-target", "11",
+            "-d", outDir.toString(), packDexJava.toString()
+        ).redirectErrorStream(true).start();
+        String out;
+        try (InputStream is = p.getInputStream()) {
+            out = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        int rc = p.waitFor();
+        if (rc != 0) {
+            throw new RuntimeException("PackDex javac precompile failed (rc=" + rc + "): " + out);
+        }
+        return outDir;
+    }
+
+    private static RunRes runPackDexCore(String javaBin, Path packDexJava, boolean forceSourceMode, String tz, String epochEnv, String... args) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add(javaBin);
+        cmd.add("-XX:ActiveProcessorCount=4");
+        cmd.add("-Dfile.encoding=UTF-8");
         if (tz != null) cmd.add("-Duser.timezone=" + tz);
-        cmd.add(packDexJava.toString());
+        if (!forceSourceMode && precompiledClassesDir != null) {
+            cmd.add("-cp");
+            cmd.add(precompiledClassesDir.toString());
+            cmd.add("PackDex");
+        } else {
+            cmd.add(packDexJava.toString());
+        }
         cmd.addAll(Arrays.asList(args));
         ProcessBuilder pb = new ProcessBuilder(cmd);
         Map<String, String> env = pb.environment();
@@ -1018,6 +1060,547 @@ public class PackDexTest {
         tOut.join();
         tErr.join();
         return new RunRes(rc, outBuf.toString(StandardCharsets.UTF_8), errBuf.toString(StandardCharsets.UTF_8));
+    }
+
+    private static RunRes runPackDex(String javaBin, Path packDexJava, String tz, String epochEnv, String... args) throws Exception {
+        return runPackDexCore(javaBin, packDexJava, false, tz, epochEnv, args);
+    }
+
+    private static void writeCdWithDiskStart(ByteArrayOutputStream out, int versionNeeded, int flags, int method,
+                                             long crc, long compSize, long uncompSize, byte[] name, byte[] extra,
+                                             int diskStart, long lfhOff) throws IOException {
+        writeLe32(out, 0x02014b50L);
+        writeLe16(out, versionNeeded);
+        writeLe16(out, versionNeeded);
+        writeLe16(out, flags);
+        writeLe16(out, method);
+        writeLe16(out, 0);
+        writeLe16(out, 0x0021);
+        writeLe32(out, crc);
+        writeLe32(out, compSize);
+        writeLe32(out, uncompSize);
+        writeLe16(out, name.length);
+        writeLe16(out, extra.length);
+        writeLe16(out, 0);
+        writeLe16(out, diskStart);
+        writeLe16(out, 0);
+        writeLe32(out, 0);
+        writeLe32(out, lfhOff);
+        out.write(name);
+        out.write(extra);
+    }
+
+    private static void runCc7R2Proto003Tests(String javaBin, Path packDexJava, Path tmp, File dex) throws Exception {
+        byte[] validDex = Files.readAllBytes(dex.toPath());
+        long validDexCrc = crc32(validDex);
+        byte[] dexName = "classes.dex".getBytes(StandardCharsets.UTF_8);
+        byte[] noticeName = "META-INF/THIRD_PARTY_NOTICES.txt".getBytes(StandardCharsets.UTF_8);
+        byte[] validNotice = "Ambient Home Notices Apache-2.0 CC BY 4.0".getBytes(StandardCharsets.UTF_8);
+        byte[] validNoticeComp = rawDeflate(validNotice);
+        long validNoticeCrc = crc32(validNotice);
+
+        // 1. Encrypted notice entry (flag 0x0001) rejected by --verify --require-notice
+        File encNotice = tmp.resolve("proto003_enc_notice.apk").toFile();
+        {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            writeLfh(out, 20, 0x0001, ZipEntry.DEFLATED, validNoticeCrc, validNoticeComp.length, validNotice.length, noticeName, new byte[0]);
+            out.write(validNoticeComp);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0x0001, ZipEntry.DEFLATED, validNoticeCrc, validNoticeComp.length, validNotice.length, noticeName, new byte[0], 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(encNotice.toPath(), out.toByteArray());
+        }
+        RunRes rEncNotice = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", "--require-notice", encNotice.getPath());
+        check("[PROTO-003] reject encrypted META-INF/THIRD_PARTY_NOTICES.txt", rEncNotice.exitCode != 0,
+            "rc=" + rEncNotice.exitCode + " out=" + rEncNotice.stdout);
+
+        // 2. Unsupported compression method (99 = WinZip AES / 12 = BZIP2) on non-DEX entry rejected
+        File badMethodApk = tmp.resolve("proto003_bad_method.apk").toFile();
+        {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] mName = "AndroidManifest.xml".getBytes(StandardCharsets.UTF_8);
+            byte[] mBody = "manifest".getBytes(StandardCharsets.UTF_8);
+            writeLfh(out, 20, 0, 99, crc32(mBody), mBody.length, mBody.length, mName, new byte[0]);
+            out.write(mBody);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, 99, crc32(mBody), mBody.length, mBody.length, mName, new byte[0], 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(badMethodApk.toPath(), out.toByteArray());
+        }
+        RunRes rBadMethod = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", badMethodApk.getPath());
+        check("[PROTO-003] reject unsupported compression method 99 on non-DEX entry", rBadMethod.exitCode != 0,
+            "rc=" + rBadMethod.exitCode);
+
+        // 3. 0-byte compressed notice claiming uncompSize=128 rejected
+        File zeroCompNotice = tmp.resolve("proto003_zero_comp_notice.apk").toFile();
+        {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            writeLfh(out, 20, 0, ZipEntry.DEFLATED, validNoticeCrc, 0, 128, noticeName, new byte[0]);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.DEFLATED, validNoticeCrc, 0, 128, noticeName, new byte[0], 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(zeroCompNotice.toPath(), out.toByteArray());
+        }
+        RunRes rZeroComp = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", "--require-notice", zeroCompNotice.getPath());
+        check("[PROTO-003] reject 0-byte compressed notice claiming uncompSize=128", rZeroComp.exitCode != 0,
+            "rc=" + rZeroComp.exitCode);
+
+        // 4. Empty-deflate stream (inflates to 0 bytes) lying about CD uncompSize=128 rejected
+        File emptyDeflateLied = tmp.resolve("proto003_empty_deflate_lied.apk").toFile();
+        {
+            byte[] emptyDef = rawDeflate(new byte[0]);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            writeLfh(out, 20, 0, ZipEntry.DEFLATED, 0L, emptyDef.length, 128, noticeName, new byte[0]);
+            out.write(emptyDef);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.DEFLATED, 0L, emptyDef.length, 128, noticeName, new byte[0], 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(emptyDeflateLied.toPath(), out.toByteArray());
+        }
+        RunRes rLied = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", "--require-notice", emptyDeflateLied.getPath());
+        check("[PROTO-003] reject empty-deflate lied-uncompSize notice", rLied.exitCode != 0,
+            "rc=" + rLied.exitCode);
+
+        // 5. Corrupt-deflate and bad-CRC notice payloads rejected
+        File badCrcNotice = tmp.resolve("proto003_bad_crc_notice.apk").toFile();
+        {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            long badCrc = validNoticeCrc ^ 0x12345678L;
+            writeLfh(out, 20, 0, ZipEntry.DEFLATED, badCrc, validNoticeComp.length, validNotice.length, noticeName, new byte[0]);
+            out.write(validNoticeComp);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.DEFLATED, badCrc, validNoticeComp.length, validNotice.length, noticeName, new byte[0], 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(badCrcNotice.toPath(), out.toByteArray());
+        }
+        RunRes rBadNoticeCrc = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", "--require-notice", badCrcNotice.getPath());
+        check("[PROTO-003] reject bad-CRC notice under --require-notice", rBadNoticeCrc.exitCode != 0,
+            "rc=" + rBadNoticeCrc.exitCode);
+
+        File corruptDefNotice = tmp.resolve("proto003_corrupt_deflate_notice.apk").toFile();
+        {
+            byte[] badDef = new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF};
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            writeLfh(out, 20, 0, ZipEntry.DEFLATED, validNoticeCrc, badDef.length, validNotice.length, noticeName, new byte[0]);
+            out.write(badDef);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.DEFLATED, validNoticeCrc, badDef.length, validNotice.length, noticeName, new byte[0], 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(corruptDefNotice.toPath(), out.toByteArray());
+        }
+        RunRes rCorruptDef = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", "--require-notice", corruptDefNotice.getPath());
+        check("[PROTO-003] reject corrupt-deflate notice under --require-notice", rCorruptDef.exitCode != 0,
+            "rc=" + rCorruptDef.exitCode);
+
+        // 6. LFH/CD header mismatch on non-DEX AndroidManifest.xml (when bit-3 is absent) rejected
+        File lfhCdMismatchManifest = tmp.resolve("proto003_lfh_cd_mismatch_manifest.apk").toFile();
+        {
+            byte[] mName = "AndroidManifest.xml".getBytes(StandardCharsets.UTF_8);
+            byte[] mData = "<manifest/>".getBytes(StandardCharsets.UTF_8);
+            byte[] mComp = rawDeflate(mData);
+            long mCrc = crc32(mData);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            writeLfh(out, 20, 0, ZipEntry.DEFLATED, mCrc ^ 1L, mComp.length, mData.length, mName, new byte[0]);
+            out.write(mComp);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.DEFLATED, mCrc, mComp.length, mData.length, mName, new byte[0], 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(lfhCdMismatchManifest.toPath(), out.toByteArray());
+        }
+        RunRes rManifestMismatch = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", lfhCdMismatchManifest.getPath());
+        check("[PROTO-003] reject LFH/CD CRC mismatch on AndroidManifest.xml", rManifestMismatch.exitCode != 0,
+            "rc=" + rManifestMismatch.exitCode);
+
+        // 7. Positive control: valid DEFLATED notice passes --verify --require-notice
+        File goodNoticeApk = tmp.resolve("proto003_good_notice.apk").toFile();
+        {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            writeLfh(out, 20, 0, ZipEntry.DEFLATED, validNoticeCrc, validNoticeComp.length, validNotice.length, noticeName, new byte[0]);
+            out.write(validNoticeComp);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.DEFLATED, validNoticeCrc, validNoticeComp.length, validNotice.length, noticeName, new byte[0], 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(goodNoticeApk.toPath(), out.toByteArray());
+        }
+        RunRes rGoodNotice = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", "--require-notice", goodNoticeApk.getPath());
+        check("[PROTO-003] valid DEFLATED notice passes --verify --require-notice",
+            rGoodNotice.exitCode == 0 && rGoodNotice.stdout.contains("mod4=0"),
+            "rc=" + rGoodNotice.exitCode + " err=" + rGoodNotice.stderr);
+    }
+
+    private static void runCc7R2Proto004Tests(String javaBin, Path packDexJava, Path tmp, File inApk, File dex) throws Exception {
+        byte[] validDex = Files.readAllBytes(dex.toPath());
+        long validDexCrc = crc32(validDex);
+        byte[] dexName = "classes.dex".getBytes(StandardCharsets.UTF_8);
+
+        // 1. CD disk_number_start != 0 (5 and 65535=0xFFFF) rejected
+        for (int badDisk : new int[]{5, 65535}) {
+            File badDiskApk = tmp.resolve("proto004_cd_disk_" + badDisk + ".apk").toFile();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] pad = padForMod4(0, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCdWithDiskStart(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, badDisk, 0);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 1, cdBytes.length, cdOff);
+            Files.write(badDiskApk.toPath(), out.toByteArray());
+            RunRes r = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", badDiskApk.getPath());
+            check("[PROTO-004] reject CD disk_number_start=" + badDisk, r.exitCode != 0, "rc=" + r.exitCode);
+        }
+
+        // 2. Zip64 EOCD Locator totalDisks=0 rejected
+        File z64ZeroDisks = tmp.resolve("proto004_z64_zero_disks.apk").toFile();
+        {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] pad = padForMod4(0, dexName.length, 0);
+            writeLfh(out, 45, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 45, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, 0);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            long z64Off = out.size();
+            writeZip64EocdAndLocator(out, 0, 0, 1, 1, cdBytes.length, cdOff, 0, z64Off, 0L);
+            writeRawEocd(out, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFFFFFFL, 0xFFFFFFFFL);
+            Files.write(z64ZeroDisks.toPath(), out.toByteArray());
+        }
+        RunRes rZ64Zero = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", z64ZeroDisks.getPath());
+        check("[PROTO-004] reject Zip64 EOCD Locator totalDisks=0", rZ64Zero.exitCode != 0, "rc=" + rZ64Zero.exitCode);
+
+        // 3. Truncated TLV extra field AFTER 0x0001 and when 32-bit fields < 0xFFFFFFFF rejected
+        File truncAfterZ64 = tmp.resolve("proto004_trunc_extra_after_z64.apk").toFile();
+        {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ByteArrayOutputStream extra = new ByteArrayOutputStream();
+            writeLe16(extra, 0x0001);
+            writeLe16(extra, 16);
+            writeLe64(extra, validDex.length);
+            writeLe64(extra, validDex.length);
+            writeLe16(extra, 0xCAFE);
+            writeLe16(extra, 20); // claims 20 bytes, only 3 bytes follow!
+            extra.write(new byte[]{1, 2, 3});
+            byte[] exBytes = extra.toByteArray();
+            writeLfh(out, 45, 0, ZipEntry.STORED, validDexCrc, 0xFFFFFFFFL, 0xFFFFFFFFL, dexName, exBytes);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 45, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, new byte[0], 0);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 1, cdBytes.length, cdOff);
+            Files.write(truncAfterZ64.toPath(), out.toByteArray());
+        }
+        RunRes rTruncAfter = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", truncAfterZ64.getPath());
+        check("[PROTO-004] reject truncated extra field after 0x0001", rTruncAfter.exitCode != 0, "rc=" + rTruncAfter.exitCode);
+
+        File truncCdNormal = tmp.resolve("proto004_trunc_cd_extra_normal.apk").toFile();
+        {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] pad = padForMod4(0, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream badCdExtra = new ByteArrayOutputStream();
+            writeLe16(badCdExtra, 0x5455);
+            writeLe16(badCdExtra, 12); // claims 12 bytes, 0 follow!
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, badCdExtra.toByteArray(), 0);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 1, cdBytes.length, cdOff);
+            Files.write(truncCdNormal.toPath(), out.toByteArray());
+        }
+        RunRes rTruncCdNormal = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", truncCdNormal.getPath());
+        check("[PROTO-004] reject truncated CD extra field when 32-bit sizes < 0xFFFFFFFF", rTruncCdNormal.exitCode != 0,
+            "rc=" + rTruncCdNormal.exitCode);
+
+        // 4. Raw invalid-UTF-8 LFH/CD filename mismatch (0xFF vs 0xFE both map to U+FFFD under lossy String)
+        File rawUtfMismatch = tmp.resolve("proto004_raw_utf8_mismatch.apk").toFile();
+        {
+            byte[] lfhBad = new byte[]{'r', 'e', 's', '/', (byte) 0xFE};
+            byte[] cdBad = new byte[]{'r', 'e', 's', '/', (byte) 0xFF};
+            byte[] data = "x".getBytes(StandardCharsets.UTF_8);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            writeLfh(out, 20, 0, ZipEntry.STORED, crc32(data), data.length, data.length, lfhBad, new byte[0]);
+            out.write(data);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.STORED, crc32(data), data.length, data.length, cdBad, new byte[0], 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(rawUtfMismatch.toPath(), out.toByteArray());
+        }
+        RunRes rRawUtf = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", rawUtfMismatch.getPath());
+        check("[PROTO-004] reject raw invalid-UTF-8 LFH/CD filename mismatch", rRawUtf.exitCode != 0, "rc=" + rRawUtf.exitCode);
+
+        // 5. Zip Slip / unsafe paths and case-variant RESOURCES.ARSC rejected in --verify and pack modes
+        for (String unsafeName : new String[]{"../zipslip.txt", "./classes2.dex", "/leading.txt", "a\\b.txt", "RESOURCES.ARSC"}) {
+            File badVerify = tmp.resolve("proto004_unsafe_" + Math.abs(unsafeName.hashCode()) + ".apk").toFile();
+            byte[] uBytes = unsafeName.getBytes(StandardCharsets.UTF_8);
+            byte[] payload = "payload-bytes".getBytes(StandardCharsets.UTF_8);
+            byte[] comp = rawDeflate(payload);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            writeLfh(out, 20, 0, ZipEntry.DEFLATED, crc32(payload), comp.length, payload.length, uBytes, new byte[0]);
+            out.write(comp);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.DEFLATED, crc32(payload), comp.length, payload.length, uBytes, new byte[0], 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(badVerify.toPath(), out.toByteArray());
+
+            RunRes rv = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", badVerify.getPath());
+            check("[PROTO-004] --verify rejects unsafe/case-variant '" + unsafeName + "'", rv.exitCode != 0, "rc=" + rv.exitCode);
+
+            File packOut = tmp.resolve("proto004_pack_out_" + Math.abs(unsafeName.hashCode()) + ".apk").toFile();
+            RunRes rp = runPackDex(javaBin, packDexJava, "UTC", "1704067200", badVerify.getPath(), dex.getPath(), packOut.getPath());
+            check("[PROTO-004] pack mode rejects unsafe/case-variant '" + unsafeName + "'",
+                rp.exitCode != 0 && !packOut.exists(), "rc=" + rp.exitCode);
+        }
+
+        // 6. Decoy uppercase CLASSES.DEX / RESOURCES.ARSC in gap & decoy LFH/EOCD in EOCD comment rejected
+        for (String decoyNameStr : new String[]{"CLASSES.DEX", "Classes2.dex", "RESOURCES.ARSC"}) {
+            File gapDecoy = tmp.resolve("proto004_gap_" + decoyNameStr.replace('.', '_') + ".apk").toFile();
+            byte[] decoyName = decoyNameStr.getBytes(StandardCharsets.UTF_8);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            writeLfh(out, 20, 0, ZipEntry.STORED, 0L, 0, 0, decoyName, new byte[0]);
+            long dexOff = out.size();
+            byte[] pad = padForMod4(dexOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, dexOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 1, cdBytes.length, cdOff);
+            Files.write(gapDecoy.toPath(), out.toByteArray());
+            RunRes rGapDecoy = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", gapDecoy.getPath());
+            check("[PROTO-004] reject gap decoy LFH '" + decoyNameStr + "'", rGapDecoy.exitCode != 0, "rc=" + rGapDecoy.exitCode);
+        }
+
+        File eocdCommentDecoy = tmp.resolve("proto004_eocd_comment_decoy.apk").toFile();
+        {
+            ByteArrayOutputStream comment = new ByteArrayOutputStream();
+            writeEocd(comment, 0, 0, 0); // smuggled EOCD inside EOCD comment!
+            byte[] commentBytes = comment.toByteArray();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] pad = padForMod4(0, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, pad, 0);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeLe32(out, 0x06054b50L);
+            writeLe16(out, 0);
+            writeLe16(out, 0);
+            writeLe16(out, 1);
+            writeLe16(out, 1);
+            writeLe32(out, cdBytes.length);
+            writeLe32(out, cdOff);
+            writeLe16(out, commentBytes.length);
+            out.write(commentBytes);
+            Files.write(eocdCommentDecoy.toPath(), out.toByteArray());
+        }
+        RunRes rCommentDecoy = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", eocdCommentDecoy.getPath());
+        check("[PROTO-004] reject smuggled EOCD signature inside EOCD comment", rCommentDecoy.exitCode != 0,
+            "rc=" + rCommentDecoy.exitCode);
+
+        // 7. Corrupted input entry CRC-32 in pack mode rejected
+        File badInCrc = tmp.resolve("proto004_bad_in_crc.apk").toFile();
+        {
+            byte[] mName = "AndroidManifest.xml".getBytes(StandardCharsets.UTF_8);
+            byte[] mData = "valid-deflate-but-corrupted-crc-header".getBytes(StandardCharsets.UTF_8);
+            byte[] mComp = rawDeflate(mData);
+            long wrongCrc = crc32(mData) ^ 0xCAFEBABEL;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            writeLfh(out, 20, 0, ZipEntry.DEFLATED, wrongCrc, mComp.length, mData.length, mName, new byte[0]);
+            out.write(mComp);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.DEFLATED, wrongCrc, mComp.length, mData.length, mName, new byte[0], 0);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 1, cdBytes.length, cdOff);
+            Files.write(badInCrc.toPath(), out.toByteArray());
+        }
+        File badInCrcOut = tmp.resolve("proto004_bad_in_crc_out.apk").toFile();
+        RunRes rBadInCrc = runPackDex(javaBin, packDexJava, "UTC", "1704067200", badInCrc.getPath(), dex.getPath(), badInCrcOut.getPath());
+        check("[PROTO-004] pack mode rejects corrupted input entry CRC-32",
+            rBadInCrc.exitCode != 0 && !badInCrcOut.exists(), "rc=" + rBadInCrc.exitCode);
+    }
+
+    private static void runCc7R2Bug110Tests(String javaBin, Path packDexJava, Path tmp, File inApk, File dex) throws Exception {
+        // 1. Foreign XML namespace <evil:manifest> rejected
+        Path evilNs = tmp.resolve("AndroidManifest_evil_ns.xml");
+        Files.writeString(evilNs,
+            "<evil:manifest xmlns:evil=\"http://evil.example\" xmlns:android=\"http://schemas.android.com/apk/res/android\" android:versionName=\"3.2.1\"/>",
+            StandardCharsets.UTF_8);
+        RunRes rNs = runPackDex(javaBin, packDexJava, "UTC", null, "--manifest-version", evilNs.toString());
+        check("[BUG-110] --manifest-version rejects non-null namespace <evil:manifest>",
+            rNs.exitCode == 2 && !rNs.stderr.trim().isEmpty(),
+            "rc=" + rNs.exitCode + " out=" + rNs.stdout + " err=" + rNs.stderr);
+
+        // 2. Trailing-dot versionName="1.0." rejected
+        Path dotVer = tmp.resolve("AndroidManifest_trailing_dot.xml");
+        Files.writeString(dotVer,
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" android:versionName=\"1.0.\"/>",
+            StandardCharsets.UTF_8);
+        RunRes rDot = runPackDex(javaBin, packDexJava, "UTC", null, "--manifest-version", dotVer.toString());
+        check("[BUG-110] --manifest-version rejects trailing-dot versionName='1.0.'",
+            rDot.exitCode == 2 && !rDot.stderr.trim().isEmpty(),
+            "rc=" + rDot.exitCode + " out=" + rDot.stdout + " err=" + rDot.stderr);
+
+        // 3. Valid versionName formats ("3.2.1", "3.2.1-rc1") still accepted
+        for (String okVer : new String[]{"3.2.1", "3.2.1-rc1"}) {
+            Path okXml = tmp.resolve("AndroidManifest_ok_" + okVer + ".xml");
+            Files.writeString(okXml,
+                "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" android:versionName=\"" + okVer + "\"/>",
+                StandardCharsets.UTF_8);
+            RunRes rOk = runPackDex(javaBin, packDexJava, "UTC", null, "--manifest-version", okXml.toString());
+            check("[BUG-110] --manifest-version accepts '" + okVer + "'",
+                rOk.exitCode == 0 && okVer.equals(rOk.stdout.trim()),
+                "rc=" + rOk.exitCode + " out=" + rOk.stdout + " err=" + rOk.stderr);
+        }
+
+        // 4. Passing an existing directory as outApk exits 2 cleanly with ERROR: and 0 temp files
+        Path dirSandbox = tmp.resolve("bug110_dir_sandbox");
+        Path existingDirOut = dirSandbox.resolve("out_is_a_dir.apk");
+        Files.createDirectories(existingDirOut);
+        RunRes rDirOut = runPackDex(javaBin, packDexJava, "UTC", "1704067200", inApk.getPath(), dex.getPath(), existingDirOut.toString());
+        long siblingCount;
+        try (var s = Files.list(dirSandbox)) {
+            siblingCount = s.count();
+        }
+        check("[BUG-110] pack mode preflight-rejects directory outApk (exit 2, clean ERROR:, 0 temp files)",
+            rDirOut.exitCode == 2 && rDirOut.stderr.contains("ERROR:") && !rDirOut.stderr.contains("at PackDex.main") && siblingCount == 1L,
+            "rc=" + rDirOut.exitCode + " siblings=" + siblingCount + " err=" + rDirOut.stderr);
+    }
+
+    private static void runCc7R2Perf007Tests(String javaBin, Path packDexJava, Path tmp, File inApk, File dex) throws Exception {
+        check("[PERF-007] precompiled PackDex.class directory initialized",
+            precompiledClassesDir != null && Files.isRegularFile(precompiledClassesDir.resolve("PackDex.class")),
+            String.valueOf(precompiledClassesDir));
+
+        Path noticeFile = tmp.resolve("perf007_notice.txt");
+        Files.writeString(noticeFile, "Ambient Home Notice Parity Test\n", StandardCharsets.UTF_8);
+        File outPrecompiled = tmp.resolve("perf007_precompiled.apk").toFile();
+        File outSourceMode = tmp.resolve("perf007_sourcemode.apk").toFile();
+
+        RunRes rPre = runPackDexCore(javaBin, packDexJava, false, "UTC", "1704067200",
+            inApk.getPath(), dex.getPath(), outPrecompiled.getPath(), "--notice", noticeFile.toString());
+        RunRes rSrc = runPackDexCore(javaBin, packDexJava, true, "UTC", "1704067200",
+            inApk.getPath(), dex.getPath(), outSourceMode.getPath(), "--notice", noticeFile.toString());
+        check("[PERF-007] both precompiled and source-mode PackDex succeed",
+            rPre.exitCode == 0 && rSrc.exitCode == 0,
+            "pre=" + rPre.exitCode + " src=" + rSrc.exitCode);
+        if (rPre.exitCode == 0 && rSrc.exitCode == 0) {
+            String shaPre = sha256Hex(Files.readAllBytes(outPrecompiled.toPath()));
+            String shaSrc = sha256Hex(Files.readAllBytes(outSourceMode.toPath()));
+            check("[PERF-007] precompiled PackDex APK SHA-256 matches JEP-330 source-mode bit-for-bit",
+                shaPre.equals(shaSrc), "pre=" + shaPre + " src=" + shaSrc);
+            RunRes vPre = runPackDexCore(javaBin, packDexJava, false, "UTC", null, "--verify", "--require-notice", outPrecompiled.getPath());
+            RunRes vSrc = runPackDexCore(javaBin, packDexJava, true, "UTC", null, "--verify", "--require-notice", outPrecompiled.getPath());
+            check("[PERF-007] precompiled --verify --require-notice matches source-mode exit 0",
+                vPre.exitCode == 0 && vSrc.exitCode == 0, "vPre=" + vPre.exitCode + " vSrc=" + vSrc.exitCode);
+        }
+
+        Path launcherDir = packDexJava.getParent().getParent().getParent();
+        Path buildPs1 = launcherDir.resolve("build.ps1");
+        Path buildSh = launcherDir.resolve("build.sh");
+        check("[PERF-007] build.ps1 and build.sh located", Files.isRegularFile(buildPs1) && Files.isRegularFile(buildSh), launcherDir.toString());
+        if (Files.isRegularFile(buildPs1) && Files.isRegularFile(buildSh)) {
+            String ps1Txt = Files.readString(buildPs1, StandardCharsets.UTF_8);
+            String shTxt = Files.readString(buildSh, StandardCharsets.UTF_8);
+            check("[PERF-007] build.ps1 precompiles PackDex.java and invokes PackDex class via -cp (no JEP-330 per-call $packJava --verify)",
+                ps1Txt.contains("packdex-classes") && !ps1Txt.contains("$packJava --verify") && !ps1Txt.contains("$packJava \"$out\\app-unsigned.apk\""),
+                "build.ps1 still uses JEP-330 source execution");
+            check("[PERF-007] build.sh precompiles PackDex.java and invokes PackDex class via -cp (no JEP-330 per-call \"$PACK_JAVA\" --verify)",
+                shTxt.contains("packdex-classes") && !shTxt.contains("\"$PACK_JAVA\" --verify") && !shTxt.contains("\"$PACK_JAVA\" \"$OUT/app-unsigned.apk\""),
+                "build.sh still uses JEP-330 source execution");
+        }
     }
 
     private static void verifyNoExtraFieldsAndDosYear(String tag, File apk, int expectedMinYear, int expectedMaxYear) throws Exception {
@@ -1093,6 +1676,7 @@ public class PackDexTest {
 
         Path tmp = Files.createTempDirectory("packdex_test_");
         try {
+            precompiledClassesDir = compilePackDexOnce(packDexJava, tmp.resolve("packdex_classes"));
             File inApk = createSampleInputApk(tmp);
             File dex = createSampleDex(tmp);
             if ("BUG-003".equals(filter)) {
@@ -1107,6 +1691,14 @@ public class PackDexTest {
                 runCc7Proto001Tests(javaBin, packDexJava, tmp, dex);
             } else if ("CC7-PROTO-002".equals(filter)) {
                 runCc7Proto002Tests(javaBin, packDexJava, tmp, dex);
+            } else if ("PROTO-003".equals(filter)) {
+                runCc7R2Proto003Tests(javaBin, packDexJava, tmp, dex);
+            } else if ("PROTO-004".equals(filter)) {
+                runCc7R2Proto004Tests(javaBin, packDexJava, tmp, inApk, dex);
+            } else if ("BUG-110".equals(filter)) {
+                runCc7R2Bug110Tests(javaBin, packDexJava, tmp, inApk, dex);
+            } else if ("PERF-007".equals(filter)) {
+                runCc7R2Perf007Tests(javaBin, packDexJava, tmp, inApk, dex);
             } else {
                 String[] tzs = new String[]{"UTC", "America/New_York", "Asia/Tokyo"};
 
@@ -1237,6 +1829,13 @@ public class PackDexTest {
                 runCc7Bug003Tests(javaBin, packDexJava, tmp, inApk, dex);
                 runCc7Proto001Tests(javaBin, packDexJava, tmp, dex);
                 runCc7Proto002Tests(javaBin, packDexJava, tmp, dex);
+                // CC7-20261226 Phase 4.1A PackDex contracts: PROTO-003, PROTO-004, BUG-110, PERF-007
+                runCc7R2Proto003Tests(javaBin, packDexJava, tmp, dex);
+                runCc7R2Proto004Tests(javaBin, packDexJava, tmp, inApk, dex);
+                runCc7R2Bug110Tests(javaBin, packDexJava, tmp, inApk, dex);
+                runCc7R2Perf007Tests(javaBin, packDexJava, tmp, inApk, dex);
+                // W5 Case-A test hardening: classes.dex & resources.arsc STORED payload CRC-32 corruption when LFH/CD headers match
+                runW5SabR102PayloadCrcTests(javaBin, packDexJava, tmp, dex);
             }
         } finally {
             try (var walk = Files.walk(tmp)) {
@@ -1246,5 +1845,67 @@ public class PackDexTest {
 
         System.out.println("PackDexTest: " + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
+    }
+
+    private static void runW5SabR102PayloadCrcTests(String javaBin, Path packDexJava, Path tmp, File dex) throws Exception {
+        byte[] validDex = Files.readAllBytes(dex.toPath());
+        long validDexCrc = crc32(validDex);
+        byte[] dexName = "classes.dex".getBytes(StandardCharsets.UTF_8);
+
+        // 1. Corrupted classes.dex payload byte after intact 8-byte DEX magic while LFH & CD CRC-32 headers match MUST FAIL --verify
+        for (int flipOff : new int[]{8, validDex.length - 1}) {
+            File badDexPayloadApk = tmp.resolve("w5_sab_r1_02_bad_dex_payload_" + flipOff + ".apk").toFile();
+            byte[] tamperedDex = Arrays.copyOf(validDex, validDex.length);
+            tamperedDex[flipOff] ^= (byte) 0xFF;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] pad = padForMod4(0, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, tamperedDex.length, tamperedDex.length, dexName, pad);
+            out.write(tamperedDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, tamperedDex.length, tamperedDex.length, dexName, pad, 0);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 1, cdBytes.length, cdOff);
+            Files.write(badDexPayloadApk.toPath(), out.toByteArray());
+
+            RunRes rBadDex = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", badDexPayloadApk.getPath());
+            String combined = (rBadDex.stdout + "\n" + rBadDex.stderr).toLowerCase(Locale.ROOT);
+            check("[W5-SAB-R1-02] reject classes.dex payload CRC-32 corruption at offset " + flipOff + " when LFH/CD headers match",
+                rBadDex.exitCode != 0 && combined.contains("crc-32 mismatch"),
+                "rc=" + rBadDex.exitCode + " out=" + rBadDex.stdout + " err=" + rBadDex.stderr);
+        }
+
+        // 2. Corrupted STORED resources.arsc payload while LFH & CD CRC-32 headers match MUST ALSO FAIL --verify
+        File badArscPayloadApk = tmp.resolve("w5_sab_r1_02_bad_arsc_payload.apk").toFile();
+        {
+            byte[] arscName = "resources.arsc".getBytes(StandardCharsets.UTF_8);
+            byte[] validArsc = new byte[]{0x02, 0x00, 0x0C, 0x00, 0x20, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x41, 0x42, 0x43, 0x44};
+            long validArscCrc = crc32(validArsc);
+            byte[] tamperedArsc = Arrays.copyOf(validArsc, validArsc.length);
+            tamperedArsc[12] ^= (byte) 0x5A;
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] padArsc = padForMod4(0, arscName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validArscCrc, tamperedArsc.length, tamperedArsc.length, arscName, padArsc);
+            out.write(tamperedArsc);
+            long dexLfhOff = out.size();
+            byte[] padDex = padForMod4(dexLfhOff, dexName.length, 0);
+            writeLfh(out, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, padDex);
+            out.write(validDex);
+            long cdOff = out.size();
+            ByteArrayOutputStream cd = new ByteArrayOutputStream();
+            writeCd(cd, 20, 0, ZipEntry.STORED, validArscCrc, tamperedArsc.length, tamperedArsc.length, arscName, padArsc, 0);
+            writeCd(cd, 20, 0, ZipEntry.STORED, validDexCrc, validDex.length, validDex.length, dexName, padDex, dexLfhOff);
+            byte[] cdBytes = cd.toByteArray();
+            out.write(cdBytes);
+            writeEocd(out, 2, cdBytes.length, cdOff);
+            Files.write(badArscPayloadApk.toPath(), out.toByteArray());
+        }
+        RunRes rBadArsc = runPackDex(javaBin, packDexJava, "UTC", null, "--verify", badArscPayloadApk.getPath());
+        String combArsc = (rBadArsc.stdout + "\n" + rBadArsc.stderr).toLowerCase(Locale.ROOT);
+        check("[W5-SAB-R1-02] reject resources.arsc payload CRC-32 corruption when LFH/CD headers match",
+            rBadArsc.exitCode != 0 && combArsc.contains("crc-32 mismatch"),
+            "rc=" + rBadArsc.exitCode + " out=" + rBadArsc.stdout + " err=" + rBadArsc.stderr);
     }
 }

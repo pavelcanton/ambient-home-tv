@@ -17,6 +17,7 @@ import android.widget.ScrollView
 import com.will.ambienthome.model.AmbientClockStyle
 import com.will.ambienthome.model.AmbientOverlayData
 import com.will.ambienthome.model.AppEntry
+import com.will.ambienthome.model.AppOrdering
 import com.will.ambienthome.model.DailyForecast
 import com.will.ambienthome.model.HomeMode
 import com.will.ambienthome.model.HomeNavigation
@@ -34,6 +35,7 @@ import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
@@ -90,8 +92,19 @@ object UiRendererDialogsTest {
         }
     }
 
+    private fun printTestFileSha256() {
+        val f = listOf(
+            File(resolveLauncherRoot(), "test/UiRendererDialogsTest.kt"),
+            File("test/UiRendererDialogsTest.kt"),
+            File("launcher/test/UiRendererDialogsTest.kt")
+        ).firstOrNull { it.isFile } ?: error("Cannot locate UiRendererDialogsTest.kt for TEST_FILE_SHA256")
+        val dig = MessageDigest.getInstance("SHA-256").digest(f.readBytes())
+        println("TEST_FILE_SHA256=${dig.joinToString("") { "%02x".format(it) }}")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
+        printTestFileSha256()
         val onlyId = args.firstOrNull { it.startsWith("--only=") }?.substringAfter("--only=")?.trim().orEmpty()
         if (onlyId.isNotEmpty()) {
             when (onlyId) {
@@ -118,6 +131,24 @@ object UiRendererDialogsTest {
                 "CC7-BUG-039" -> testCc7Bug039NotificationAccessAndHiddenAppsExceptionCleanup()
                 "CC7-BUG-043" -> testCc7Bug043WebRemoteDialogConfirmFocusWeakRebindAndMainGuard()
                 "CC7-LEGAL-002-UI" -> testCc7Legal002SleepTimerDialogDisclosureAndFallback()
+                "HW-002" -> testHw002WallpaperSurfaceNoRecycleAndSoftwareCanvasLatch()
+                "LEGAL-002" -> testLegal002WikimediaAttributionOnHomeAndAmbient()
+                "LEGAL-003" -> testLegal003WeatherDialogOpenMeteoCcBy40UriAndNonCommercial()
+                "PROTO-002" -> testProto002WebRemoteUrlAuthorityParityAndPinProtection()
+                "BUG-027" -> testBug027StrictIpv6HostAndTrimmedPinQrGuard()
+                "CONCURRENCY-028" -> testConcurrency028AnimScaleObserverPostDetachStaleOnChange()
+                "BUG-028" -> testBug028QuickControlsSaveDailyGuards()
+                "BUG-029" -> testBug029TopBarSyncLabelsScaleUnitTracking()
+                "BUG-058" -> testBug058FeatureDialogsAssembleScrollableCard()
+                "BUG-094" -> testBug094TitlePillCapAndNarrowTextBounds()
+                "BUG-096" -> testBug096TopBarViewportUnitAlphaAndDateGuards()
+                "BUG-097" -> testBug097HomeWidgetsScaleClockRightAndNarrowBanner()
+                "MATH-006" -> testMath006WeatherDailyInnerWidthOverflow()
+                "MATH-007" -> testMath007QrCodeComputeCellPxOverflow()
+                "PERF-010" -> testPerf010EllipsizeInfinityAnd50kCap()
+                "PERF-015" -> testPerf015AsciiFastPathAndZeroDockBitmap()
+                "UX-QW-01" -> testUxQw01InlineReorderModeAndMoveToStart()
+                "W5-QA55-002" -> testW5Qa55002OpenMeteoAttributionAllTvSurfaces()
                 else -> check("Unknown --only filter: $onlyId", false)
             }
             println("UiRendererDialogsTest[$onlyId]: passed=$passed failed=$failed")
@@ -279,7 +310,7 @@ object UiRendererDialogsTest {
 
         // setPayload encodes real MiniQr matrix into QrCodeView.matrix before hitting View.invalidate()
         assertHitsAndroidStub("[TEST-006] QrCodeView.setPayload encodes MiniQr then calls View.invalidate", "android.view.View.invalidate") {
-            qrView.setPayload("http://192.168.1.50:8765/")
+            qrView.setPayload("http://192.168.50.50:8765/")
         }
         val storedMatrix = getField(qrView, "matrix") as? MiniQr.Matrix
         check("[TEST-006] QrCodeView.setPayload populated MiniQr.Matrix", storedMatrix != null && storedMatrix.size >= 21, "size=${storedMatrix?.size}")
@@ -391,6 +422,27 @@ object UiRendererDialogsTest {
         testCc7Bug039NotificationAccessAndHiddenAppsExceptionCleanup()
         testCc7Bug043WebRemoteDialogConfirmFocusWeakRebindAndMainGuard()
         testCc7Legal002SleepTimerDialogDisclosureAndFallback()
+
+        // 12. Wave B Stage 1 TDD proofs (17 Spec IDs + cross-cutting UI hooks)
+        testHw002WallpaperSurfaceNoRecycleAndSoftwareCanvasLatch()
+        testLegal002WikimediaAttributionOnHomeAndAmbient()
+        testLegal003WeatherDialogOpenMeteoCcBy40UriAndNonCommercial()
+        testProto002WebRemoteUrlAuthorityParityAndPinProtection()
+        testBug027StrictIpv6HostAndTrimmedPinQrGuard()
+        testConcurrency028AnimScaleObserverPostDetachStaleOnChange()
+        testBug028QuickControlsSaveDailyGuards()
+        testBug029TopBarSyncLabelsScaleUnitTracking()
+        testBug058FeatureDialogsAssembleScrollableCard()
+        testBug094TitlePillCapAndNarrowTextBounds()
+        testBug096TopBarViewportUnitAlphaAndDateGuards()
+        testBug097HomeWidgetsScaleClockRightAndNarrowBanner()
+        testMath006WeatherDailyInnerWidthOverflow()
+        testMath007QrCodeComputeCellPxOverflow()
+        testPerf010EllipsizeInfinityAnd50kCap()
+        testPerf015AsciiFastPathAndZeroDockBitmap()
+        testUxQw01InlineReorderModeAndMoveToStart()
+        testStage1CrossCuttingHooksBug059AndFeatQw02()
+        testW5Qa55002OpenMeteoAttributionAllTvSurfaces()
 
         println("UiRendererDialogsTest: $passed passed, $failed failed")
         if (failed > 0) System.exit(1)
@@ -726,9 +778,12 @@ object UiRendererDialogsTest {
                 !cacheSrc.contains("0x99CBD5E1"))
         val hasDockPanelOnly = HomeSurfaceCache::class.java.declaredMethods.any { it.name == "dockPanel" && it.parameterCount == 3 } &&
             HomeSurfaceCache::class.java.declaredMethods.none { it.name == "panel" }
+        val hasVectorDockPanel = HomeSurfaceCache::class.java.declaredMethods.any { it.name == "drawDockPanel" && it.parameterCount == 4 } &&
+            HomeSurfaceCache::class.java.declaredMethods.none { it.name == "panel" }
         val panelEncodesIsDock = cacheSrc.contains("if (isDock) 1 else 0")
         check("[BUG-102][BUG-104] HomeSurfaceCache eliminates panel(isDock) cache-key collision",
-            (hasDockPanelOnly && rendererSrc.contains("surfaceCache.dockPanel(")) || panelEncodesIsDock)
+            (hasVectorDockPanel && rendererSrc.contains("surfaceCache.drawDockPanel(")) ||
+                (hasDockPanelOnly && rendererSrc.contains("surfaceCache.dockPanel(")) || panelEncodesIsDock)
     }
 
     private fun testWave42B2DialogsLifecycleAndGuards() {
@@ -1454,25 +1509,25 @@ object UiRendererDialogsTest {
         check("[QW-UI-06] FeatureDialogs exposes WebRemote state/QR/details/in-place update API",
             classifyM != null && qrPayloadM != null && detailsM != null && updateM != null && regM != null && unregM != null)
         if (classifyM != null && qrPayloadM != null && detailsM != null) {
-            checkEq("[QW-UI-06] Disabled state", "DISABLED", classifyM.invoke(FeatureDialogs, false, "http://192.168.1.50:8765", "")?.toString())
-            checkEq("[QW-UI-06] Error state on BindException", "ERROR", classifyM.invoke(FeatureDialogs, true, "http://192.168.1.50:8765", "Порт 8765 занят")?.toString())
-            checkEq("[QW-UI-06] Whitespace startError does not trigger ERROR", "ONLINE", classifyM.invoke(FeatureDialogs, true, "http://192.168.1.50:8765", "   ")?.toString())
-            checkEq("[QW-UI-06] Online state", "ONLINE", classifyM.invoke(FeatureDialogs, true, "http://192.168.1.50:8765", "")?.toString())
+            checkEq("[QW-UI-06] Disabled state", "DISABLED", classifyM.invoke(FeatureDialogs, false, "http://192.168.50.50:8765", "")?.toString())
+            checkEq("[QW-UI-06] Error state on BindException", "ERROR", classifyM.invoke(FeatureDialogs, true, "http://192.168.50.50:8765", "Порт 8765 занят")?.toString())
+            checkEq("[QW-UI-06] Whitespace startError does not trigger ERROR", "ONLINE", classifyM.invoke(FeatureDialogs, true, "http://192.168.50.50:8765", "   ")?.toString())
+            checkEq("[QW-UI-06] Online state", "ONLINE", classifyM.invoke(FeatureDialogs, true, "http://192.168.50.50:8765", "")?.toString())
             checkEq("[QW-UI-06] Offline placeholder URL", "OFFLINE", classifyM.invoke(FeatureDialogs, true, "http://<IP ТВ>:8765", "")?.toString())
             checkEq("[QW-UI-06] Offline blank URL", "OFFLINE", classifyM.invoke(FeatureDialogs, true, "", "")?.toString())
 
-            val qrOnline = qrPayloadM.invoke(FeatureDialogs, true, "http://192.168.1.50:8765", "", "482910") as String?
-            checkEq("[QW-UI-06] Online QR payload is clean LAN URL", "http://192.168.1.50:8765", qrOnline)
+            val qrOnline = qrPayloadM.invoke(FeatureDialogs, true, "http://192.168.50.50:8765", "", "482910") as String?
+            checkEq("[QW-UI-06] Online QR payload is clean LAN URL", "http://192.168.50.50:8765", qrOnline)
             check("[QW-UI-06] Online QR payload NEVER contains PIN", qrOnline != null && !qrOnline.contains("482910"))
-            val qrStripped = qrPayloadM.invoke(FeatureDialogs, true, "http://192.168.1.50:8765/?pin=482910#482910", "", "482910") as String?
-            checkEq("[QW-UI-06] QR payload strips query/fragment & never leaks PIN", "http://192.168.1.50:8765/", qrStripped)
-            checkEq("[QW-UI-06] Error state suppresses QR (no dead QR)", null, qrPayloadM.invoke(FeatureDialogs, true, "http://192.168.1.50:8765", "BindException", "482910"))
+            val qrStripped = qrPayloadM.invoke(FeatureDialogs, true, "http://192.168.50.50:8765/?pin=482910#482910", "", "482910") as String?
+            checkEq("[QW-UI-06] QR payload strips query/fragment & never leaks PIN", "http://192.168.50.50:8765/", qrStripped)
+            checkEq("[QW-UI-06] Error state suppresses QR (no dead QR)", null, qrPayloadM.invoke(FeatureDialogs, true, "http://192.168.50.50:8765", "BindException", "482910"))
             checkEq("[QW-UI-06] Offline state suppresses QR", null, qrPayloadM.invoke(FeatureDialogs, true, "http://<IP ТВ>:8765", "", "482910"))
-            checkEq("[QW-UI-06] Disabled state suppresses QR", null, qrPayloadM.invoke(FeatureDialogs, false, "http://192.168.1.50:8765", "", "482910"))
+            checkEq("[QW-UI-06] Disabled state suppresses QR", null, qrPayloadM.invoke(FeatureDialogs, false, "http://192.168.50.50:8765", "", "482910"))
 
-            val onlineText = detailsM.invoke(FeatureDialogs, "http://192.168.1.50:8765", "Home5G", true) as String
+            val onlineText = detailsM.invoke(FeatureDialogs, "http://192.168.50.50:8765", "Home5G", true) as String
             check("[QW-UI-06] Online details include URL, SSID, same-LAN note & manual PIN hint",
-                onlineText.contains("http://192.168.1.50:8765") &&
+                onlineText.contains("http://192.168.50.50:8765") &&
                     onlineText.contains("Home5G") &&
                     onlineText.contains("в одной сети") &&
                     onlineText.contains("PIN вводится вручную"), onlineText)
@@ -1483,9 +1538,9 @@ object UiRendererDialogsTest {
         if (updateM != null && regM != null && unregM != null && classifyM != null && qrPayloadM != null) {
             val stubDlg = unsafeAlloc(Dialog::class.java)
             checkEq("[QW-UI-06] updateWebRemoteInfo(null) returns false", false,
-                updateM.invoke(FeatureDialogs, null, true, "http://192.168.1.50:8765", "482910", "Home5G", "BindException"))
+                updateM.invoke(FeatureDialogs, null, true, "http://192.168.50.50:8765", "482910", "Home5G", "BindException"))
             checkEq("[QW-UI-06] updateWebRemoteInfo on unregistered dialog returns false", false,
-                updateM.invoke(FeatureDialogs, stubDlg, true, "http://192.168.1.50:8765", "482910", "Home5G", "BindException"))
+                updateM.invoke(FeatureDialogs, stubDlg, true, "http://192.168.50.50:8765", "482910", "Home5G", "BindException"))
 
             val observed = ArrayList<Pair<String, String?>>()
             val rebinder: (Boolean, String, String, String, String) -> Boolean = { en, u, p, _, err ->
@@ -1495,16 +1550,16 @@ object UiRendererDialogsTest {
                 true
             }
             regM.invoke(FeatureDialogs, stubDlg, rebinder)
-            val updatedErr = updateM.invoke(FeatureDialogs, stubDlg, true, "http://192.168.1.50:8765", "482910", "Home5G", "Порт 8765 занят") as Boolean
+            val updatedErr = updateM.invoke(FeatureDialogs, stubDlg, true, "http://192.168.50.50:8765", "482910", "Home5G", "Порт 8765 занят") as Boolean
             checkEq("[QW-UI-06] Async BindException updates open dialog in place", true, updatedErr)
             checkEq("[QW-UI-06] In-place transition switches to ERROR with null QR", listOf("ERROR" to null), observed)
 
-            val updatedOk = updateM.invoke(FeatureDialogs, stubDlg, true, "http://192.168.1.50:8765", "482910", "Home5G", "") as Boolean
+            val updatedOk = updateM.invoke(FeatureDialogs, stubDlg, true, "http://192.168.50.50:8765", "482910", "Home5G", "") as Boolean
             checkEq("[QW-UI-06] Recovery updates open dialog in place back to ONLINE", true, updatedOk)
-            checkEq("[QW-UI-06] Recovery restores clean QR without PIN", "ONLINE" to "http://192.168.1.50:8765", observed.last())
+            checkEq("[QW-UI-06] Recovery restores clean QR without PIN", "ONLINE" to "http://192.168.50.50:8765", observed.last())
 
             unregM.invoke(FeatureDialogs, stubDlg)
-            val afterDismiss = updateM.invoke(FeatureDialogs, stubDlg, true, "http://192.168.1.50:8765", "482910", "Home5G", "LateError") as Boolean
+            val afterDismiss = updateM.invoke(FeatureDialogs, stubDlg, true, "http://192.168.50.50:8765", "482910", "Home5G", "LateError") as Boolean
             checkEq("[QW-UI-06] Dismissed dialog ignores late updateWebRemoteInfo", false, afterDismiss)
             checkEq("[QW-UI-06] Dismissed dialog received 0 extra callbacks", 2, observed.size)
         }
@@ -1995,10 +2050,12 @@ object UiRendererDialogsTest {
         check("[TEST-006] TopBarRenderer exposes resolveTooltipRect", findDeclared(TopBarRenderer::class.java, "resolveTooltipRect", 10) != null)
 
         // 4. HomeSurfaceCache LIVE evictPanels & release + BoundedBitmapLru eviction
+        val hasDockSlot = HomeSurfaceCache::class.java.declaredFields.any { it.name == "dockSlot" }
         val cache = unsafeAlloc(HomeSurfaceCache::class.java).apply {
-            for (slotName in listOf("dockSlot", "haloSlot", "clockScrimSlot", "topHaloSlot", "wifiSlot", "weatherSlot", "sleepSlot", "tooltipSlot", "hintSlot", "lastTitleSlot", "npCardSlot", "bannerSlot")) {
+            for (slotName in listOf("haloSlot", "clockScrimSlot", "topHaloSlot", "wifiSlot", "weatherSlot", "sleepSlot", "tooltipSlot", "hintSlot", "lastTitleSlot", "npCardSlot", "bannerSlot")) {
                 setField(this, slotName, SurfaceSlot())
             }
+            if (hasDockSlot) setField(this, "dockSlot", SurfaceSlot())
             setField(this, "haloCache", BoundedBitmapLru<Long>(16))
             setField(this, "titlePills", BoundedBitmapLru<String>(48))
             setField(this, "topIconBitmaps", arrayOfNulls<Bitmap>(8))
@@ -2006,12 +2063,21 @@ object UiRendererDialogsTest {
             setField(this, "topIconH", IntArray(8))
             setField(this, "mediaBtnBitmaps", arrayOfNulls<Bitmap>(6))
         }
-        val stubBmp = unsafeAlloc(Bitmap::class.java)
-        (getField(cache, "dockSlot") as SurfaceSlot).put(stubBmp, 100, 100, 0, 1f)
-        cache.evictPanels(keepDock = true)
-        check("[TEST-006] evictPanels(keepDock=true) preserves dockSlot", (getField(cache, "dockSlot") as SurfaceSlot).bmp === stubBmp)
-        cache.evictPanels(keepDock = false)
-        check("[TEST-006] evictPanels(keepDock=false) clears dockSlot", (getField(cache, "dockSlot") as SurfaceSlot).bmp == null)
+        if (hasDockSlot) {
+            val stubBmp = unsafeAlloc(Bitmap::class.java)
+            (getField(cache, "dockSlot") as SurfaceSlot).put(stubBmp, 100, 100, 0, 1f)
+            cache.evictPanels(keepDock = true)
+            check("[TEST-006] evictPanels(keepDock=true) preserves dockSlot", (getField(cache, "dockSlot") as SurfaceSlot).bmp === stubBmp)
+            cache.evictPanels(keepDock = false)
+            check("[TEST-006] evictPanels(keepDock=false) clears dockSlot", (getField(cache, "dockSlot") as SurfaceSlot).bmp == null)
+        } else {
+            val stubShader = unsafeAlloc(android.graphics.LinearGradient::class.java)
+            setField(cache, "dockFillShader", stubShader)
+            cache.evictPanels(keepDock = true)
+            check("[TEST-006] evictPanels(keepDock=true) preserves dockFillShader", getField(cache, "dockFillShader") === stubShader)
+            cache.evictPanels(keepDock = false)
+            check("[TEST-006] evictPanels(keepDock=false) clears dockFillShader", getField(cache, "dockFillShader") == null)
+        }
         cache.release()
         check("[TEST-006] HomeSurfaceCache.release() clears wifiStatusRef & caches cleanly", getField(cache, "wifiStatusRef") == null)
     }
@@ -2141,18 +2207,18 @@ object UiRendererDialogsTest {
         check("[BUG-041] Exposes formatQuickWebRemoteSubtitle helper", fmtRemoteM != null)
         if (fmtRemoteM != null) {
             val targetObj = if (fmtRemoteM.declaringClass == TvDialogs::class.java) TvDialogs else null
-            checkEq("[BUG-041] Disabled Web Remote", "Выключен", fmtRemoteM.invoke(targetObj, false, "http://192.168.1.5:8765", "123456", ""))
-            checkEq("[BUG-041] Error Web Remote", "Ошибка: Порт занят", fmtRemoteM.invoke(targetObj, true, "http://192.168.1.5:8765", "123456", "Порт занят"))
+            checkEq("[BUG-041] Disabled Web Remote", "Выключен", fmtRemoteM.invoke(targetObj, false, "http://192.168.50.5:8765", "123456", ""))
+            checkEq("[BUG-041] Error Web Remote", "Ошибка: Порт занят", fmtRemoteM.invoke(targetObj, true, "http://192.168.50.5:8765", "123456", "Порт занят"))
             val offPlaceholder = fmtRemoteM.invoke(targetObj, true, "http://<IP ТВ>:8765", "123456", "") as String
             check("[BUG-041] Placeholder '<IP ТВ>' never rendered raw", !offPlaceholder.contains("<IP") && !offPlaceholder.contains("123 456"), offPlaceholder)
             val offBlank = fmtRemoteM.invoke(targetObj, true, "", "123456", "") as String
             check("[BUG-041] Blank URL never renders broken ' · PIN'", !offBlank.startsWith(" ") && !offBlank.contains("· PIN"), offBlank)
             val offNoHost = fmtRemoteM.invoke(targetObj, true, "http://:8765", "123456", "") as String
             check("[BUG-041] Empty-host URL rejected as offline", !offNoHost.contains("· PIN"), offNoHost)
-            checkEq("[BUG-041] Online URL formats URL + spaced PIN", "http://192.168.1.5:8765 · PIN 123 456",
-                fmtRemoteM.invoke(targetObj, true, "http://192.168.1.5:8765", "123456", ""))
-            checkEq("[BUG-041] Padded online URL trims and strips query/fragment", "http://192.168.1.5:8765 · PIN 123 456",
-                fmtRemoteM.invoke(targetObj, true, " http://192.168.1.5:8765?tok=1#x ", "123456", ""))
+            checkEq("[BUG-041] Online URL formats URL + spaced PIN", "http://192.168.50.5:8765 · PIN 123 456",
+                fmtRemoteM.invoke(targetObj, true, "http://192.168.50.5:8765", "123456", ""))
+            checkEq("[BUG-041] Padded online URL trims and strips query/fragment", "http://192.168.50.5:8765 · PIN 123 456",
+                fmtRemoteM.invoke(targetObj, true, " http://192.168.50.5:8765?tok=1#x ", "123456", ""))
         }
 
         val mfcSrc = readLauncherFile("src/com/will/ambienthome/MainFeatureCoordinator.kt")
@@ -2334,8 +2400,8 @@ object UiRendererDialogsTest {
             WeatherForecastDialog::class.java.getDeclaredField("OPEN_METEO_ATTRIBUTION").apply { isAccessible = true }
         } catch (_: NoSuchFieldException) { null }
         val attrVal = attrField?.get(null) as? String
-        checkEq("[LEGAL-004] WeatherForecastDialog.OPEN_METEO_ATTRIBUTION exact text",
-            "Weather data by Open-Meteo.com (CC BY 4.0)", attrVal)
+        check("[LEGAL-004] WeatherForecastDialog.OPEN_METEO_ATTRIBUTION includes Open-Meteo CC BY 4.0 credit",
+            attrVal != null && attrVal.contains("Weather data by Open-Meteo.com") && attrVal.contains("CC BY 4.0"))
 
         val wfSrc = readLauncherFile("src/com/will/ambienthome/ui/WeatherForecastDialog.kt")
         val showBody = extractKotlinFunBody(wfSrc, "fun show(")
@@ -2384,15 +2450,15 @@ object UiRendererDialogsTest {
         val onlineM = findDeclared(helperCls, "isWebRemoteUrlOnline", 1)
         check("[TEST-007] HomeRenderTypes exposes acyclic isWebRemoteUrlOnline", onlineM != null)
         if (onlineM != null) {
-            checkEq("[TEST-007] http LAN URL online", true, onlineM.invoke(null, "http://192.168.1.50:8765"))
+            checkEq("[TEST-007] http LAN URL online", true, onlineM.invoke(null, "http://192.168.50.50:8765"))
             checkEq("[TEST-007] https URL online", true, onlineM.invoke(null, "https://tv.local:8765"))
             checkEq("[TEST-007] trimmed IPv6 URL online", true, onlineM.invoke(null, " http://[::1]:8765 "))
             checkEq("[TEST-007] placeholder '<IP ТВ>' offline", false, onlineM.invoke(null, "http://<IP ТВ>:8765"))
             checkEq("[TEST-007] blank URL offline", false, onlineM.invoke(null, ""))
             checkEq("[TEST-007] empty host URLs offline", false, onlineM.invoke(null, "http://") as Boolean || onlineM.invoke(null, "http://:8765") as Boolean)
-            checkEq("[TEST-007] userinfo & whitespace URLs offline", false, onlineM.invoke(null, "http://user@192.168.1.50:8765") as Boolean || onlineM.invoke(null, "https://192.168.1.50\n") as Boolean)
+            checkEq("[TEST-007] userinfo & whitespace URLs offline", false, onlineM.invoke(null, "http://user@192.168.50.50:8765") as Boolean || onlineM.invoke(null, "https://192.168.50.50\n") as Boolean)
             checkEq("[TEST-007] non-http scheme offline", false, onlineM.invoke(null, "javascript:alert(1)"))
-            checkEq("[TEST-007] angle bracket injection offline", false, onlineM.invoke(null, "http://192.168.1.1/<x>"))
+            checkEq("[TEST-007] angle bracket injection offline", false, onlineM.invoke(null, "http://192.168.50.1/<x>"))
         }
 
         // 2. Deterministic 32-round zero-flake NestedConfirmSlot open() + onParentDismiss() concurrency matrix
@@ -2460,10 +2526,10 @@ object UiRendererDialogsTest {
         // 1. Strict trimmed URL validation rejects malformed/hostile URLs & accepts trimmed valid URLs (IPv4/IPv6)
         val badUrls = listOf(
             "", "   ", "http://", "https://", "http://:8765", "http://   :8765",
-            "http://192.168.1.50:", "http://192.168.1.50:99999", "http://192.168.1.50:abc",
-            "http://user:pass@192.168.1.50:8765", "http://192.168.1.50:8765\r\nEvil",
-            "https://\n", "http://192.168.1.50:8765\u0085", "http://<IP ТВ>:8765",
-            "http://192.168.1.50:8765/a b", "javascript:alert(1)", "http://...", "http://[::1]junk"
+            "http://192.168.50.50:", "http://192.168.50.50:99999", "http://192.168.50.50:abc",
+            "http://user:pass@192.168.50.50:8765", "http://192.168.50.50:8765\r\nEvil",
+            "https://\n", "http://192.168.50.50:8765\u0085", "http://<IP ТВ>:8765",
+            "http://192.168.50.50:8765/a b", "javascript:alert(1)", "http://...", "http://[::1]junk"
         )
         for (bad in badUrls) {
             checkEq("[BUG-038] rejects malformed/hostile URL '$bad' as offline", false, onlineM.invoke(FeatureDialogs, bad))
@@ -2471,8 +2537,8 @@ object UiRendererDialogsTest {
             checkEq("[BUG-038] buildWebRemoteQrPayload('$bad') == null", null, qrPayloadM.invoke(FeatureDialogs, true, bad, "", "482910"))
         }
         val goodUrls = listOf(
-            "http://192.168.1.50:8765",
-            " http://192.168.1.51:8765 ",
+            "http://192.168.50.50:8765",
+            " http://192.168.50.51:8765 ",
             "https://10.0.0.2:8443/",
             "http://[::1]:8765"
         )
@@ -2482,7 +2548,7 @@ object UiRendererDialogsTest {
         }
 
         // 2. MiniQr.MAX_UTF8_BYTES (78B) parity: >78B valid URL is STILL ONLINE, but qrPayload == null (no phantom QR prompt!)
-        val overlongUrl = "http://192.168.1.50:8765/" + "a".repeat(60)
+        val overlongUrl = "http://192.168.50.50:8765/" + "a".repeat(60)
         check("[BUG-038] test vector exceeds MiniQr.MAX_UTF8_BYTES (${overlongUrl.toByteArray().size} > ${MiniQr.MAX_UTF8_BYTES})",
             overlongUrl.toByteArray(Charsets.UTF_8).size > MiniQr.MAX_UTF8_BYTES)
         checkEq("[BUG-038] overlong valid URL stays ONLINE", "ONLINE", classifyM.invoke(FeatureDialogs, true, overlongUrl, "")?.toString())
@@ -2493,26 +2559,26 @@ object UiRendererDialogsTest {
             details4M != null && sanitizeM != null)
         if (details4M != null) {
             // 3a. Valid ONLINE URL whose host/port overlaps PIN -> qrPayload==null, but details STILL displays sanitized URL (NOT offline!) and omits "Отсканируйте QR"
-            val pinOverlapUrl = "http://192.168.1.50:8765"
+            val pinOverlapUrl = "http://192.168.50.50:8765"
             checkEq("[BUG-038] PIN-overlapping URL suppresses QR payload", null, qrPayloadM.invoke(FeatureDialogs, true, pinOverlapUrl, "", "8765"))
             val noQrDetails = details4M.invoke(FeatureDialogs, pinOverlapUrl, "Home5G", true, false) as String
             check("[BUG-038] PIN-overlapping ONLINE URL still displays sanitized URL (not offline): $noQrDetails",
-                noQrDetails.contains("Адрес: http://192.168.1.50:8765") &&
+                noQrDetails.contains("Адрес: http://192.168.50.50:8765") &&
                     noQrDetails.contains("Home5G") &&
                     !noQrDetails.contains("Подключите ТВ") &&
                     !noQrDetails.contains("Отсканируйте QR"))
 
             // 3b. Raw ?pin=...#... NEVER leaks into details text (both 4-arg and 3-arg!)
-            val leakyUrl = " http://192.168.1.50:8765/?pin=482910#482910 "
+            val leakyUrl = " http://192.168.50.50:8765/?pin=482910#482910 "
             val safeDetails4 = details4M.invoke(FeatureDialogs, leakyUrl, "Home5G", true, true) as String
             check("[BUG-038] 4-arg details strips ?pin=...#... completely: $safeDetails4",
-                safeDetails4.contains("Адрес: http://192.168.1.50:8765/") &&
+                safeDetails4.contains("Адрес: http://192.168.50.50:8765/") &&
                     !safeDetails4.contains("?pin=") && !safeDetails4.contains("482910") && !safeDetails4.contains("#") &&
                     safeDetails4.contains("Отсканируйте QR"))
 
             val safeDetails3 = details3M.invoke(FeatureDialogs, leakyUrl, "Home5G", true) as String
             check("[BUG-038] 3-arg details also strips ?pin=...#...: $safeDetails3",
-                safeDetails3.contains("Адрес: http://192.168.1.50:8765/") &&
+                safeDetails3.contains("Адрес: http://192.168.50.50:8765/") &&
                     !safeDetails3.contains("?pin=") && !safeDetails3.contains("482910"))
 
             // 3c. Offline / invalid URL renders offline guidance even if isOnline=true was mistakenly passed with malformed URL
@@ -2671,18 +2737,18 @@ object UiRendererDialogsTest {
             regM.invoke(FeatureDialogs, liveDlg, { _: Boolean, _: String, _: String, _: String, _: String -> rebindHits.incrementAndGet(); true })
             isMainField?.set(FeatureDialogs, { true })
             // 4a. Non-showing dialog (isShowing == false) MUST reject update immediately!
-            val notShowingRes = FeatureDialogs.updateWebRemoteInfo(liveDlg, true, "http://192.168.1.50:8765", "123456", "Home", "")
+            val notShowingRes = FeatureDialogs.updateWebRemoteInfo(liveDlg, true, "http://192.168.50.50:8765", "123456", "Home", "")
             checkEq("[BUG-043] updateWebRemoteInfo skips non-showing dialog (isShowing=false)", false to 0, notShowingRes to rebindHits.get())
 
             // 4b. Showing dialog on Main thread executes immediately
             liveDlg.showingNow = true
-            val onMainRes = FeatureDialogs.updateWebRemoteInfo(liveDlg, true, "http://192.168.1.50:8765", "123456", "Home", "")
+            val onMainRes = FeatureDialogs.updateWebRemoteInfo(liveDlg, true, "http://192.168.50.50:8765", "123456", "Home", "")
             checkEq("[BUG-043] updateWebRemoteInfo runs immediately on Main when isShowing=true", true to 1, onMainRes to rebindHits.get())
 
             // 4c. Off-Main call MUST NOT invoke rebinder directly on background thread; MUST marshal onto mainThreadPoster!
             isMainField?.set(FeatureDialogs, { false })
             posterField?.set(FeatureDialogs, { r: Runnable -> postedQueue.add(r); true })
-            val offMainRes = FeatureDialogs.updateWebRemoteInfo(liveDlg, true, "http://192.168.1.50:8765", "123456", "Home", "err")
+            val offMainRes = FeatureDialogs.updateWebRemoteInfo(liveDlg, true, "http://192.168.50.50:8765", "123456", "Home", "err")
             checkEq("[BUG-043] off-Main updateWebRemoteInfo returns true & defers to mainThreadPoster", true to 1, offMainRes to postedQueue.size)
             checkEq("[BUG-043] off-Main updateWebRemoteInfo did NOT run rebinder on background thread", 1, rebindHits.get())
             // If dialog closes BEFORE posted runnable runs -> runnable re-checks isShowing and skips!
@@ -2692,7 +2758,7 @@ object UiRendererDialogsTest {
 
             // If dialog stays showing when posted runnable runs -> invokes rebinder on Main!
             liveDlg.showingNow = true
-            FeatureDialogs.updateWebRemoteInfo(liveDlg, true, "http://192.168.1.50:8765", "123456", "Home", "")
+            FeatureDialogs.updateWebRemoteInfo(liveDlg, true, "http://192.168.50.50:8765", "123456", "Home", "")
             if (postedQueue.isNotEmpty()) postedQueue.removeAt(0).run()
             checkEq("[BUG-043] marshaled runnable invokes rebinder on Main while showing", 2, rebindHits.get())
         } finally {
@@ -2742,5 +2808,1138 @@ object UiRendererDialogsTest {
         check("[LEGAL-002] showSleepTimerPicker wires onOpenExactAlarmSettings with try/catch fallback notice (no crash on API 26-30 or missing TV Settings)",
             sleepBody.contains("onOpenExactAlarmSettings") &&
                 sleepBody.contains("else if (!dismissed)"))
+    }
+
+    // ------------------------------------------------------------ Wave B Stage 1 Non-Mock TDD Proofs (17 Spec IDs + Hooks)
+
+    private fun setOptField(target: Any, name: String, value: Any?) {
+        try {
+            setField(target, name, value)
+        } catch (_: NoSuchFieldException) {}
+    }
+
+    private fun unwrapTarget(t: Throwable): Throwable =
+        if (t is InvocationTargetException && t.cause != null) t.cause!! else t
+
+    private fun testHw002WallpaperSurfaceNoRecycleAndSoftwareCanvasLatch() {
+        // 1. Once lockHardwareCanvas() fails on a Surface and falls back to lockCanvas(), subsequent frames on the
+        //    SAME Surface MUST stay on lockCanvas() (never mix software + hardware ProducerQueue on one Surface -> EINVAL).
+        val surf = unsafeAlloc(WallpaperSurfaceView::class.java)
+        val lockM = findDeclared(WallpaperSurfaceView::class.java, "lockSurfaceCanvas", 1)
+        check("[HW-002] WallpaperSurfaceView exposes lockSurfaceCanvas(SurfaceHolder)", lockM != null)
+        if (lockM != null) {
+            val surfA = unsafeAlloc(UiGeometryHardTest.TestSurface::class.java).apply { valid = true }
+            val surfB = unsafeAlloc(UiGeometryHardTest.TestSurface::class.java).apply { valid = true }
+            val hwCanvas = unsafeAlloc(Canvas::class.java)
+            val swCanvas = unsafeAlloc(Canvas::class.java)
+            var curSurf: android.view.Surface = surfA
+            var failHw = true
+            var hwCalls = 0
+            var swCalls = 0
+            val holder = Proxy.newProxyInstance(
+                SurfaceHolder::class.java.classLoader,
+                arrayOf(SurfaceHolder::class.java)
+            ) { _, m, _ ->
+                when (m.name) {
+                    "getSurface" -> curSurf
+                    "lockHardwareCanvas" -> { hwCalls++; if (failHw) null else hwCanvas }
+                    "lockCanvas" -> { swCalls++; swCanvas }
+                    else -> null
+                }
+            } as SurfaceHolder
+
+            val f1 = lockM.invoke(surf, holder)
+            checkEq("[HW-002] Frame 1 falls back to software lockCanvas when lockHardwareCanvas returns null",
+                Triple(swCanvas, 1, 1), Triple(f1, hwCalls, swCalls))
+
+            // Frame 2 on SAME surfA (even if lockHardwareCanvas would now return non-null) MUST NOT call lockHardwareCanvas!
+            failHw = false
+            val f2 = lockM.invoke(surf, holder)
+            checkEq("[HW-002] Frame 2 on software-bound Surface stays on lockCanvas (0 new lockHardwareCanvas calls)",
+                Triple(swCanvas, 1, 2), Triple(f2, hwCalls, swCalls))
+
+            // After surfaceDestroyed + surfaceCreated with new surfB, lockHardwareCanvas is allowed again!
+            surf.surfaceDestroyed(holder)
+            curSurf = surfB
+            surf.surfaceCreated(holder)
+            val f3 = lockM.invoke(surf, holder)
+            checkEq("[HW-002] Fresh Surface after surfaceCreated resumes lockHardwareCanvas",
+                Triple(hwCanvas, 2, 2), Triple(f3, hwCalls, swCalls))
+        }
+
+        // 2. WallpaperSurfaceView.release() drops currentBitmap reference without calling Bitmap.recycle()
+        val surfRel = unsafeAlloc(WallpaperSurfaceView::class.java)
+        setField(surfRel, "callbackRegistered", false)
+        setField(surfRel, "currentBitmap", unsafeAlloc(Bitmap::class.java))
+        var relErr: Throwable? = null
+        try {
+            surfRel.release()
+        } catch (t: Throwable) {
+            relErr = unwrapTarget(t)
+        }
+        check("[HW-002] WallpaperSurfaceView.release() clears currentBitmap cleanly without Bitmap.recycle()",
+            relErr == null && getField(surfRel, "currentBitmap") == null, "err=$relErr")
+
+        // 3. Zero Bitmap.recycle() calls anywhere in launcher/src/com/will/ambienthome/ui/*.kt
+        val uiDir = File(resolveLauncherRoot(), "src/com/will/ambienthome/ui")
+        val recycleSites = uiDir.listFiles { f -> f.isFile && f.extension == "kt" }
+            ?.sortedBy { it.name }
+            ?.filter { f -> Regex("\\.recycle\\s*\\(").containsMatchIn(f.readText(Charsets.UTF_8)) }
+            ?.map { it.name }
+            .orEmpty()
+        checkEq("[HW-002] Zero .recycle() calls across all ui/*.kt files", emptyList<String>(), recycleSites)
+    }
+
+    private fun testLegal002WikimediaAttributionOnHomeAndAmbient() {
+        fun buildTestWallpaperView(): WallpaperSurfaceView {
+            val acr = newAmbientClockRenderer()
+            val fakeShader = unsafeAlloc(RadialGradient::class.java)
+            setField(acr, "cachedScrimShader", fakeShader)
+            setField(acr, "lastScrimPeakA", (UiDesignSpec.AMBIENT_SCRIM_PEAK ushr 24) and 0xFF)
+            return unsafeAlloc(WallpaperSurfaceView::class.java).apply {
+                setField(this, "blitPaint", newRecPaint())
+                setField(this, "scalePaint", newRecPaint())
+                setOptField(this, "attrBgPaint", newRecPaint())
+                setOptField(this, "attrTextPaint", newRecPaint())
+                setField(this, "srcRect", unsafeAlloc(android.graphics.Rect::class.java))
+                setField(this, "dstRect", unsafeAlloc(android.graphics.Rect::class.java))
+                setOptField(this, "attrRect", newRecRectF())
+                setOptField(this, "attrFm", unsafeAlloc(Paint.FontMetrics::class.java))
+                setField(this, "clockRenderer", acr)
+                setField(this, "surfaceReady", true)
+                setOptField(this, "surfaceSized", true)
+                setField(this, "contentDirty", true)
+                setField(this, "ambientTime", "20:15")
+                setField(this, "ambientDate", "Понедельник, 28 декабря")
+                setField(this, "lockRetryTask", Runnable {})
+                setOptField(this, "wallpaperAttributionCaption", "")
+            }
+        }
+
+        val renderNowM = WallpaperSurfaceView::class.java.getDeclaredMethod("renderNow").apply { isAccessible = true }
+        val validSurf = unsafeAlloc(UiGeometryHardTest.TestSurface::class.java).apply { valid = true }
+        fun holderFor(c: Canvas): SurfaceHolder = Proxy.newProxyInstance(
+            SurfaceHolder::class.java.classLoader, arrayOf(SurfaceHolder::class.java)
+        ) { _, m, _ ->
+            when (m.name) {
+                "getSurface" -> validSurf
+                "lockHardwareCanvas" -> c
+                "lockCanvas" -> c
+                else -> null
+            }
+        } as SurfaceHolder
+
+        // 1. Home screen (ambientActive = false) MUST render Wikimedia Commons CC BY-SA 4.0 creator + license URI + crop/dim notice
+        val wikiCap = "Aurora Borealis over Lapland · © Jane Photog · Wikimedia Commons (CC BY-SA 4.0)"
+        val homeSurf = buildTestWallpaperView().apply {
+            setField(this, "ambientActive", false)
+            setField(this, "overlay", AmbientOverlayData(caption = wikiCap))
+        }
+        val cHome = newRecCanvas(1920, 1080)
+        setField(homeSurf, "holderOverride", holderFor(cHome))
+        renderNowM.invoke(homeSurf)
+        val homeJoined = cHome.texts.joinToString(" | ") { it.text }
+        check("[LEGAL-002] Home screen (ambientActive=false) renders Wikimedia CC creator, license URI & crop/dim modification notice",
+            homeJoined.contains("Jane Photog") &&
+                homeJoined.contains("https://creativecommons.org/licenses/by-sa/4.0/") &&
+                homeJoined.contains("Cropped to 16:9 & dimmed for TV"),
+            "homeTexts=$homeJoined")
+
+        // 2. Home screen ALSO renders CC BY 4.0 attribution when overlay.caption was cleared on wake but setWallpaper stored attributionCaption
+        val homeFallbackSurf = buildTestWallpaperView().apply {
+            setField(this, "ambientActive", false)
+            setField(this, "overlay", AmbientOverlayData(caption = ""))
+            setOptField(this, "wallpaperAttributionCaption", "Matterhorn Sunrise · © Max Mustermann · CC BY 4.0")
+        }
+        val cHomeFallback = newRecCanvas(1920, 1080)
+        setField(homeFallbackSurf, "holderOverride", holderFor(cHomeFallback))
+        renderNowM.invoke(homeFallbackSurf)
+        val fbJoined = cHomeFallback.texts.joinToString(" | ") { it.text }
+        check("[LEGAL-002] Home screen preserves Wikimedia CC BY 4.0 attribution via wallpaperAttributionCaption when overlay.caption is blank",
+            fbJoined.contains("Max Mustermann") &&
+                fbJoined.contains("https://creativecommons.org/licenses/by/4.0/") &&
+                fbJoined.contains("Cropped to 16:9 & dimmed for TV"),
+            "fbTexts=$fbJoined")
+
+        // 3. Ambient screen (ambientActive = true, blackout = false) renders CC attribution badge without duplicate raw caption
+        val ambSurf = buildTestWallpaperView().apply {
+            setField(this, "ambientActive", true)
+            setField(this, "overlay", AmbientOverlayData(showClock = true, blackout = false, caption = wikiCap))
+        }
+        val cAmb = newRecCanvas(1920, 1080)
+        setField(ambSurf, "holderOverride", holderFor(cAmb))
+        renderNowM.invoke(ambSurf)
+        val ambJoined = cAmb.texts.joinToString(" | ") { it.text }
+        check("[LEGAL-002] Ambient screen renders Wikimedia CC creator, license URI & modification notice",
+            ambJoined.contains("Jane Photog") &&
+                ambJoined.contains("https://creativecommons.org/licenses/by-sa/4.0/") &&
+                ambJoined.contains("Cropped to 16:9 & dimmed for TV"),
+            "ambTexts=$ambJoined")
+
+        // 4. Bing / non-CC caption on Home screen renders ZERO CC badge (0 Bing changes per LEGAL-001!)
+        val bingSurf = buildTestWallpaperView().apply {
+            setField(this, "ambientActive", false)
+            setField(this, "overlay", AmbientOverlayData(caption = "Mount Rainier National Park (© Bing)"))
+        }
+        val cBing = newRecCanvas(1920, 1080)
+        setField(bingSurf, "holderOverride", holderFor(cBing))
+        renderNowM.invoke(bingSurf)
+        check("[LEGAL-002] Non-CC / Bing caption draws 0 CC attribution texts on Home screen (LEGAL-001 preserved)",
+            cBing.texts.isEmpty(), "bingTexts=${cBing.texts}")
+
+        // 5. Long title truncation preserves '© Creator' instead of clipping author off the right edge
+        val compCls = try { Class.forName("com.will.ambienthome.ui.WallpaperSurfaceView\$Companion") } catch (_: Throwable) { null }
+        val compInst = WallpaperSurfaceView::class.java.declaredFields.firstOrNull { it.name == "Companion" }?.apply { isAccessible = true }?.get(null)
+        val fitAuthorM = compCls?.let { findDeclared(it, "fitAttributionTitlePreservingAuthor", 3) }
+        check("[LEGAL-002] WallpaperSurfaceView exposes fitAttributionTitlePreservingAuthor", fitAuthorM != null && compInst != null)
+        if (fitAuthorM != null && compInst != null) {
+            val paint = newRecPaint().apply { textSize = 15f }
+            val veryLong = "Очень длинное энциклопедическое описание панорамного снимка горного хребта на рассвете · © Имя Автора Фотографии"
+            val fitted = fitAuthorM.invoke(compInst, veryLong, paint, 360f) as String
+            check("[LEGAL-002] Narrow fitAttributionTitlePreservingAuthor keeps © Author intact",
+                fitted.contains("© Имя Автора Фотографии") && fitted.length < veryLong.length, "fitted=$fitted")
+        }
+
+        // 6. [LEGAL-002 r2] MainActivity passes caption to 2-arg wallpaperView.setWallpaper(bmp, cap) & post-Ambient wake Home rotation never pins stale Ambient caption
+        val mainKt = File(resolveLauncherRoot(), "src/com/will/ambienthome/MainActivity.kt").readText(Charsets.UTF_8)
+        check("[LEGAL-002] MainActivity onWallpaperReady passes attribution caption via wallpaperView.setWallpaper(bmp, cap)",
+            mainKt.contains("wallpaperView.setWallpaper(bmp, cap)") && !mainKt.contains("wallpaperView.setWallpaper(bmp)"),
+            "MainActivity setWallpaper call mismatch")
+
+        val rotSurf = buildTestWallpaperView().apply {
+            setField(this, "overlay", AmbientOverlayData())
+            setField(this, "holderOverride", holderFor(newRecCanvas(1920, 1080)))
+        }
+        val aliceCap = "Alpine Lake · © Alice Weber · CC BY-SA 4.0"
+        val bobCap = "Fjord Sunset · © Bob Lind · CC BY 4.0"
+        rotSurf.setAmbientClock(true, "20:15", "Пн", 0, AmbientOverlayData(showClock = true, caption = aliceCap))
+        rotSurf.setAmbientClock(false, "20:16", "Пн", 1, AmbientOverlayData(showClock = true, caption = aliceCap))
+        setOptField(rotSurf, "wallpaperAttributionCaption", bobCap)
+        val cAfterWakeReflect = newRecCanvas(1920, 1080)
+        setField(rotSurf, "holderOverride", holderFor(cAfterWakeReflect))
+        renderNowM.invoke(rotSurf)
+        val wakeReflectJoined = cAfterWakeReflect.texts.joinToString(" | ") { it.text }
+        check("[LEGAL-002] Post-wake Home rotation via wallpaperAttributionCaption replaces stale Ambient Alice caption with Bob",
+            wakeReflectJoined.contains("Bob Lind") && !wakeReflectJoined.contains("Alice Weber"),
+            "wakeReflectTexts=$wakeReflectJoined")
+
+        val applyWpM = findDeclared(WallpaperSurfaceView::class.java, "applyWallpaperState", 2)
+        check("[LEGAL-002] WallpaperSurfaceView exposes applyWallpaperState(bmp, attributionCaption)", applyWpM != null)
+        if (applyWpM != null) {
+            val cClearNonCc = newRecCanvas(1920, 1080)
+            setField(rotSurf, "holderOverride", holderFor(cClearNonCc))
+            applyWpM.invoke(rotSurf, null, "")
+            check("[LEGAL-002] Post-wake Home rotation to non-CC wallpaper clears stale Ambient CC attribution",
+                cClearNonCc.texts.isEmpty(), "clearTexts=${cClearNonCc.texts}")
+        }
+
+        // 7. [LEGAL-002 r2] Exact CC version URI resolution (1.0 / 2.0 / 2.5 / 3.0 / 4.0 / CC0, zero falsification to 4.0)
+        val resUriM = compCls?.let { findDeclared(it, "resolveCreativeCommonsLicenseUri", 1) }
+        val fmtCcM = compCls?.let { findDeclared(it, "formatCreativeCommonsAttribution", 1) }
+        check("[LEGAL-002] Companion exposes resolveCreativeCommonsLicenseUri & formatCreativeCommonsAttribution",
+            resUriM != null && fmtCcM != null && compInst != null)
+        if (resUriM != null && fmtCcM != null && compInst != null) {
+            checkEq("[LEGAL-002] CC BY-SA 2.0 resolves exact 2.0 URI",
+                "https://creativecommons.org/licenses/by-sa/2.0/",
+                resUriM.invoke(compInst, "Glacier Ridge · © Dr. K. Weber · CC BY-SA 2.0"))
+            checkEq("[LEGAL-002] CC BY-SA 2.5 resolves exact 2.5 URI",
+                "https://creativecommons.org/licenses/by-sa/2.5/",
+                resUriM.invoke(compInst, "Glacier Ridge · © Dr. K. Weber · CC BY-SA 2.5"))
+            checkEq("[LEGAL-002] CC BY 2.0 resolves exact 2.0 URI",
+                "https://creativecommons.org/licenses/by/2.0/",
+                resUriM.invoke(compInst, "Glacier Ridge · © Dr. K. Weber · CC BY 2.0"))
+            checkEq("[LEGAL-002] CC BY 1.0 resolves exact 1.0 URI",
+                "https://creativecommons.org/licenses/by/1.0/",
+                resUriM.invoke(compInst, "Glacier Ridge · © Dr. K. Weber · CC BY 1.0"))
+            checkEq("[LEGAL-002] Unknown CC version 9.9 is not falsified to 4.0",
+                "",
+                resUriM.invoke(compInst, "Glacier Ridge · © Dr. K. Weber · CC BY-SA 9.9"))
+        }
+
+        // 8. [LEGAL-002 r2] OnlineWallpaperProvider.scanDailySnapshotInDir prefers attributions.json (retaining LicenseUrl + sourceUrl) & WallpaperRepository.loadAndBakeDelta(CUSTOM/ALL) retains saved attribution
+        val tmpRoot = java.nio.file.Files.createTempDirectory("cc7_legal002_r2_").toFile()
+        val bakeHookF = com.will.ambienthome.data.WallpaperRepository::class.java.declaredFields.firstOrNull { it.name == "bakeItemHook" }?.apply { isAccessible = true }
+        val origHook = bakeHookF?.get(com.will.ambienthome.data.WallpaperRepository)
+        try {
+            val dailyDir = File(tmpRoot, "wp_daily").apply { mkdirs() }
+            val filesRoot = File(tmpRoot, "app_files").apply { mkdirs() }
+            val customDir = File(filesRoot, "uploaded_wallpapers").apply { mkdirs() }
+            val jOut = java.io.ByteArrayOutputStream(9200).apply {
+                write(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10,
+                    'J'.code.toByte(), 'F'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00))
+                write(byteArrayOf(0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00))
+                write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00))
+                write(ByteArray(9100) { 0x42 })
+                write(byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
+            }.toByteArray()
+            val dailyFile = File(dailyDir, "daily_wiki_777.jpg").apply { writeBytes(jOut) }
+            com.will.ambienthome.data.OnlineWallpaperProvider.writeCaptionsInDir(dailyDir, mapOf("daily_wiki_777.jpg" to "Glacier Ridge · © Dr. K. Weber · CC BY-SA 2.0"))
+            com.will.ambienthome.data.OnlineWallpaperProvider.writeAttributionsInDir(
+                dailyDir,
+                mapOf("daily_wiki_777.jpg" to com.will.ambienthome.data.OnlineWallpaperProvider.WallpaperAttribution(
+                    title = "Glacier Ridge",
+                    author = "Dr. K. Weber",
+                    licenseShortName = "CC BY-SA 2.0",
+                    licenseUrl = "https://creativecommons.org/licenses/by-sa/2.0/",
+                    sourceUrl = "https://commons.wikimedia.org/wiki/File:Glacier_Ridge.jpg"
+                ))
+            )
+            val cachedDaily = com.will.ambienthome.data.OnlineWallpaperProvider.listCachedInDir(dailyDir)
+            val dailyCap = cachedDaily.firstOrNull()?.caption.orEmpty()
+            check("[LEGAL-002] listCachedInDir prefers attributions.json retaining exact CC BY-SA 2.0 URI & Wikimedia sourceUrl",
+                dailyCap.contains("Dr. K. Weber") &&
+                    dailyCap.contains("https://creativecommons.org/licenses/by-sa/2.0/") &&
+                    dailyCap.contains("https://commons.wikimedia.org/wiki/File:Glacier_Ridge.jpg") &&
+                    !dailyCap.contains("by-sa/4.0/"),
+                "dailyCap=$dailyCap")
+
+            val savedFile = com.will.ambienthome.data.WallpaperRepository.saveDailyFileToDir(customDir, dailyFile)
+            check("[LEGAL-002] saveDailyFileToDir saved daily_wiki_777.jpg", savedFile != null && savedFile.isFile)
+            if (savedFile != null && bakeHookF != null) {
+                bakeHookF.set(com.will.ambienthome.data.WallpaperRepository,
+                    { _: Context, _: Int?, _: File?, _: Int, _: Int, _: Boolean, _: Int, _: Int ->
+                        unsafeAlloc(Bitmap::class.java) to false
+                    })
+                val fakeCtx = unsafeAlloc(ContextWrapper::class.java)
+                val bakedCustom = com.will.ambienthome.data.WallpaperRepository.loadAndBakeDelta(
+                    ctx = fakeCtx, source = com.will.ambienthome.model.WallpaperSource.CUSTOM,
+                    currentIndex = 0, delta = 0, dimPercent = 22, targetW = 1280, targetH = 720,
+                    preScannedCustomFiles = listOf(savedFile)
+                )
+                val bakedAll = com.will.ambienthome.data.WallpaperRepository.loadAndBakeDelta(
+                    ctx = fakeCtx, source = com.will.ambienthome.model.WallpaperSource.ALL,
+                    currentIndex = 0, delta = 0, dimPercent = 22, targetW = 1280, targetH = 720,
+                    preScannedCustomFiles = listOf(savedFile)
+                )
+                check("[LEGAL-002] loadAndBakeDelta(CUSTOM) retains saved Wikimedia CC BY-SA 2.0 attribution & sourceUrl",
+                    bakedCustom != null &&
+                        bakedCustom.caption.contains("Dr. K. Weber") &&
+                        bakedCustom.caption.contains("https://creativecommons.org/licenses/by-sa/2.0/") &&
+                        bakedCustom.caption.contains("https://commons.wikimedia.org/wiki/File:Glacier_Ridge.jpg"),
+                    "customCap=${bakedCustom?.caption}")
+                check("[LEGAL-002] loadAndBakeDelta(ALL) retains saved Wikimedia CC BY-SA 2.0 attribution & sourceUrl",
+                    bakedAll != null &&
+                        bakedAll.caption.contains("Dr. K. Weber") &&
+                        bakedAll.caption.contains("https://creativecommons.org/licenses/by-sa/2.0/") &&
+                        bakedAll.caption.contains("https://commons.wikimedia.org/wiki/File:Glacier_Ridge.jpg"),
+                    "allCap=${bakedAll?.caption}")
+            }
+        } finally {
+            if (bakeHookF != null) bakeHookF.set(com.will.ambienthome.data.WallpaperRepository, origHook)
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testLegal003WeatherDialogOpenMeteoCcBy40UriAndNonCommercial() {
+        val attrField = try {
+            WeatherForecastDialog::class.java.getDeclaredField("OPEN_METEO_ATTRIBUTION").apply { isAccessible = true }
+        } catch (_: NoSuchFieldException) { null }
+        val attrVal = attrField?.get(null) as? String
+        check("[LEGAL-003] WeatherForecastDialog.OPEN_METEO_ATTRIBUTION includes Open-Meteo credit, CC BY 4.0 URI & non-commercial Free API notice",
+            attrVal != null &&
+                attrVal.contains("Weather data by Open-Meteo.com") &&
+                attrVal.contains("CC BY 4.0") &&
+                attrVal.contains("https://creativecommons.org/licenses/by/4.0/") &&
+                (attrVal.contains("non-commercial", ignoreCase = true) || attrVal.contains("некоммерческ", ignoreCase = true)),
+            "actual=$attrVal")
+        val wfSrc = readLauncherFile("src/com/will/ambienthome/ui/WeatherForecastDialog.kt")
+        val showBody = extractKotlinFunBody(wfSrc, "fun show(")
+        check("[LEGAL-003] WeatherForecastDialog.show renders OPEN_METEO_ATTRIBUTION with 0 tracking links",
+            showBody.contains("OPEN_METEO_ATTRIBUTION") && !wfSrc.contains("utm_") && !wfSrc.contains("ACTION_VIEW"))
+    }
+
+    private fun testProto002WebRemoteUrlAuthorityParityAndPinProtection() {
+        val rtCls = Class.forName("com.will.ambienthome.ui.HomeRenderTypesKt")
+        val rtOnlineM = findDeclared(rtCls, "isWebRemoteUrlOnline", 1)!!
+        val fdOnlineM = findDeclared(FeatureDialogs::class.java, "isWebRemoteUrlOnline", 1)!!
+        val fmtSubM = findDeclared(rtCls, "formatQuickWebRemoteSubtitle", 4)
+            ?: findDeclared(TvDialogs::class.java, "formatQuickWebRemoteSubtitle", 4)!!
+        val fmtTarget = if (fmtSubM.declaringClass == TvDialogs::class.java) TvDialogs else null
+
+        val invalidUrls = listOf(
+            "http://192.168.50.10\u202E:8765",
+            "http://тв.local:8765",
+            "http://192.168.50.10:0",
+            "http://192.168.50.10:65536",
+            "http://192.168.50.10:abc",
+            "http://192.168..1:8765",
+            "http://.192.168.50.1:8765",
+            "http://192.168.50.1.:8765",
+            "http://-tv.local:8765",
+            "http://tv-.local:8765",
+            "http://0.0.0.0:8765",
+            "http://192.168.050.1:8765",
+            "http://192.168.50.256:8765"
+        )
+        for (bad in invalidUrls) {
+            val rt = rtOnlineM.invoke(null, bad) as Boolean
+            val fd = fdOnlineM.invoke(FeatureDialogs, bad) as Boolean
+            checkEq("[PROTO-002] SSOT parity & rejection for invalid URL '$bad'", false to false, rt to fd)
+            val sub = fmtSubM.invoke(fmtTarget, true, bad, "482910", "") as String
+            check("[PROTO-002] formatQuickWebRemoteSubtitle never leaks PIN for invalid URL '$bad': $sub",
+                !sub.contains("482 910") && !sub.contains("482910") && !sub.contains("PIN"))
+        }
+
+        val validUrls = listOf(
+            "http://192.168.50.10:8765",
+            "https://10.0.0.25:8443/",
+            "http://ambient-tv.local:8765",
+            "http://[::1]:8765"
+        )
+        for (good in validUrls) {
+            val rt = rtOnlineM.invoke(null, good) as Boolean
+            val fd = fdOnlineM.invoke(FeatureDialogs, good) as Boolean
+            checkEq("[PROTO-002] SSOT parity & acceptance for valid URL '$good'", true to true, rt to fd)
+        }
+    }
+
+    private fun testBug027StrictIpv6HostAndTrimmedPinQrGuard() {
+        val rtCls = Class.forName("com.will.ambienthome.ui.HomeRenderTypesKt")
+        val rtOnlineM = findDeclared(rtCls, "isWebRemoteUrlOnline", 1)!!
+        val fdOnlineM = findDeclared(FeatureDialogs::class.java, "isWebRemoteUrlOnline", 1)!!
+        val qrPayloadM = findDeclared(FeatureDialogs::class.java, "buildWebRemoteQrPayload", 4)!!
+        val fmtSubM = findDeclared(rtCls, "formatQuickWebRemoteSubtitle", 4)
+            ?: findDeclared(TvDialogs::class.java, "formatQuickWebRemoteSubtitle", 4)!!
+        val fmtTarget = if (fmtSubM.declaringClass == TvDialogs::class.java) TvDialogs else null
+
+        val badIpv6 = listOf(
+            "http://[:]:8765",
+            "http://[::]:8765",
+            "http://[:::]:8765",
+            "http://[1:2:3]:8765",
+            "http://[fe80::1::2]:8765",
+            "http://[gggg::1]:8765",
+            "http://[:1:2:3:4:5:6:7]:8765",
+            "http://[1:2:3:4:5:6:7:]:8765",
+            "http://[::ffff:999.1.1.1]:8765"
+        )
+        for (bad in badIpv6) {
+            checkEq("[BUG-027] HomeRenderTypes rejects malformed IPv6 '$bad'", false, rtOnlineM.invoke(null, bad))
+            checkEq("[BUG-027] FeatureDialogs rejects malformed IPv6 '$bad'", false, fdOnlineM.invoke(FeatureDialogs, bad))
+            val sub = fmtSubM.invoke(fmtTarget, true, bad, "482910", "") as String
+            check("[BUG-027] Quick subtitle treats malformed IPv6 '$bad' as offline without PIN", !sub.contains("PIN"), sub)
+        }
+
+        val goodIpv6 = listOf(
+            "http://[::1]:8765",
+            "http://[fd00::1234]:8765",
+            "http://[2001:db8:0:0:0:0:2:1]:8765",
+            "http://[::ffff:192.168.50.10]:8765"
+        )
+        for (good in goodIpv6) {
+            checkEq("[BUG-027] Accepts valid RFC-4291 IPv6 '$good'", true to true,
+                (rtOnlineM.invoke(null, good) as Boolean) to (fdOnlineM.invoke(FeatureDialogs, good) as Boolean))
+        }
+
+        // Trimmed 6-digit numeric PIN guard in buildWebRemoteQrPayload
+        checkEq("[BUG-027] Whitespace-padded PIN overlapping URL suppresses QR (no PIN leak)", null,
+            qrPayloadM.invoke(FeatureDialogs, true, "http://192.168.50.10:8765/482910", "", " 482910 "))
+        for (badPin in listOf("", "   ", "12345", "1234567", "12345a", "abcdef")) {
+            checkEq("[BUG-027] Malformed PIN '$badPin' suppresses QR payload", null,
+                qrPayloadM.invoke(FeatureDialogs, true, "http://192.168.50.10:8765", "", badPin))
+        }
+        checkEq("[BUG-027] Trimmed valid 6-digit PIN produces clean QR payload",
+            "http://192.168.50.10:8765",
+            qrPayloadM.invoke(FeatureDialogs, true, "http://192.168.50.10:8765", "", " 482910 "))
+    }
+
+    private fun testConcurrency028AnimScaleObserverPostDetachStaleOnChange() {
+        val obsCls = Class.forName("com.will.ambienthome.ui.AnimScaleObserver")
+        val ctor = obsCls.getDeclaredConstructor(Function0::class.java, Function1::class.java).apply { isAccessible = true }
+        val detachM = obsCls.getDeclaredMethod("detach").apply { isAccessible = true }
+        var reads = 0
+        var callbacks = 0
+        val animObs = ctor.newInstance({ reads++; 0.5f }, { _: Boolean -> callbacks++; Unit })
+
+        val innerCls = Class.forName("com.will.ambienthome.ui.AnimScaleObserver\$attach\$obs\$1")
+        val innerObs = unsafeAlloc(innerCls)
+        val outerField = innerCls.declaredFields.firstOrNull { it.type == obsCls }?.apply { isAccessible = true }
+        check("[CONCURRENCY-028] Located synthetic outer reference on AnimScaleObserver ContentObserver", outerField != null)
+        if (outerField != null) {
+            outerField.set(innerObs, animObs)
+            setField(animObs, "observer", innerObs)
+            val onChangeM = innerCls.getDeclaredMethod("onChange", Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+            onChangeM.invoke(innerObs, false)
+            checkEq("[CONCURRENCY-028] Attached observer onChange refreshes scale once", 1 to 1, reads to callbacks)
+
+            // Detach clears active observer; any queued/stale Handler onChange callback MUST be a strict no-op!
+            detachM.invoke(animObs)
+            onChangeM.invoke(innerObs, false)
+            checkEq("[CONCURRENCY-028] Stale onChange after detach() performs 0 reads & 0 callbacks", 1 to 1, reads to callbacks)
+        }
+    }
+
+    private fun testBug028QuickControlsSaveDailyGuards() {
+        val ctrlCls = Class.forName("com.will.ambienthome.ui.QuickControlsRowController")
+        val ctor = ctrlCls.getDeclaredConstructor(Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+        val saveM = ctrlCls.getDeclaredMethod("saveDaily", Function1::class.java, Function1::class.java).apply { isAccessible = true }
+        val nextWpM = ctrlCls.getDeclaredMethod("onNextWallpaper").apply { isAccessible = true }
+        val isSavedM = ctrlCls.getDeclaredMethod("isDailySaved").apply { isAccessible = true }
+        val cancelM = findDeclared(ctrlCls, "cancelSave", 0)
+
+        val ctrl = ctor.newInstance(false, false)
+        // 1. Duplicate callback invocation from buggy/racy producer MUST NOT overwrite saved state or fire second UI update
+        val uiEvents = ArrayList<Boolean>()
+        saveM.invoke(ctrl, { cb: (Boolean) -> Unit -> cb(true); cb(false) }, { ok: Boolean -> uiEvents.add(ok); Unit })
+        checkEq("[BUG-028] Duplicate saveDaily callback ignored after first completion", listOf(true), uiEvents)
+        checkEq("[BUG-028] Controller remains in saved state after duplicate callback(false)", true, isSavedM.invoke(ctrl))
+
+        // 2. Synchronous throw from onUiUpdate after callback(true) MUST NOT roll back dailySaveState to 0
+        nextWpM.invoke(ctrl)
+        var uiThrew = false
+        try {
+            saveM.invoke(ctrl, { cb: (Boolean) -> Unit -> cb(true) }, { _: Boolean -> throw IllegalStateException("ui_boom") })
+        } catch (t: Throwable) {
+            uiThrew = unwrapTarget(t) is IllegalStateException
+        }
+        checkEq("[BUG-028] onUiUpdate exception propagates cleanly while preserving committed saved state",
+            true to true, uiThrew to (isSavedM.invoke(ctrl) as Boolean))
+
+        // 3. cancelSave() invalidates in-flight save when Quick Controls dialog dismisses
+        nextWpM.invoke(ctrl)
+        check("[BUG-028] QuickControlsRowController exposes cancelSave()", cancelM != null)
+        if (cancelM != null) {
+            var pendingCb: ((Boolean) -> Unit)? = null
+            val lateUi = ArrayList<Boolean>()
+            saveM.invoke(ctrl, { cb: (Boolean) -> Unit -> pendingCb = cb }, { ok: Boolean -> lateUi.add(ok); Unit })
+            checkEq("[BUG-028] cancelSave() returns true while save is in-flight", true, cancelM.invoke(ctrl))
+            pendingCb?.invoke(true)
+            checkEq("[BUG-028] Late callback after cancelSave() delivers 0 UI updates & stays unsaved",
+                emptyList<Boolean>() to false, lateUi to (isSavedM.invoke(ctrl) as Boolean))
+        }
+    }
+
+    private fun testBug029TopBarSyncLabelsScaleUnitTracking() {
+        val tb = unsafeAlloc(TopBarRenderer::class.java).apply {
+            setField(this, "textPaint", newRecPaint())
+            setField(this, "clockTimePaint", newRecPaint())
+            setField(this, "panelBmpPaint", newRecPaint())
+            setField(this, "visibleList", ArrayList<TopAction>())
+            setField(this, "tmpActionWidths", ArrayList<Float>())
+            setField(this, "actionRects", Array(TopAction.entries.size) { newRecRectF() })
+            setField(this, "lastLayoutW", -1)
+            setField(this, "lastClockU", -1f)
+            setOptField(this, "lastLabelsU", -1f)
+        }
+        val st = SystemStatus(wifiConnected = true, ssid = "LivingRoom5G", rssi = -48)
+        val weather = WeatherSnapshot("Moscow", 14, 12, 5, WeatherIcon.CLEAR, "Ясно")
+        tb.syncVisibleActions(hasWeather = true, btConnected = false, sleepActive = true)
+        tb.syncLabels(1f, st, weather, "45м")
+        val wifiW1 = getField(tb, "cachedWifiLabelW") as Float
+        val weaW1 = getField(tb, "cachedWeatherLabelW") as Float
+        val slpW1 = getField(tb, "cachedSleepLabelW") as Float
+        check("[BUG-029] 1080p u=1f measured non-zero label widths", wifiW1 > 10f && weaW1 > 5f && slpW1 > 5f)
+
+        // Non-finite / non-positive scale units MUST NOT corrupt cached widths
+        tb.syncLabels(Float.NaN, st, weather, "45м")
+        tb.syncLabels(0f, st, weather, "45м")
+        checkEq("[BUG-029] Non-finite / zero u ignored by syncLabels", wifiW1, getField(tb, "cachedWifiLabelW"))
+
+        // Viewport / DPI switch to 4K (u=2f) during layout/draw without new status broadcast MUST re-measure label widths!
+        val updateRectsM = TopBarRenderer::class.java.getDeclaredMethod(
+            "updateActionRects", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType, Float::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+        updateRectsM.invoke(tb, 3840, 2160, true, 2f)
+        val wifiW2 = getField(tb, "cachedWifiLabelW") as Float
+        val weaW2 = getField(tb, "cachedWeatherLabelW") as Float
+        val slpW2 = getField(tb, "cachedSleepLabelW") as Float
+        check("[BUG-029] Switching u=1f -> u=2f automatically re-measures Wi-Fi, Weather & Sleep pill widths (~2x)",
+            abs(wifiW2 - wifiW1 * 2f) < 0.5f && abs(weaW2 - weaW1 * 2f) < 0.5f && abs(slpW2 - slpW1 * 2f) < 0.5f,
+            "1x=($wifiW1,$weaW1,$slpW1) 2x=($wifiW2,$weaW2,$slpW2)")
+    }
+
+    private fun testBug058FeatureDialogsAssembleScrollableCard() {
+        val featSrc = readLauncherFile("src/com/will/ambienthome/ui/FeatureDialogs.kt")
+        val modalFns = listOf(
+            "fun showCityPicker(",
+            "fun showSleepTimerPicker(",
+            "fun showWebRemoteInfo(",
+            "fun showNotificationAccessInfo(",
+            "fun showChoiceList(",
+            "fun showTextInput("
+        )
+        check("[BUG-058] FeatureDialogs has 0 direct TvDialogs.wrapMaxHeightScroll calls (preventing compact collapse)",
+            !featSrc.contains("TvDialogs.wrapMaxHeightScroll("))
+        check("[BUG-058] FeatureDialogs routes modals through TvDialogs.assembleScrollableCard",
+            featSrc.contains("TvDialogs.assembleScrollableCard("))
+        for (fn in modalFns) {
+            val body = extractKotlinFunBody(featSrc, fn)
+            check("[BUG-058] $fn uses assembleFeatureCard / assembleScrollableCard",
+                body.isNotEmpty() && (body.contains("assembleFeatureCard(") || body.contains("TvDialogs.assembleScrollableCard(")),
+                "missing in $fn")
+        }
+
+        val usableHM = findDeclared(TvDialogs::class.java, "computeUsableScrollHeightPx", 3)
+        val scrollHdrM = findDeclared(TvDialogs::class.java, "shouldScrollHeaderWithContent", 2)
+        check("[BUG-058] TvDialogs exposes computeUsableScrollHeightPx & shouldScrollHeaderWithContent",
+            usableHM != null && scrollHdrM != null)
+        if (usableHM != null && scrollHdrM != null) {
+            // Compact 480p@3x with showTextInput/showSleepTimerPicker reserved=210dp (630px > maxDialogH=384px) MUST NOT collapse to 0px!
+            val reserved630 = 210 * 3
+            checkEq("[BUG-058] 480p@3x reserved=630px scrolls header with content", true, scrollHdrM.invoke(TvDialogs, 480, reserved630))
+            val u480 = usableHM.invoke(TvDialogs, 480, reserved630, 120) as Int
+            check("[BUG-058] 480p@3x FeatureDialogs scroll height stays >= 192px (never 0px)", u480 in 192..384, "u480=$u480")
+        }
+    }
+
+    private fun testBug094TitlePillCapAndNarrowTextBounds() {
+        val compCls = try { Class.forName("com.will.ambienthome.ui.HomeSurfaceCache\$Companion") } catch (_: Throwable) { null }
+        val compInst = HomeSurfaceCache::class.java.declaredFields.firstOrNull { it.name == "Companion" }?.apply { isAccessible = true }?.get(null)
+        val layoutM = compCls?.let { findDeclared(it, "computeTitlePillLayout", 5) }
+        val title6M = findDeclared(HomeSurfaceCache::class.java, "titlePill", 6)
+        check("[BUG-094] HomeSurfaceCache exposes MAX_MICRO_PILL_W-capped titlePill(6) & computeTitlePillLayout(5)",
+            layoutM != null && compInst != null && title6M != null)
+        if (layoutM != null && compInst != null) {
+            val paint = newRecPaint().apply { textSize = 45f }
+            val hugeTitle = "W".repeat(2000)
+            val hugeLay = layoutM.invoke(compInst, hugeTitle, paint, 88, 2f, 4096)!!
+            val hugeW = getField(hugeLay, "widthPx") as Int
+            val hugeTxt = getField(hugeLay, "text") as String
+            check("[BUG-094] 2000-char 4K titlePill width capped <= 4096px & ellipsized",
+                hugeW in 88..4096 && hugeTxt.length < hugeTitle.length && hugeTxt.endsWith("…"),
+                "hugeW=$hugeW len=${hugeTxt.length}")
+
+            val paint1x = newRecPaint().apply { textSize = 22.5f }
+            val narrowLay = layoutM.invoke(compInst, "Очень длинное название ТВ-приложения", paint1x, 44, 1f, 120)!!
+            val narrowW = getField(narrowLay, "widthPx") as Int
+            val narrowTxt = getField(narrowLay, "text") as String
+            check("[BUG-094] Narrow maxWPx=120 caps pill width <= 120px & keeps text inside chromeW(62px)",
+                narrowW in 44..120 && paint1x.measureText(narrowTxt) <= 120f - 62f + 0.5f,
+                "narrowW=$narrowW txt='$narrowTxt' textW=${paint1x.measureText(narrowTxt)}")
+
+            val tinyLay = layoutM.invoke(compInst, "YouTube", paint1x, 44, 1f, 52)!!
+            checkEq("[BUG-094] Ultra-narrow pill where even ellipsis cannot fit suppresses overflowing text",
+                "" to 52, (getField(tinyLay, "text") as String) to (getField(tinyLay, "widthPx") as Int))
+
+            val tallLay = layoutM.invoke(compInst, "TV", paint1x, 6000, 1f, 6000)!!
+            check("[BUG-094] Oversized hPx=6000 clamps <= 4096px", (getField(tallLay, "widthPx") as Int) <= 4096)
+        }
+    }
+
+    private fun testBug096TopBarViewportUnitAlphaAndDateGuards() {
+        val panelPaint = newRecPaint()
+        val textPaint = newRecPaint()
+        val clockPaint = newRecPaint()
+        val tb = unsafeAlloc(TopBarRenderer::class.java).apply {
+            setField(this, "panelBmpPaint", panelPaint)
+            setField(this, "scrimBmpPaint", newRecPaint())
+            setField(this, "scrimDstRect", newRecRectF())
+            setField(this, "textPaint", textPaint)
+            setField(this, "clockTimePaint", clockPaint)
+            setField(this, "visibleList", ArrayList<TopAction>())
+            setField(this, "tmpActionWidths", ArrayList<Float>())
+            setField(this, "actionRects", Array(TopAction.entries.size) { newRecRectF() })
+            setField(this, "cachedTipSpec", UiDesignSpec.RectSpec.EMPTY)
+            setField(this, "lastLayoutW", -1); setField(this, "lastScrimW", -1)
+            setField(this, "lastClockU", -1f); setField(this, "lastClockViewW", -1)
+            setOptField(this, "lastClockViewH", -1); setOptField(this, "lastClockDateMaxW", -1f)
+            setOptField(this, "lastLabelsU", -1f)
+        }
+        tb.syncVisibleActions(false, false, false)
+
+        // 1. Degenerate viewports & non-finite u in draw / hitTest / clockRightBoundX
+        val c = newRecCanvas(1920, 1080)
+        val validFrame = HomeRenderFrame().apply {
+            updateCore(1920, 1080, HomeNavigation.NavState(), emptyList(), SystemStatus(), true, "21:00", "Пн", 0f, 1f, 255, false)
+        }
+        for (badU in floatArrayOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            var drawThrew: Throwable? = null
+            try { tb.draw(c, validFrame, badU) } catch (t: Throwable) { drawThrew = unwrapTarget(t) }
+            check("[BUG-096] TopBarRenderer.draw(u=$badU) returns early cleanly", drawThrew == null, "threw=$drawThrew")
+            checkEq("[BUG-096] hitTest rejects bad u=$badU", null, tb.hitTest(100f, 80f, validFrame, badU))
+        }
+        val zeroFrame = HomeRenderFrame().apply {
+            updateCore(0, 1080, HomeNavigation.NavState(), emptyList(), SystemStatus(), true, "21:00", "Пн", 0f, 1f, 255, false)
+        }
+        var zeroThrew: Throwable? = null
+        try { tb.draw(c, zeroFrame, 1f) } catch (t: Throwable) { zeroThrew = unwrapTarget(t) }
+        check("[BUG-096] Degenerate draw calls return early & emit 0 ops",
+            zeroThrew == null && c.bitmapDrawCount == 0 && c.texts.isEmpty(), "threw=$zeroThrew")
+        checkEq("[BUG-096] clockRightBoundX(w=0) returns 0f", 0f, tb.clockRightBoundX(0, 1080, true))
+
+        // 2. Out-of-range chromeAlpha (300 and -50) clamped to 0..255 (never wraps via & 0xFF!)
+        val stubBmp = unsafeAlloc(Bitmap::class.java)
+        val cache = unsafeAlloc(HomeSurfaceCache::class.java).apply {
+            setField(this, "topIconBitmaps", Array<Bitmap?>(8) { stubBmp })
+            setField(this, "topIconW", IntArray(8) { 54 })
+            setField(this, "topIconH", IntArray(8) { 54 })
+            setField(this, "topIconU", 1f)
+        }
+        setField(tb, "surfaceCache", cache)
+        setField(tb, "visibleList", ArrayList(listOf(TopAction.QUICK_CONTROLS)))
+        @Suppress("UNCHECKED_CAST")
+        val rects = getField(tb, "actionRects") as Array<RectF>
+        rects[TopAction.QUICK_CONTROLS.ordinal].set(100f, 54f, 154f, 108f)
+        val drawBtnsM = TopBarRenderer::class.java.getDeclaredMethod(
+            "drawActionButtons", Canvas::class.java, HomeRenderFrame::class.java, Float::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+
+        val stopCanvas = newRecCanvas(1920, 1080).apply { throwOnDrawBitmap = RuntimeException("probe_alpha") }
+        val overAlphaFrame = HomeRenderFrame().apply {
+            updateCore(1920, 1080, HomeNavigation.NavState(), emptyList(), SystemStatus(), false, "", "", 0f, 1f, 300, false)
+        }
+        try { drawBtnsM.invoke(tb, stopCanvas, overAlphaFrame, 1f) } catch (_: Throwable) {}
+        checkEq("[BUG-096] chromeAlpha=300 clamps Paint.alpha to 255 (not 300 & 0xFF = 44)", 255, panelPaint.alpha)
+
+        val negAlphaFrame = HomeRenderFrame().apply {
+            updateCore(1920, 1080, HomeNavigation.NavState(), emptyList(), SystemStatus(), false, "", "", 0f, 1f, -50, false)
+        }
+        try { drawBtnsM.invoke(tb, stopCanvas, negAlphaFrame, 1f) } catch (_: Throwable) {}
+        checkEq("[BUG-096] chromeAlpha=-50 clamps Paint.alpha to 0 (not -50 & 0xFF = 206)", 0, panelPaint.alpha)
+
+        // 3. Narrow viewport date ellipsize & letterSpacing restoration
+        val measClockM = findDeclared(TopBarRenderer::class.java, "measureAndCacheTopClockText", 5)
+        check("[BUG-096] TopBarRenderer exposes measureAndCacheTopClockText", measClockM != null)
+        if (measClockM != null) {
+            val u480 = UiDesignSpec.scaleUnit(480)
+            val longDate = "Воскресенье, 28 декабря 2026 года — очень длинная дата"
+            val drawnDate = measClockM.invoke(tb, 640, 480, "22:15", longDate, u480) as String
+            val sx = UiDesignSpec.safeMarginX(640, u480)
+            val safeAvail = 640f - 2f * sx
+            check("[BUG-096] Narrow 640x480 clock date ellipsized & letterSpacing restored to 0f",
+                drawnDate.length < longDate.length && drawnDate.endsWith("…") && textPaint.lastLetterSpacing == 0f,
+                "drawnDate='$drawnDate' letterSpacing=${textPaint.lastLetterSpacing}")
+            val rightBound = tb.clockRightBoundX(640, 480, showClock = true)
+            check("[BUG-096] Narrow 640x480 clockRightBoundX leaves >=45% safe width for TopBar pills",
+                rightBound <= sx + safeAvail * 0.55f + 0.5f, "rightBound=$rightBound limit=${sx + safeAvail * 0.55f}")
+        }
+    }
+
+    private fun testBug097HomeWidgetsScaleClockRightAndNarrowBanner() {
+        val textPaint = newRecPaint()
+        val widgets = unsafeAlloc(HomeWidgetsRenderer::class.java).apply {
+            setField(this, "bmpPaint", newRecPaint())
+            setField(this, "fillPaint", newRecPaint())
+            setField(this, "strokePaint", newRecPaint())
+            setField(this, "textPaint", textPaint)
+            setField(this, "tmpFm", unsafeAlloc(Paint.FontMetrics::class.java))
+            setField(this, "tmpRect", newRecRectF())
+            setField(this, "cachedNpLayout", UiDesignSpec.computeNowPlayingLayout(0, 0))
+            setField(this, "lastNpLayoutW", -1); setField(this, "lastNpLayoutH", -1)
+            setField(this, "cachedTitle", ""); setField(this, "cachedSubtitle", "")
+            setField(this, "lastTitleRaw", ""); setField(this, "lastSubRaw", "")
+            setField(this, "cachedBannerRect", UiDesignSpec.RectSpec.EMPTY)
+            setField(this, "cachedBannerText", ""); setField(this, "lastBannerRaw", "")
+            setField(this, "lastBannerW", -1); setField(this, "lastBannerH", -1)
+        }
+        val np = NowPlayingState("com.music", "Music", "Track", "Artist", true)
+        val activeFrame = HomeRenderFrame().apply {
+            updateCore(1920, 1080, HomeNavigation.NavState(mode = HomeMode.DOCK), emptyList(), SystemStatus(), true, "20:00", "Пн", 0f, 1f, 255, false)
+            updateWidgets(false, false, null, SleepTimerState(), np, "Сон через 10с", 0.5f)
+        }
+        val c = newRecCanvas(1920, 1080)
+
+        // 1. Non-finite or <=0 scale u MUST return early without touching surfaceCache or throwing NPE
+        for (badU in floatArrayOf(0f, -2f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            var threw: Throwable? = null
+            try { widgets.draw(c, activeFrame, badU, 400f) } catch (t: Throwable) { threw = unwrapTarget(t) }
+            check("[BUG-097] HomeWidgetsRenderer.draw(u=$badU) returns early cleanly", threw == null, "threw=$threw")
+        }
+
+        // 2. Non-finite / negative clockRightX sanitized to 0f (prevents NaN != NaN cache thrashing every frame!)
+        val bannerOnlyFrame = HomeRenderFrame().apply {
+            updateCore(1920, 1080, HomeNavigation.NavState(mode = HomeMode.DOCK), emptyList(), SystemStatus(), true, "20:00", "Пн", 0f, 1f, 255, false)
+            updateWidgets(false, false, null, SleepTimerState(), null, "Сон через 10с — нажмите любую кнопку", 0.5f)
+        }
+        try { widgets.draw(c, bannerOnlyFrame, 1f, Float.NaN) } catch (_: Throwable) {}
+        checkEq("[BUG-097] NaN clockRightX sanitized to 0f before banner layout caching", 0f, getField(widgets, "lastBannerClockX"))
+        checkEq("[BUG-097] fontFeatureSettings restored to null after banner measurement", null, textPaint.lastFontFeatures)
+
+        // 3. Narrow 4K viewport (320x2160, u=2f) never lets cachedBannerText exceed cachedBannerRect.width
+        val narrow4kFrame = HomeRenderFrame().apply {
+            updateCore(320, 2160, HomeNavigation.NavState(mode = HomeMode.DOCK), emptyList(), SystemStatus(), false, "", "", 0f, 1f, 255, false)
+            updateWidgets(false, false, null, SleepTimerState(), null, "Автозапуск через 5 секунд", 0.5f)
+        }
+        try { widgets.draw(c, narrow4kFrame, 2f, 0f) } catch (_: Throwable) {}
+        val narrowRect = getField(widgets, "cachedBannerRect") as UiDesignSpec.RectSpec
+        val narrowText = getField(widgets, "cachedBannerText") as String
+        textPaint.textSize = 20.5f * 2f
+        check("[BUG-097] Narrow 4K countdown banner text fits strictly within rect.width",
+            narrowText.isEmpty() || textPaint.measureText(narrowText) <= narrowRect.width + 0.5f,
+            "text='$narrowText' textW=${textPaint.measureText(narrowText)} rectW=${narrowRect.width}")
+    }
+
+    private fun testMath006WeatherDailyInnerWidthOverflow() {
+        val innerWM = findDeclared(WeatherForecastDialog::class.java, "computeDailyInnerWidthPx", 2)
+        check("[MATH-006] WeatherForecastDialog exposes computeDailyInnerWidthPx", innerWM != null)
+        if (innerWM != null) {
+            checkEq("[MATH-006] padHPx=Int.MAX_VALUE clamps to 0 without 32-bit signed overflow", 0,
+                innerWM.invoke(WeatherForecastDialog, 500, Int.MAX_VALUE))
+            checkEq("[MATH-006] padHPx=1_500_000_000 clamps to 0 without overflow", 0,
+                innerWM.invoke(WeatherForecastDialog, 1000, 1_500_000_000))
+            checkEq("[MATH-006] negative padHPx clamped to 0", 600,
+                innerWM.invoke(WeatherForecastDialog, 600, -40))
+            checkEq("[MATH-006] negative contentWidthPx clamped to 0", 0,
+                innerWM.invoke(WeatherForecastDialog, -200, 24))
+            checkEq("[MATH-006] normal 500 - 2*32 == 436", 436,
+                innerWM.invoke(WeatherForecastDialog, 500, 32))
+        }
+    }
+
+    private fun testMath007QrCodeComputeCellPxOverflow() {
+        val cellM = findDeclared(QrCodeView.Companion::class.java, "computeCellPx", 2)
+        check("[MATH-007] QrCodeView.Companion exposes computeCellPx", cellM != null)
+        if (cellM != null) {
+            val hugeCell = cellM.invoke(QrCodeView.Companion, Int.MAX_VALUE, 300) as Float
+            val totalHuge = Int.MAX_VALUE.toDouble() + QrCodeView.QUIET_ZONE_MODULES * 2.0
+            check("[MATH-007] matrixSize=Int.MAX_VALUE does not overflow negative and fits <= 300px",
+                hugeCell > 0f && hugeCell.isFinite() && hugeCell.toDouble() * totalHuge <= 300.0001,
+                "hugeCell=$hugeCell")
+            checkEq("[MATH-007] Exact integer fit (29+8=37 modules in 370px) -> 10f", 10f,
+                cellM.invoke(QrCodeView.Companion, 29, 370))
+            val subPx = cellM.invoke(QrCodeView.Companion, 29, 20) as Float
+            check("[MATH-007] Sub-pixel fit (37 modules in 20px) stays positive & <= 20px",
+                subPx > 0f && subPx.toDouble() * 37.0 <= 20.0, "subPx=$subPx")
+            checkEq("[MATH-007] matrixSize<=0 returns 0f", 0f, cellM.invoke(QrCodeView.Companion, 0, 200))
+            checkEq("[MATH-007] availPx<=0 returns 0f", 0f, cellM.invoke(QrCodeView.Companion, 29, 0))
+        }
+        val qrSrc = readLauncherFile("src/com/will/ambienthome/ui/QrCodeView.kt")
+        check("[MATH-007] QrCodeView.kt has 0 Bitmap imports/references",
+            !qrSrc.contains("android.graphics.Bitmap") && !Regex("\\bBitmap\\b").containsMatchIn(qrSrc.lineSequence().filterNot { it.trimStart().startsWith("*") || it.trimStart().startsWith("//") }.joinToString("\n")))
+    }
+
+    private fun testPerf010EllipsizeInfinityAnd50kCap() {
+        val paint = newRecPaint().apply { textSize = 20f } // cw = 11f
+        checkEq("[PERF-010] +Infinity maxWidth returns full text untouched",
+            "Ambient Home TV", UiVectorIcons.ellipsize("Ambient Home TV", paint, Float.POSITIVE_INFINITY))
+        checkEq("[PERF-010] NaN maxWidth returns single ellipsis",
+            "…", UiVectorIcons.ellipsize("Ambient Home TV", paint, Float.NaN))
+        checkEq("[PERF-010] Negative maxWidth returns single ellipsis",
+            "…", UiVectorIcons.ellipsize("Ambient Home TV", paint, -5f))
+
+        // Pathological 50,000 combining marks MUST be capped in O(1) bounded work & length
+        val hostile = "A" + "\u0301".repeat(50_000) + "BCDEFG"
+        val t0 = System.nanoTime()
+        val out = UiVectorIcons.ellipsize(hostile, paint, 60f)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+        check("[PERF-010] 50k combining-mark input capped (len=${out.length} <= 32, elapsed=${"%.2f".format(elapsedMs)}ms < 200ms)",
+            out.length <= 32 && elapsedMs < 200.0, "len=${out.length} elapsedMs=$elapsedMs")
+
+        for (mw in floatArrayOf(11f, 15f, 22f, 33f, 55f, 88f)) {
+            val res = UiVectorIcons.ellipsize("Длинное название приложения", paint, mw)
+            check("[PERF-010] ellipsize output '$res' fits <= maxW=$mw (or single ellipsis)",
+                res == "…" || paint.measureText(res) <= mw + 0.05f, "w=${paint.measureText(res)} mw=$mw")
+        }
+    }
+
+    private fun testPerf015AsciiFastPathAndZeroDockBitmap() {
+        val iterField = UiVectorIcons::class.java.declaredFields.firstOrNull {
+            ThreadLocal::class.java.isAssignableFrom(it.type)
+        }?.apply { isAccessible = true }
+        check("[PERF-015] UiVectorIcons caches BreakIterator in ThreadLocal CHAR_BREAK_ITERATOR (0 per-call clone on UI thread)",
+            iterField != null)
+
+        val paint = newRecPaint().apply { textSize = 20f }
+        val asciiOut = UiVectorIcons.ellipsize("YouTube Netflix PrimeVideo", paint, 88f)
+        check("[PERF-015] Printable ASCII fast-path truncates cleanly within maxWidth=88f",
+            asciiOut.endsWith("…") && paint.measureText(asciiOut) <= 88.05f, "asciiOut='$asciiOut'")
+
+        val vecSrc = readLauncherFile("src/com/will/ambienthome/ui/UiVectorIcons.kt")
+        val snapBody = extractKotlinFunBody(vecSrc, "internal fun snapGraphemeIndex(")
+        check("[PERF-015] snapGraphemeIndex uses ASCII fast-path & clears BreakIterator text ref",
+            !snapBody.contains("BreakIterator.getCharacterInstance(") && snapBody.contains("setText(\"\""))
+
+        val cacheSrc = readLauncherFile("src/com/will/ambienthome/ui/HomeSurfaceCache.kt")
+        val createCount = Regex("Bitmap\\.createBitmap\\(").findAll(cacheSrc).count()
+        val prepareCount = Regex("\\.prepareToDraw\\(\\)").findAll(cacheSrc).count()
+        check("[PERF-015] Every baked Bitmap in HomeSurfaceCache calls prepareToDraw() ($prepareCount/$createCount) & 0 dockPanel Bitmap",
+            createCount >= 8 && prepareCount == createCount &&
+                HomeSurfaceCache::class.java.declaredMethods.none { it.name == "dockPanel" },
+            "create=$createCount prepare=$prepareCount")
+    }
+
+    private fun testUxQw01InlineReorderModeAndMoveToStart() {
+        // 1. TvDialogs.AppMenuListener & showAppContext contract
+        val listenerMethods = TvDialogs.AppMenuListener::class.java.declaredMethods.map { it.name }.toSet()
+        check("[UX-QW-01] TvDialogs.AppMenuListener declares default onStartReorder & onMoveToStart",
+            "onStartReorder" in listenerMethods && "onMoveToStart" in listenerMethods)
+        val tvSrc = readLauncherFile("src/com/will/ambienthome/ui/TvDialogs.kt")
+        val appBody = extractKotlinFunBody(tvSrc, "fun showAppContext(")
+        check("[UX-QW-01] TvDialogs.showAppContext wires 'Переместить (← / →)' & 'В начало' actions",
+            appBody.contains("Переместить (← / →)") &&
+                appBody.contains("В начало") &&
+                appBody.contains("listener.onStartReorder(") &&
+                appBody.contains("listener.onMoveToStart("))
+
+        // 2. AppOrdering.moveToStart respects pinned vs unpinned partition boundaries
+        val allPkgs = listOf("com.p1", "com.p2", "com.u1", "com.u2", "com.u3")
+        val pinnedList = listOf("com.p1", "com.p2")
+        val pinned = pinnedList.toSet()
+        checkEq("[UX-QW-01] moveToStart moves pinned app to index 0",
+            listOf("com.p2", "com.p1", "com.u1", "com.u2", "com.u3"),
+            AppOrdering.moveToStart(allPkgs, "com.p2", pinnedList)?.newDockOrder)
+        checkEq("[UX-QW-01] moveToStart moves unpinned app to start of unpinned partition",
+            listOf("com.p1", "com.p2", "com.u3", "com.u1", "com.u2"),
+            AppOrdering.moveToStart(allPkgs, "com.u3", pinnedList)?.newDockOrder)
+
+        // 3. Live HomeCanvasView inline reorder state machine (DPAD_LEFT/RIGHT within bounds, OK commit without launch, Home clear)
+        val startM = findDeclared(HomeCanvasView::class.java, "startReorderMode", 1)
+        val clearM = findDeclared(HomeCanvasView::class.java, "clearReorderMode", 1)
+        val stepM = findDeclared(HomeCanvasView::class.java, "stepReorder", 1)
+        val reorderKeyM = findDeclared(HomeCanvasView::class.java, "handleReorderKey", 2)
+        val centerUpM = findDeclared(HomeCanvasView::class.java, "handleCenterKeyUp", 2)
+        check("[UX-QW-01] HomeCanvasView exposes startReorderMode/clearReorderMode/stepReorder/handleReorderKey",
+            startM != null && clearM != null && stepM != null && reorderKeyM != null && centerUpM != null)
+
+        if (startM != null && clearM != null && stepM != null && reorderKeyM != null && centerUpM != null) {
+            val launched = ArrayList<String>()
+            val shiftCalls = ArrayList<Pair<String, Int>>()
+            var entries = allPkgs.mapIndexed { i, p -> AppEntry(p, "$p.Main", "App $i", true, i.toLong()) }
+            val hcv = unsafeAlloc(HomeCanvasView::class.java)
+            val topBar = unsafeAlloc(TopBarRenderer::class.java).apply { setField(this, "visibleList", ArrayList<TopAction>()) }
+            topBar.syncVisibleActions(false, false, false)
+            val renderer = unsafeAlloc(HomeRenderer::class.java).apply { setField(this, "topBar", topBar) }
+            val hostProxy = Proxy.newProxyInstance(
+                HomeCanvasView.Host::class.java.classLoader,
+                arrayOf(HomeCanvasView.Host::class.java)
+            ) { _, m, args ->
+                when (m.name) {
+                    "onLaunch" -> { launched.add((args[0] as AppEntry).packageName); Unit }
+                    "onShiftAppOrder" -> {
+                        val pkg = args[0] as String
+                        val delta = args[1] as Int
+                        shiftCalls.add(pkg to delta)
+                        val shifted = AppOrdering.shiftPackageOrder(entries.map { it.packageName }, pinnedList, pkg, delta)
+                        if (shifted != null) {
+                            val byP = entries.associateBy { it.packageName }
+                            entries = shifted.newDockOrder.mapNotNull { byP[it] }
+                            setField(hcv, "apps", entries)
+                            setField(hcv, "dockApps", entries)
+                            val newIdx = entries.indexOfFirst { it.packageName == pkg }
+                            setField(hcv, "nav", (getField(hcv, "nav") as HomeNavigation.NavState).copy(focusIndex = newIdx))
+                        }
+                        true
+                    }
+                    else -> if (m.returnType == Boolean::class.javaPrimitiveType) false else Unit
+                }
+            } as HomeCanvasView.Host
+
+            setField(hcv, "host", hostProxy)
+            setField(hcv, "renderer", renderer)
+            setField(hcv, "apps", entries)
+            setField(hcv, "dockApps", entries)
+            setField(hcv, "pinnedSet", pinned)
+            setField(hcv, "dockPinnedOnly", false)
+            setField(hcv, "visibleTopCount", 4)
+            setField(hcv, "animEnabled", false)
+            setField(hcv, "pressScale", 1f)
+            setField(hcv, "nav", HomeNavigation.NavState(mode = HomeMode.DOCK, row = HomeNavigation.ROW_CONTENT, focusIndex = 2))
+
+            try { startM.invoke(hcv, "com.u1") } catch (_: Throwable) {}
+            checkEq("[UX-QW-01] startReorderMode('com.u1') grabs package & detects pinned left boundary",
+                Triple("com.u1", false, true),
+                Triple(getField(hcv, "reorderingPkg"), getField(hcv, "reorderCanLeftCached"), getField(hcv, "reorderCanRightCached")))
+
+            // DPAD_LEFT at pinned boundary is blocked (0 shift calls!)
+            try { stepM.invoke(hcv, -1) } catch (_: Throwable) {}
+            checkEq("[UX-QW-01] DPAD_LEFT blocked at unpinned/pinned boundary", 0, shiftCalls.size)
+
+            // DPAD_RIGHT shifts com.u1 right by +1
+            try { stepM.invoke(hcv, 1) } catch (_: Throwable) {}
+            checkEq("[UX-QW-01] DPAD_RIGHT shifts com.u1 +1 via Host.onShiftAppOrder", listOf("com.u1" to 1), shiftCalls)
+            checkEq("[UX-QW-01] Focus follows moved tile to index 3", 3, (getField(hcv, "nav") as HomeNavigation.NavState).focusIndex)
+            checkEq("[UX-QW-01] Both left & right chevrons enabled at index 3", true to true,
+                (getField(hcv, "reorderCanLeftCached") as Boolean) to (getField(hcv, "reorderCanRightCached") as Boolean))
+
+            // Pressing OK commits & exits reorder mode and suppresses trailing KeyUp launch!
+            try { reorderKeyM.invoke(hcv, KeyEvent.KEYCODE_DPAD_CENTER, true) } catch (_: Throwable) {}
+            checkEq("[UX-QW-01] OK exits reorder mode & arms suppressNextCenterKeyUp",
+                null to true, getField(hcv, "reorderingPkg") to (getField(hcv, "suppressNextCenterKeyUp") as Boolean))
+            centerUpM.invoke(hcv, true, false)
+            checkEq("[UX-QW-01] Trailing OK KeyUp after reorder commit launches 0 apps", emptyList<String>(), launched)
+
+            // Starting reorder again and pressing Home clears reorder mode cleanly
+            try { startM.invoke(hcv, "com.u1") } catch (_: Throwable) {}
+            checkEq("[UX-QW-01] Re-entered reorder mode", "com.u1", getField(hcv, "reorderingPkg"))
+            try { hcv.onHomePressed(HomeMode.DOCK) } catch (_: Throwable) {}
+            checkEq("[UX-QW-01] onHomePressed clears reorder mode", null, getField(hcv, "reorderingPkg"))
+        }
+
+        // 4. HomeRenderFrame & HomeRenderer carry reorder visual affordance hooks
+        check("[UX-QW-01] HomeRenderFrame.updateReorder & HomeRenderer.drawReorderChevrons exist",
+            findDeclared(HomeRenderFrame::class.java, "updateReorder", 3) != null &&
+                findDeclared(HomeRenderer::class.java, "drawReorderChevrons", 7) != null)
+    }
+
+    private fun testStage1CrossCuttingHooksBug059AndFeatQw02() {
+        // 1. [BUG-059] Media key during Sleep Timer Blackout (ambientBlackout=true, audioBlackout=false) emits USER_ACTIVITY & wakes,
+        //    whereas Audio Blackout (audioBlackout=true) keeps screen off silently.
+        val events = ArrayList<HomeCanvasView.HomeEvent>()
+        val blackoutPresets = ArrayList<Int>()
+        val hostProxy = Proxy.newProxyInstance(
+            HomeCanvasView.Host::class.java.classLoader,
+            arrayOf(HomeCanvasView.Host::class.java)
+        ) { _, m, args ->
+            when (m.name) {
+                "onHomeEvent" -> { events.add(args[0] as HomeCanvasView.HomeEvent); Unit }
+                "onAmbientAudioBlackoutShortcut" -> { blackoutPresets.add(args[0] as Int); true }
+                else -> if (m.returnType == Boolean::class.javaPrimitiveType) false else Unit
+            }
+        } as HomeCanvasView.Host
+
+        val hcv = unsafeAlloc(HomeCanvasView::class.java).apply {
+            setField(this, "host", hostProxy)
+            setField(this, "animEnabled", false)
+            setField(this, "pressScale", 1f)
+            setField(this, "cachedTime", "23:00")
+            setField(this, "cachedDate", "Пн")
+        }
+        val ambKey2 = findDeclared(HomeCanvasView::class.java, "handleAmbientKey", 2)
+        check("[BUG-059] HomeCanvasView exposes handleAmbientKey(keyCode, isFirstPress)", ambKey2 != null)
+        if (ambKey2 != null) {
+            // Sleep Timer Blackout: ambientBlackout=true, audioBlackout=false -> wakes & emits USER_ACTIVITY + MEDIA_PLAY_PAUSE
+            setField(hcv, "nav", HomeNavigation.NavState(mode = HomeMode.DOCK, ambientActive = true))
+            setField(hcv, "ambientBlackout", true)
+            setOptField(hcv, "audioBlackout", false)
+            try { ambKey2.invoke(hcv, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, true) } catch (_: Throwable) {}
+            checkEq("[BUG-059] Media key in Sleep Timer Blackout emits USER_ACTIVITY + MEDIA_PLAY_PAUSE",
+                listOf(HomeCanvasView.HomeEvent.USER_ACTIVITY, HomeCanvasView.HomeEvent.MEDIA_PLAY_PAUSE), events)
+            checkEq("[BUG-059] Media key in Sleep Timer Blackout exits ambient blackout",
+                false to false,
+                (getField(hcv, "nav") as HomeNavigation.NavState).ambientActive to (getField(hcv, "ambientBlackout") as Boolean))
+
+            // Explicit Audio Blackout: ambientBlackout=true, audioBlackout=true -> stays in blackout with 0 USER_ACTIVITY!
+            events.clear()
+            setField(hcv, "nav", HomeNavigation.NavState(mode = HomeMode.DOCK, ambientActive = true))
+            setField(hcv, "ambientBlackout", true)
+            setOptField(hcv, "audioBlackout", true)
+            ambKey2.invoke(hcv, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, true)
+            checkEq("[BUG-059] Media key in Audio Blackout keeps screen off (0 USER_ACTIVITY)",
+                listOf(HomeCanvasView.HomeEvent.MEDIA_PLAY_PAUSE), events)
+            checkEq("[BUG-059] Audio Blackout remains active on media key",
+                true, (getField(hcv, "nav") as HomeNavigation.NavState).ambientActive)
+
+            // 2. [FEAT-QW-02] DPAD_DOWN cycles 3-state Audio Blackout clock brightness preset (0 -> 1 -> 2 -> 0)
+            setOptField(hcv, "blackoutBrightnessPreset", 0)
+            blackoutPresets.clear()
+            ambKey2.invoke(hcv, KeyEvent.KEYCODE_DPAD_DOWN, true)
+            ambKey2.invoke(hcv, KeyEvent.KEYCODE_DPAD_DOWN, true)
+            ambKey2.invoke(hcv, KeyEvent.KEYCODE_DPAD_DOWN, true)
+            checkEq("[FEAT-QW-02] DPAD_DOWN in Audio Blackout cycles presets 1 -> 2 -> 0", listOf(1, 2, 0), blackoutPresets)
+        }
+
+        // 3. [FEAT-QW-02] AmbientClockRenderer 3-state alpha presets (92 / 36 / 0 True OLED Black)
+        val acrCompCls = try { Class.forName("com.will.ambienthome.ui.AmbientClockRenderer\$Companion") } catch (_: Throwable) { null }
+        val acrCompInst = AmbientClockRenderer::class.java.declaredFields.firstOrNull { it.name == "Companion" }?.apply { isAccessible = true }?.get(null)
+        val alphaForPresetM = acrCompCls?.let { findDeclared(it, "blackoutClockAlphaForPreset", 1) }
+        val draw6M = findDeclared(AmbientClockRenderer::class.java, "draw", 6)
+        check("[FEAT-QW-02] AmbientClockRenderer exposes blackoutClockAlphaForPreset & 6-arg draw",
+            alphaForPresetM != null && acrCompInst != null && draw6M != null)
+        if (alphaForPresetM != null && acrCompInst != null && draw6M != null) {
+            checkEq("[FEAT-QW-02] Preset 0..2 alphas == 92, 36, 0",
+                Triple(92, 36, 0),
+                Triple(
+                    alphaForPresetM.invoke(acrCompInst, 0) as Int,
+                    alphaForPresetM.invoke(acrCompInst, 1) as Int,
+                    alphaForPresetM.invoke(acrCompInst, 2) as Int
+                ))
+            val acr = newAmbientClockRenderer()
+            val boOverlay = AmbientOverlayData(clockStyle = AmbientClockStyle.THIN, showClock = true, blackout = true)
+            val cTrueBlack = newRecCanvas(1920, 1080)
+            draw6M.invoke(acr, cTrueBlack, "23:45", "Пн", 0, boOverlay, 2)
+            check("[FEAT-QW-02] Preset 2 (True OLED Black) draws 0 clock pixels",
+                cTrueBlack.drawOpColors.isEmpty() && cTrueBlack.texts.isEmpty())
+            val cUltraDim = newRecCanvas(1920, 1080)
+            draw6M.invoke(acr, cUltraDim, "23:45", "Пн", 0, boOverlay, 1)
+            check("[FEAT-QW-02] Preset 1 (Ultra-Dim) draws clock text with alpha<=36",
+                cUltraDim.texts.isNotEmpty() && cUltraDim.texts.all { it.alpha in 1..36 },
+                "alphas=${cUltraDim.texts.map { it.alpha }}")
+        }
+    }
+
+    private fun testW5Qa55002OpenMeteoAttributionAllTvSurfaces() {
+        // 1) Home screen: TopAction.WEATHER tooltip + TopBarRenderer.resolveActionTooltip
+        val weatherTip = TopAction.WEATHER.tooltip
+        check("[W5-QA55-002] TopAction.WEATHER.tooltip includes Open-Meteo CC BY 4.0",
+            weatherTip.contains("Open-Meteo") && weatherTip.contains("CC BY 4.0"),
+            "tooltip='$weatherTip'")
+        val resolveTipTextM = findDeclared(TopBarRenderer::class.java, "resolveActionTooltip", 1)
+        check("[W5-QA55-002] TopBarRenderer exposes resolveActionTooltip(TopAction)", resolveTipTextM != null)
+        if (resolveTipTextM != null) {
+            val topBar = unsafeAlloc(TopBarRenderer::class.java)
+            val renderedTip = resolveTipTextM.invoke(topBar, TopAction.WEATHER) as String
+            check("[W5-QA55-002] TopBarRenderer.resolveActionTooltip(WEATHER) includes Open-Meteo CC BY 4.0",
+                renderedTip.contains("Open-Meteo") && renderedTip.contains("CC BY 4.0"),
+                "renderedTip='$renderedTip'")
+        }
+        val topBarSrc = readLauncherFile("src/com/will/ambienthome/ui/TopBarRenderer.kt")
+        check("[W5-QA55-002] TopBarRenderer.drawTooltip renders resolveActionTooltip(action)",
+            topBarSrc.contains("resolveActionTooltip(action)"))
+
+        // 2) Ambient screen: AmbientClockRenderer.drawAmbientMeta renders Open-Meteo CC BY 4.0 on 1080p TV safe spec
+        val acr = newAmbientClockRenderer()
+        val drawMetaM = AmbientClockRenderer::class.java.getDeclaredMethod(
+            "drawAmbientMeta", Canvas::class.java, AmbientOverlayData::class.java,
+            UiDesignSpec.AmbientSafeSpec::class.java, Int::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+        val tvSpec = UiDesignSpec.AmbientSafeSpec(
+            corner = 0, rightAligned = false, topAnchored = true,
+            anchorX = 96f, anchorY = 200f, dateY = 250f, subY = 290f, nowPlayingY = 325f,
+            analogCx = 220f, analogCy = 220f, analogRadius = 96f, maxTextWidth = 860f,
+            clusterRect = UiDesignSpec.RectSpec.EMPTY, scrimRect = UiDesignSpec.RectSpec.EMPTY, u = 1f
+        )
+        val tvOverlay = AmbientOverlayData(
+            clockStyle = AmbientClockStyle.THIN, showClock = true, nightActive = false, blackout = false,
+            weatherSummary = "+4° · Ясно", weatherIcon = WeatherIcon.CLEAR
+        )
+        val cTv = newRecCanvas(1920, 1080)
+        drawMetaM.invoke(acr, cTv, tvOverlay, tvSpec, 255)
+        val joinedAmbient = cTv.texts.joinToString(" ") { it.text }
+        check("[W5-QA55-002] AmbientClockRenderer draws Open-Meteo CC BY 4.0 on 1080p Ambient screen",
+            joinedAmbient.contains("Open-Meteo") && joinedAmbient.contains("CC BY 4.0"),
+            "ambientTexts='$joinedAmbient'")
+
+        // 2b) Full public AmbientClockRenderer.draw() across all 4 styles MUST include Open-Meteo credit inside tightLeft..tightRight
+        // (so radial vignette contrast scrim covers 100% of attribution text) AND preserve 'CC BY 4.0' on 1024x768!
+        val draw6M = findDeclared(AmbientClockRenderer::class.java, "draw", 6)
+        check("[W5-QA55-002] AmbientClockRenderer exposes 6-arg draw", draw6M != null)
+        if (draw6M != null) {
+            val stubGrad = unsafeAlloc(android.graphics.RadialGradient::class.java)
+            setField(acr, "cachedScrimShader", stubGrad)
+            setField(acr, "lastScrimPeakA", (UiDesignSpec.AMBIENT_SCRIM_PEAK ushr 24) and 0xFF)
+            setField(acr, "cachedDialShader", stubGrad)
+            setField(acr, "lastDialAlpha", com.will.ambienthome.model.NightSchedule.clockLuminanceAlpha(false))
+            for (style in AmbientClockStyle.entries) {
+                for (tick in intArrayOf(0, 1)) {
+                    val cFull = newRecCanvas(1920, 1080)
+                    val fullOv = AmbientOverlayData(
+                        clockStyle = style, showClock = true, nightActive = false, blackout = false,
+                        weatherSummary = "+4° · Ясно", weatherIcon = WeatherIcon.CLEAR
+                    )
+                    draw6M.invoke(acr, cFull, "21:35", "Вторник, 29 декабря", tick, fullOv, 0)
+                    val tL = getField(acr, "tightLeft") as Float
+                    val tR = getField(acr, "tightRight") as Float
+                    val credOps = cFull.texts.filter { it.text.contains("Open-Meteo") }
+                    check("[W5-QA55-002] draw($style, tick=$tick) tightLeft..tightRight covers Open-Meteo attribution",
+                        credOps.isNotEmpty() && credOps.all { it.x >= tL - 1f && it.x + it.width <= tR + 1f },
+                        "tight=[$tL..$tR] ops=${credOps.map { "${it.text}@${it.x}+${it.width}" }}")
+                }
+            }
+            val c1024 = newRecCanvas(1024, 768)
+            val ov1024 = AmbientOverlayData(
+                clockStyle = AmbientClockStyle.THIN, showClock = true, nightActive = false, blackout = false,
+                weatherSummary = "-12° · Переменная облачность", weatherIcon = WeatherIcon.CLOUDY
+            )
+            draw6M.invoke(acr, c1024, "21:35", "Вт, 29 дек", 0, ov1024, 0)
+            val joined1024 = c1024.texts.joinToString(" ") { it.text }
+            check("[W5-QA55-002] 1024x768 Ambient draw preserves full Open-Meteo (CC BY 4.0) suffix",
+                joined1024.contains("Open-Meteo (CC BY 4.0)"), "texts1024='$joined1024'")
+        }
+
+        // 3) Settings & City Picker: SettingsExtraHelper rowWeather + FeatureDialogs.showCityPicker full attribution
+        val settingsHelperSrc = readLauncherFile("src/com/will/ambienthome/SettingsExtraHelper.kt")
+        val bindRowsBody = extractKotlinFunBody(settingsHelperSrc, "fun bindRows(")
+        check("[W5-QA55-002] SettingsExtraHelper.bindRows rowWeather includes Open-Meteo CC BY 4.0",
+            bindRowsBody.contains("rowWeather.bind(") &&
+                bindRowsBody.contains("Open-Meteo") &&
+                bindRowsBody.contains("CC BY 4.0"))
+        val featSrc = readLauncherFile("src/com/will/ambienthome/ui/FeatureDialogs.kt")
+        val cityPickerBody = extractKotlinFunBody(featSrc, "fun showCityPicker(")
+        val snapAttrField = WeatherSnapshot::class.java.declaredFields.firstOrNull { it.name == "OPEN_METEO_ATTRIBUTION" }?.apply { isAccessible = true }
+        val snapAttrVal = snapAttrField?.get(null) as? String
+        check("[W5-QA55-002] FeatureDialogs.showCityPicker displays WeatherSnapshot.OPEN_METEO_ATTRIBUTION",
+            cityPickerBody.contains("WeatherSnapshot.OPEN_METEO_ATTRIBUTION") &&
+                snapAttrVal == WeatherForecastDialog.OPEN_METEO_ATTRIBUTION)
     }
 }

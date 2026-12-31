@@ -2,7 +2,9 @@
 # Copy into your HA packages/ folder and define in secrets.yaml:
 #   ambient_home_action_url: "http://<TV_IP>:8765/api/action"
 #   ambient_home_launch_url: "http://<TV_IP>:8765/api/launch"
-#   ambient_home_status_url: "http://<TV_IP>:8765/api/status"
+#   ambient_home_open_url: "http://<TV_IP>:8765/api/open_url"
+#   ambient_home_text_url: "http://<TV_IP>:8765/api/text"
+#   ambient_home_status_url: "http://<TV_IP>:8765/api/status?scope=lite"
 #   ambient_home_pin: "000000"
 
 rest_command:
@@ -25,7 +27,7 @@ rest_command:
             {%- endif -%}
           {%- endif -%}
           {%- if _ok -%}
-            {%- set _f = val | float -%}
+            {%- set _f = (val | trim if val is string else val) | float -%}
             {%- if (_f - _f) == 0 -%}
               {%- if as_int -%}
                 , {{ key | tojson }}: {{ _f | int }}
@@ -40,19 +42,37 @@ rest_command:
         {%- if val is string -%}
           {%- set _t = val | trim -%}
           {%- if _t and (_t | lower) not in ['unavailable', 'unknown'] -%}
-            , {{ key | tojson }}: {{ val | tojson }}
+            , {{ key | tojson }}: {{ _t | tojson }}
           {%- endif -%}
         {%- endif -%}
       {%- endmacro -%}
-      {"action": {{ action | tojson }}
+      {"action": {{ ((action | trim) if action is string else action) | tojson }}
       {{- _num_pair('level', level, true) if level is defined else '' -}}
+      {{- _num_pair('percent', percent, true) if percent is defined else '' -}}
       {{- _num_pair('minutes', minutes, true) if minutes is defined else '' -}}
       {{- _num_pair('delta', delta, true) if delta is defined else '' -}}
-      {%- if muted is defined and muted is boolean -%}, "muted": {{ muted | tojson }}{%- endif -%}
+      {%- if muted is defined -%}
+        {%- if muted is boolean -%}
+          , "muted": {{ muted | tojson }}
+        {%- elif muted is string -%}
+          {%- set _mt = (muted | trim) | lower -%}
+          {%- if _mt == 'true' -%}
+            , "muted": true
+          {%- elif _mt == 'false' -%}
+            , "muted": false
+          {%- elif _mt not in ['', 'unavailable', 'unknown'] -%}
+            , "muted": {{ (muted | trim) | tojson }}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endif -%}
       {{- _num_pair('fps', fps, false) if fps is defined else '' -}}
+      {{- _num_pair('w', w, true) if w is defined else '' -}}
+      {{- _num_pair('h', h, true) if h is defined else '' -}}
       {{- _str_pair('volume', volume) if volume is defined else '' -}}
       {{- _str_pair('confirm', confirm) if confirm is defined else '' -}}
-      {{- _str_pair('package', package) if package is defined else '' -}}}
+      {{- _str_pair('package', package) if package is defined else '' -}}
+      {{- _str_pair('name', name) if name is defined else '' -}}
+      {{- _str_pair('filename', filename) if filename is defined else '' -}}}
 
   ambient_home_night_on:
     url: !secret ambient_home_action_url
@@ -86,13 +106,65 @@ rest_command:
       X-Auth-Token: !secret ambient_home_pin
     payload: '{"action":"ambient_now"}'
 
+  ambient_home_wol:
+    url: !secret ambient_home_action_url
+    method: POST
+    headers:
+      Content-Type: application/json
+      X-Auth-Token: !secret ambient_home_pin
+    payload: '{"action":"wol"}'
+
+  ambient_home_volume_pct:
+    url: !secret ambient_home_action_url
+    method: POST
+    headers:
+      Content-Type: application/json
+      X-Auth-Token: !secret ambient_home_pin
+    payload: >-
+      {"action": "volume_set"
+      {%- if percent is defined and percent is not none and percent is not boolean -%}
+        {%- set _pf = (percent | trim if percent is string else percent) | float(none) -%}
+        {%- if _pf is not none and (_pf - _pf) == 0 -%}
+          {%- if _pf >= 0 and _pf <= 100 -%}
+            , "percent": {{ _pf | round(0) | int }}
+          {%- elif _pf < 0 -%}
+            , "percent": {{ [(_pf | int), -1] | min }}
+          {%- else -%}
+            , "percent": {{ [(_pf | int), 101] | max }}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endif -%}}
+
+  ambient_home_open_url:
+    url: !secret ambient_home_open_url
+    method: POST
+    headers:
+      Content-Type: application/json
+      X-Auth-Token: !secret ambient_home_pin
+    payload: >-
+      {"url": {{ ((url | trim) if url is string else url) | tojson }}
+      {%- if package is defined and package is string -%}
+        {%- set _p = package | trim -%}
+        {%- if _p and (_p | lower) not in ['unavailable', 'unknown'] -%}
+          , "package": {{ _p | tojson }}
+        {%- endif -%}
+      {%- endif -%}}
+
+  ambient_home_text:
+    url: !secret ambient_home_text_url
+    method: POST
+    headers:
+      Content-Type: application/json
+      X-Auth-Token: !secret ambient_home_pin
+    payload: '{"text": {{ (text | string) | tojson }}}'
+
   ambient_home_launch_app:
     url: !secret ambient_home_launch_url
     method: POST
     headers:
       Content-Type: application/json
       X-Auth-Token: !secret ambient_home_pin
-    payload: '{"package": {{ package | tojson }}}'
+    payload: '{"package": {{ ((package | trim) if package is string else package) | tojson }}}'
 
 rest:
   - resource: !secret ambient_home_status_url
@@ -108,20 +180,152 @@ rest:
         availability: >-
           {% set ok = value_json is defined and value_json is mapping and value_json.get('ok') is sameas true %}
           {% set t = value_json.get('telemetry') if ok else none %}
-          {% set v = t.get('socTempC') if t is mapping else none %}
+          {% set v = value_json.get('socTempC') if (ok and value_json.get('socTempC') is not none) else (t.get('socTempC') if t is mapping else none) %}
           {{ ok and v is number and v is not boolean }}
         value_template: >-
-          {% set t = value_json.get('telemetry') if (value_json is defined and value_json is mapping) else none %}
-          {% set v = t.get('socTempC') if t is mapping else none %}
+          {% set ok = value_json is defined and value_json is mapping %}
+          {% set t = value_json.get('telemetry') if ok else none %}
+          {% set v = value_json.get('socTempC') if (ok and value_json.get('socTempC') is not none) else (t.get('socTempC') if t is mapping else none) %}
           {{ (v | float | round(1)) if (v is number and v is not boolean) else 'unknown' }}
       - name: "Ambient Home Night Mode"
         unique_id: ambient_home_night_mode
+        json_attributes:
+          - nightActive
+          - nightLabel
+          - volume
+          - bridgeAvailable
         availability: "{{ value_json is defined and value_json is mapping and value_json.get('ok') is sameas true }}"
         value_template: "{{ (value_json.get('nightMode') if (value_json is defined and value_json is mapping) else none) | default('AUTO', true) }}"
       - name: "Ambient Home Now Playing"
         unique_id: ambient_home_now_playing
+        json_attributes:
+          - nowPlaying
         availability: "{{ value_json is defined and value_json is mapping and value_json.get('ok') is sameas true }}"
         value_template: "{% set np = value_json.get('nowPlaying') if (value_json is defined and value_json is mapping) else none %}{{ (np.get('title') if np is mapping else none) | default('Idle', true) }}"
+
+template:
+  - switch:
+      - name: "Ambient Home Night Cinema"
+        unique_id: ambient_home_night_cinema_switch
+        state: "{{ is_state_attr('sensor.ambient_home_night_mode', 'nightActive', true) or is_state('sensor.ambient_home_night_mode', 'ON') }}"
+        turn_on:
+          - action: rest_command.ambient_home_night_on
+        turn_off:
+          - action: rest_command.ambient_home_action
+            data:
+              action: "night_off"
+  - button:
+      - name: "Ambient Home Wake PC (WoL)"
+        unique_id: ambient_home_wol_button
+        press:
+          - action: rest_command.ambient_home_wol
+      - name: "Ambient Home Next Wallpaper"
+        unique_id: ambient_home_next_wallpaper_button
+        press:
+          - action: rest_command.ambient_home_action
+            data:
+              action: "next_wallpaper"
+      - name: "Ambient Home Previous Wallpaper"
+        unique_id: ambient_home_prev_wallpaper_button
+        press:
+          - action: rest_command.ambient_home_action
+            data:
+              action: "prev_wallpaper"
+  - sensor:
+      - name: "Ambient Home TV Volume"
+        unique_id: ambient_home_tv_volume
+        state: >-
+          {% set vol = state_attr('sensor.ambient_home_night_mode', 'volume') %}
+          {% set lvl = (vol.get('level') if (vol is mapping and vol.get('level') is number and vol.get('level') is not boolean) else (vol.get('current') if (vol is mapping and vol.get('current') is number and vol.get('current') is not boolean) else none)) %}
+          {% if vol is mapping and vol.get('max') is number and vol.get('max') is not boolean and vol.get('max') > 0 and lvl is not none %}
+            {{ (lvl | float / (vol.get('max') | float)) | round(3) }}
+          {% else %}
+            0.0
+          {% endif %}
+        attributes:
+          volume_level: >-
+            {% set vol = state_attr('sensor.ambient_home_night_mode', 'volume') %}
+            {% set lvl = (vol.get('level') if (vol is mapping and vol.get('level') is number and vol.get('level') is not boolean) else (vol.get('current') if (vol is mapping and vol.get('current') is number and vol.get('current') is not boolean) else none)) %}
+            {% if vol is mapping and vol.get('max') is number and vol.get('max') is not boolean and vol.get('max') > 0 and lvl is not none %}
+              {{ (lvl | float / (vol.get('max') | float)) | round(3) }}
+            {% else %}
+              0.0
+            {% endif %}
+          muted: >-
+            {% set vol = state_attr('sensor.ambient_home_night_mode', 'volume') %}
+            {{ (vol.get('muted') is sameas true) if vol is mapping else false }}
+
+media_player:
+  - platform: universal
+    name: "Ambient Home TV"
+    unique_id: ambient_home_tv_media_player
+    device_class: tv
+    state_template: >-
+      {% if states('sensor.ambient_home_now_playing') in ['unavailable', 'unknown'] %}
+        off
+      {% else %}
+        {% set np = state_attr('sensor.ambient_home_now_playing', 'nowPlaying') %}
+        {% if np is mapping and np.get('active') is sameas true %}
+          {{ 'playing' if (np.get('playing') is sameas true) else 'paused' }}
+        {% else %}
+          idle
+        {% endif %}
+      {% endif %}
+    attributes:
+      volume_level: sensor.ambient_home_tv_volume|volume_level
+      is_volume_muted: sensor.ambient_home_tv_volume|muted
+    commands:
+      turn_on:
+        action: rest_command.ambient_home_action
+        data:
+          action: "hdmi_wake"
+      turn_off:
+        action: rest_command.ambient_home_action
+        data:
+          action: "hdmi_sleep"
+      media_play:
+        action: rest_command.ambient_home_action
+        data:
+          action: "media_play"
+      media_pause:
+        action: rest_command.ambient_home_action
+        data:
+          action: "media_pause"
+      media_play_pause:
+        action: rest_command.ambient_home_action
+        data:
+          action: "media_play_pause"
+      media_stop:
+        action: rest_command.ambient_home_action
+        data:
+          action: "media_stop"
+      media_next_track:
+        action: rest_command.ambient_home_action
+        data:
+          action: "media_next"
+      media_previous_track:
+        action: rest_command.ambient_home_action
+        data:
+          action: "media_prev"
+      volume_up:
+        action: rest_command.ambient_home_action
+        data:
+          action: "volume_step"
+          delta: 1
+      volume_down:
+        action: rest_command.ambient_home_action
+        data:
+          action: "volume_step"
+          delta: -1
+      volume_mute:
+        action: rest_command.ambient_home_action
+        data:
+          action: "volume_mute"
+          muted: "{{ is_volume_muted }}"
+      volume_set:
+        action: rest_command.ambient_home_volume_pct
+        data:
+          percent: "{{ (volume_level * 100) | round(0) | int }}"
 
 script:
   tv_movie_night:

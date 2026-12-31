@@ -3,26 +3,18 @@ package com.will.ambienthome.model
 import java.io.File
 import java.math.BigDecimal
 import java.math.RoundingMode
-import java.nio.file.Files
-import java.nio.file.InvalidPathException
-import java.nio.file.LinkOption
-import java.nio.file.Path
+import java.nio.file.*
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/**
- * Чистые Kotlin-утилиты LAN Web Remote (0 android.* зависимостей, 100% JVM-тестируемость):
- * HTML5 CSP3 хэширование, RFC 9112 framing, патч конфигурации, дробный AFR,
- * разбор файловых протоколов root-моста, синхронизация буфера обмена и /proc телеметрия.
- */
+/** Чистые Kotlin-утилиты LAN Web Remote (0 android.* зависимостей, 100% JVM-тестируемость). */
 internal object RemoteApiHelpers {
 
     private const val MAX_BRIDGE_META_BYTES = 4096L
@@ -36,11 +28,11 @@ internal object RemoteApiHelpers {
     private val HTML_RAWTEXT_TAGS = setOf("style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript")
     private val NONCE_RNG = SecureRandom()
 
-    data class LiteProcMetrics(val socTempC: Float?, val memAvailMb: Long, val memTotalMb: Long, val uptimeSec: Long)
-    data class PasteAck(val ok: Boolean, val rc: Int, val seq: Long, val ack: String)
+    class LiteProcMetrics(val socTempC: Float?, val memAvailMb: Long, val memTotalMb: Long, val uptimeSec: Long)
+    class PasteAck(val ok: Boolean, val rc: Int, val seq: Long, val ack: String)
     enum class PasteAckOutcome { ACK_OK, ACK_FAILED, TIMEOUT, SHUTDOWN }
-    data class PasteAckPrep(val file: File, val prevSeq: Long, val deletedOld: Boolean, val prevMtime: Long, val prevFileKey: Any? = null)
-    data class ScreenshotPrep(val dir: File, val shotFile: File, val errFile: File, val delShot: Boolean, val prevShotMtime: Long, val delErr: Boolean, val prevErrMtime: Long)
+    class PasteAckPrep(val file: File, val prevSeq: Long, val deletedOld: Boolean, val prevMtime: Long, val prevFileKey: Any? = null, val trustedRoot: Path? = null)
+    class ScreenshotPrep(val dir: File, val shotFile: File, val errFile: File, val delShot: Boolean, val prevShotMtime: Long, val delErr: Boolean, val prevErrMtime: Long, val trustedRoot: Path? = null)
     data class AfrTarget(val width: Int, val height: Int, val refreshRate: Float, val refreshRateStr: String)
 
     /** WHATWG HTML5 §13.2.3.5 + §13.2.5 + W3C CSP3: комментарии, кавычки атрибутов, rawtext, `</script[\s/>]`. */
@@ -164,7 +156,7 @@ internal object RemoteApiHelpers {
         for (hdr in values) {
             for (part in hdr.split(',')) {
                 val tok = part.trim { it == ' ' || it == '\t' }.lowercase(Locale.ROOT)
-                if (tok.isEmpty() || tok.any { it.code !in 0x21..0x7E || it == ';' }) return 400
+                if (!WebRemoteProtocol.isHttpToken(tok)) return 400
                 tokens.add(tok)
             }
         }
@@ -173,9 +165,7 @@ internal object RemoteApiHelpers {
     }
 
     fun applyRemoteConfigPatchDetailed(
-        current: LauncherState,
-        params: Map<String, Any?>,
-        searchCity: (String) -> Pair<WeatherConfig?, String>
+        current: LauncherState, params: Map<String, Any?>, searchCity: (String) -> Pair<WeatherConfig?, String>
     ): Pair<LauncherState?, String> {
         var nextF = current.features; var nextA = current.appearance
         val hasCity = params.containsKey("weatherCity")
@@ -225,8 +215,28 @@ internal object RemoteApiHelpers {
         if (ne < -1) return null to "invalid_night_hours"
         if (ne >= 0) nextF = nextF.copy(night = nextF.night.copy(endHour = ne))
         if ((ns >= 0 || ne >= 0) && nextF.night.startHour == nextF.night.endHour) return null to "invalid_night_hours"
+        if (params.containsKey("nightDimPercent")) {
+            val nd = MiniJson.asInt(params["nightDimPercent"])?.takeIf { it in 30..82 } ?: return null to "invalid_night_dim"
+            nextF = nextF.copy(night = nextF.night.copy(nightDimPercent = nd))
+        }
+        val sunKey = when { params.containsKey("useSunSchedule") -> "useSunSchedule"; params.containsKey("nightUseSunSchedule") -> "nightUseSunSchedule"; else -> null }
+        if (sunKey != null) nextF = nextF.copy(night = nextF.night.copy(useSunSchedule = params[sunKey] as? Boolean ?: return null to "invalid_action"))
         if (params.containsKey("sleepHdmiOff")) nextF = nextF.copy(sleepHdmiOff = params["sleepHdmiOff"] as? Boolean ?: return null to "invalid_action")
         if (params.containsKey("wallpaperLocked")) nextA = nextA.copy(wallpaperLocked = params["wallpaperLocked"] as? Boolean ?: return null to "invalid_action")
+        if (params.containsKey("dockPinnedOnly")) nextA = nextA.copy(dockPinnedOnly = params["dockPinnedOnly"] as? Boolean ?: return null to "invalid_action")
+        if (params.containsKey("showClock")) nextA = nextA.copy(showClock = params["showClock"] as? Boolean ?: return null to "invalid_action")
+        if (params.containsKey("wallpaperIntervalMin")) {
+            val wpMin = MiniJson.asInt(params["wallpaperIntervalMin"])?.takeIf { it in 0..AppearanceState.MAX_WP_INTERVAL_MIN } ?: return null to "invalid_wallpaper_interval"
+            nextA = nextA.copy(wallpaperIntervalMin = wpMin)
+        }
+        if (params.containsKey("dimPercent")) {
+            val dp = MiniJson.asInt(params["dimPercent"])?.takeIf { it in 0..70 } ?: return null to "invalid_dim_percent"
+            nextA = nextA.copy(dimPercent = dp)
+        }
+        if (params.containsKey("ambientTimeoutMin")) {
+            val amb = MiniJson.asInt(params["ambientTimeoutMin"])?.takeIf { it in 0..AppearanceState.MAX_AMBIENT_MIN } ?: return null to "invalid_ambient_timeout"
+            nextA = nextA.copy(ambientTimeoutMin = amb)
+        }
         if (params.containsKey("wallpaperSource")) nextA = nextA.copy(wallpaperSource = parseConfigEnum(params["wallpaperSource"], WallpaperSource.entries) ?: return null to "invalid_wallpaper_source")
         if (params.containsKey("homeMode")) nextA = nextA.copy(homeMode = parseConfigEnum(params["homeMode"], HomeMode.entries) ?: return null to "invalid_home_mode")
         if (params.containsKey("clockStyle")) nextA = nextA.copy(clockStyle = parseConfigEnum(params["clockStyle"], AmbientClockStyle.entries) ?: return null to "invalid_clock_style")
@@ -235,6 +245,9 @@ internal object RemoteApiHelpers {
             val cleanFound = found?.let { sanitizeAndTruncateText(it.cityName, 64) }.orEmpty()
             if (found == null || !found.isConfigured || cleanFound.isEmpty()) return null to searchErr.ifEmpty { "city_not_found" }
             nextF = nextF.copy(weather = found.copy(cityName = cleanFound))
+        }
+        if (!nextF.weather.isConfigured || nextF.weather != current.features.weather) {
+            nextF = nextF.copy(night = nextF.night.copy(sunriseMin = NightConfig.UNSET_SOLAR_MIN, sunsetMin = NightConfig.UNSET_SOLAR_MIN))
         }
         return current.copy(appearance = nextA, features = nextF) to "config_saved"
     }
@@ -290,11 +303,7 @@ internal object RemoteApiHelpers {
         STANDARD_TV_RATES.filter { abs(it - rate) <= 0.03 }.minByOrNull { abs(it - rate) }
 
     fun resolveAfrTarget(
-        params: Map<String, Any?>,
-        rate: Double,
-        supportedModes: List<Triple<Int, Int, Float>>,
-        curW: Int,
-        curH: Int
+        params: Map<String, Any?>, rate: Double, supportedModes: List<Triple<Int, Int, Float>>, curW: Int, curH: Int
     ): AfrTarget? {
         val valid = supportedModes.filter { it.first in 640..4096 && it.second in 480..2160 && it.third.isFinite() && it.third in 23.0f..120.0f }
         if (params.containsKey("w") || params.containsKey("h")) {
@@ -336,16 +345,13 @@ internal object RemoteApiHelpers {
     fun nextPasteAckNonce(): String = String.format(Locale.US, "%08x", NONCE_RNG.nextInt())
 
     private fun parseExactNonNegLong(raw: Any?): Long? = when (raw) {
-        is Long -> raw.takeIf { it >= 0L }
-        is Int -> raw.toLong().takeIf { it >= 0L }
-        is Short -> raw.toLong().takeIf { it >= 0L }
-        is Byte -> raw.toLong().takeIf { it >= 0L }
+        is Long -> raw.takeIf { it >= 0L }; is Int -> raw.toLong().takeIf { it >= 0L }
+        is Short -> raw.toLong().takeIf { it >= 0L }; is Byte -> raw.toLong().takeIf { it >= 0L }
         else -> null
     }
 
-    fun readPasteAck(file: File): PasteAck? {
-        val text = readSmallRegularUtf8(file) ?: return null
-        val obj = MiniJson.parseObject(text) ?: return null
+    fun readPasteAck(file: File, trustedRoot: Path? = null): PasteAck? {
+        val obj = readSmallRegularUtf8(file, trustedRoot)?.let(MiniJson::parseObject) ?: return null
         val ok = obj["ok"] as? Boolean ?: return null
         val rc = MiniJson.asInt(obj["rc"]) ?: if (ok) 0 else 1
         val seq = if (obj["seq"] == null) -1L else (parseExactNonNegLong(obj["seq"]) ?: return null)
@@ -360,46 +366,44 @@ internal object RemoteApiHelpers {
         if (ack.seq > prevSeq && ack.seq >= 0L) return true
         if (fileRecreated) return true
         val idChanged = fileKey != null && prevFileKey != null && fileKey != prevFileKey
-        val mtimeChanged = fileMtime != prevMtime
-        return idChanged || (mtimeChanged && (prevSeq < 0L || (ack.seq >= 0L && ack.seq != prevSeq)))
+        return idChanged || ((fileMtime != prevMtime) && (prevSeq < 0L || (ack.seq >= 0L && ack.seq != prevSeq)))
     }
 
-    private fun resolveSafeBridgeChild(dir: File?, fileName: String): Path? {
+    fun hasUnsafeBridgeAncestor(path: Path, trustedRoot: Path? = null): Boolean =
+        WallpaperWeatherHelpers.hasUnsafeAncestor(path, trustedRoot)
+
+    private fun resolveSafeBridgeChild(dir: File?, fileName: String, trustedRoot: Path? = null): Path? {
         if (dir == null || fileName.isEmpty() || fileName == "." || fileName == ".." ||
             fileName.indexOf('/') >= 0 || fileName.indexOf('\\') >= 0 || fileName.indexOf(':') >= 0 ||
             fileName.indexOf('\u0000') >= 0 || WebRemoteProtocol.hasForbiddenTextChar(fileName)
         ) return null
         return try {
             val dirPath = dir.toPath()
-            if (WebRemoteProtocol.isSymlinkPath(dirPath) || Files.isSymbolicLink(dirPath)) return null
+            if (hasUnsafeBridgeAncestor(dirPath, trustedRoot)) return null
             val dirAttrs = Files.readAttributes(dirPath, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-            if (!dirAttrs.isDirectory || dirAttrs.isSymbolicLink) return null
+            if (!dirAttrs.isDirectory || dirAttrs.isSymbolicLink || dirAttrs.isOther) return null
             val target = dirPath.resolve(fileName)
             val parent = target.toAbsolutePath().parent ?: return null
-            if (target.fileName?.toString() != fileName ||
-                WebRemoteProtocol.isSymlinkPath(parent) || WebRemoteProtocol.isSymlinkPath(target) ||
-                Files.isSymbolicLink(target) || parent.toRealPath() != dirPath.toRealPath()
+            if (target.fileName?.toString() != fileName || hasUnsafeBridgeAncestor(parent, trustedRoot) ||
+                WallpaperWeatherHelpers.isSymlinkOrJunction(target) || parent.toRealPath() != dirPath.toRealPath()
             ) return null
-            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                val tAttrs = Files.readAttributes(target, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-                if (!tAttrs.isRegularFile || tAttrs.isSymbolicLink) return null
-            }
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) && readRegularAttrsNoFollow(target) == null) return null
             target
-        } catch (_: InvalidPathException) { null } catch (_: Throwable) { null }
+        } catch (_: Throwable) { null }
     }
 
     private fun readRegularAttrsNoFollow(path: Path): BasicFileAttributes? = try {
         val a = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-        if (a.isRegularFile && !a.isSymbolicLink) a else null
+        if (a.isRegularFile && !a.isSymbolicLink && !a.isOther) a else null
     } catch (_: Throwable) { null }
 
-    fun preparePasteAck(dir: File?, fileName: String): PasteAckPrep? {
-        val ackPath = resolveSafeBridgeChild(dir, fileName) ?: return null
+    fun preparePasteAck(dir: File?, fileName: String, trustedRoot: Path? = null): PasteAckPrep? {
+        val ackPath = resolveSafeBridgeChild(dir, fileName, trustedRoot) ?: return null
         val ackFile = ackPath.toFile()
-        val prevSeq = readPasteAck(ackFile)?.seq ?: -1L
+        val prevSeq = readPasteAck(ackFile, trustedRoot)?.seq ?: -1L
         val deletedOld = try { Files.deleteIfExists(ackPath) } catch (_: Throwable) { false }
         val remAttrs = if (!deletedOld) readRegularAttrsNoFollow(ackPath) else null
-        return PasteAckPrep(ackFile, prevSeq, deletedOld, remAttrs?.lastModifiedTime()?.toMillis() ?: -1L, remAttrs?.fileKey())
+        return PasteAckPrep(ackFile, prevSeq, deletedOld, remAttrs?.lastModifiedTime()?.toMillis() ?: -1L, remAttrs?.fileKey(), trustedRoot)
     }
 
     fun awaitPasteAck(
@@ -408,13 +412,13 @@ internal object RemoteApiHelpers {
     ): PasteAckOutcome {
         if (isShutDown.get() || Thread.currentThread().isInterrupted) return PasteAckOutcome.SHUTDOWN
         val ackPath = try { prep.file.toPath() } catch (_: InvalidPathException) { return PasteAckOutcome.ACK_FAILED }
-        val safeTimeout = timeoutMs.coerceAtLeast(0L); val safePoll = pollMs.coerceIn(1L, 1000L)
-        val start = clockMs()
+        val safeTimeout = timeoutMs.coerceAtLeast(0L); val safePoll = pollMs.coerceIn(1L, 1000L); val start = clockMs()
         while (!isShutDown.get() && !Thread.currentThread().isInterrupted) {
-            if (WebRemoteProtocol.isSymlinkPath(ackPath) || Files.isSymbolicLink(ackPath)) return PasteAckOutcome.ACK_FAILED
+            val parent = try { ackPath.toAbsolutePath().parent } catch (_: Throwable) { null }
+            if (parent == null || WallpaperWeatherHelpers.isSymlinkOrJunction(parent) || hasUnsafeBridgeAncestor(ackPath, prep.trustedRoot)) return PasteAckOutcome.ACK_FAILED
             val attrs = readRegularAttrsNoFollow(ackPath)
             if (attrs != null) {
-                val parsed = readPasteAck(prep.file)
+                val parsed = readPasteAck(prep.file, prep.trustedRoot)
                 if (parsed != null && isMatchingPasteAck(
                         parsed, expectedNonce, prep.prevSeq, prep.deletedOld,
                         attrs.lastModifiedTime().toMillis(), prep.prevMtime, attrs.fileKey(), prep.prevFileKey
@@ -448,18 +452,18 @@ internal object RemoteApiHelpers {
         return ok.get()
     }
 
-    fun prepareScreenshotFiles(dir: File?, shotName: String, errName: String): ScreenshotPrep? {
-        val shotPath = resolveSafeBridgeChild(dir, shotName) ?: return null
-        val errPath = resolveSafeBridgeChild(dir, errName) ?: return null
+    fun prepareScreenshotFiles(dir: File?, shotName: String, errName: String, trustedRoot: Path? = null): ScreenshotPrep? {
+        val shotPath = resolveSafeBridgeChild(dir, shotName, trustedRoot) ?: return null
+        val errPath = resolveSafeBridgeChild(dir, errName, trustedRoot) ?: return null
         val delShot = try { Files.deleteIfExists(shotPath) } catch (_: Throwable) { false }
         val prevShotMtime = if (!delShot) readRegularAttrsNoFollow(shotPath)?.lastModifiedTime()?.toMillis() ?: -1L else -1L
         val delErr = try { Files.deleteIfExists(errPath) } catch (_: Throwable) { false }
         val prevErrMtime = if (!delErr) readRegularAttrsNoFollow(errPath)?.lastModifiedTime()?.toMillis() ?: -1L else -1L
-        return ScreenshotPrep(dir!!, shotPath.toFile(), errPath.toFile(), delShot, prevShotMtime, delErr, prevErrMtime)
+        return ScreenshotPrep(dir!!, shotPath.toFile(), errPath.toFile(), delShot, prevShotMtime, delErr, prevErrMtime, trustedRoot)
     }
 
-    fun readScreenshotError(file: File): String? {
-        val text = readSmallRegularUtf8(file) ?: return null
+    fun readScreenshotError(file: File, trustedRoot: Path? = null): String? {
+        val text = readSmallRegularUtf8(file, trustedRoot) ?: return null
         val obj = MiniJson.parseObject(text) ?: return "screenshot_failed"
         if (obj["ok"] == true) return null
         val rawErr = (obj["error"] as? String)?.trim().orEmpty()
@@ -471,9 +475,10 @@ internal object RemoteApiHelpers {
         }
     }
 
-    private fun readSmallRegularUtf8(file: File): String? = try {
-        val p = file.toPath()
-        val attrs = if (WebRemoteProtocol.isSymlinkPath(p) || Files.isSymbolicLink(p)) null else readRegularAttrsNoFollow(p)
+    private fun readSmallRegularUtf8(file: File, trustedRoot: Path? = null): String? = try {
+        val p = file.toPath(); val parent = p.toAbsolutePath().parent
+        val unsafe = parent == null || hasUnsafeBridgeAncestor(p, trustedRoot)
+        val attrs = if (unsafe) null else readRegularAttrsNoFollow(p)
         if (attrs == null || attrs.size() !in 1L..MAX_BRIDGE_META_BYTES) null else {
             val limit = MAX_BRIDGE_META_BYTES.toInt(); val buf = ByteArray(limit + 1); var total = 0
             Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS).use { inp ->

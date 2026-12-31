@@ -128,7 +128,11 @@ export class FakeDocumentFragment {
 
   appendChild(child) {
     if (child instanceof FakeDocumentFragment) {
-      for (const c of child._children.slice()) this.appendChild(c);
+      for (const c of child._children.slice()) {
+        if (c.parentNode) c.parentNode.removeChild(c);
+        c.parentNode = this;
+        this._children.push(c);
+      }
       return child;
     }
     if (child.parentNode) child.parentNode.removeChild(child);
@@ -176,7 +180,7 @@ export class FakeElement {
     };
     this._children = [];
     this.children = new FakeHTMLCollection(this._children);
-    this.disabled = false;
+    this._disabled = false;
     this.checked = false;
     this.open = attrs.open !== undefined;
     this.inert = false;
@@ -219,6 +223,15 @@ export class FakeElement {
       cur = p;
     }
     return false;
+  }
+
+  get disabled() { return this._disabled; }
+  set disabled(v) {
+    const next = !!v;
+    this._disabled = next;
+    if (next && this._doc && this._doc.activeElement === this) {
+      this._doc.activeElement = this._doc.body;
+    }
   }
 
   get className() { return this.classList.toString(); }
@@ -283,7 +296,11 @@ export class FakeElement {
 
   appendChild(child) {
     if (child instanceof FakeDocumentFragment) {
-      for (const c of child._children.slice()) this.appendChild(c);
+      for (const c of child._children.slice()) {
+        if (c.parentNode) c.parentNode.removeChild(c);
+        c.parentNode = this;
+        this._children.push(c);
+      }
       return child;
     }
     if (child.parentNode) child.parentNode.removeChild(child);
@@ -386,6 +403,7 @@ export class FakeElement {
     const evt = {
       type: 'click',
       target: this,
+      currentTarget: this,
       defaultPrevented: false,
       _stopped: false,
       _immStopped: false,
@@ -393,20 +411,43 @@ export class FakeElement {
       stopPropagation() { this._stopped = true; },
       stopImmediatePropagation() { this._immStopped = true; this._stopped = true; }
     };
-    const list = (this._listeners.get('click') || []).slice();
-    for (const item of list.filter(x => x.capture)) {
-      if (evt._immStopped) return;
-      await item.fn(evt);
-    }
-    if (evt._immStopped) return;
-    let ret;
-    if (typeof this.onclick === 'function') {
-      ret = await this.onclick(evt);
-    }
-    if (!evt._immStopped) {
-      for (const item of list.filter(x => !x.capture)) {
+    const pathNodes = [];
+    for (let cur = this; cur; cur = cur.parentNode) pathNodes.push(cur);
+    for (let i = pathNodes.length - 1; i >= 0; i--) {
+      if (evt._stopped) break;
+      const node = pathNodes[i];
+      evt.currentTarget = node;
+      const caps = (node._listeners && node._listeners.get('click') || []).filter(x => x.capture);
+      for (const item of caps) {
         if (evt._immStopped) break;
         await item.fn(evt);
+      }
+      if (evt._immStopped) break;
+    }
+    let ret;
+    if (!evt._immStopped && !evt._stopped) {
+      evt.currentTarget = this;
+      if (typeof this.onclick === 'function') ret = await this.onclick(evt);
+      const tgtBub = (this._listeners && this._listeners.get('click') || []).filter(x => !x.capture);
+      for (const item of tgtBub) {
+        if (evt._immStopped) break;
+        const r = await item.fn(evt);
+        if (ret === undefined && r !== undefined) ret = r;
+      }
+      for (let i = 1; i < pathNodes.length; i++) {
+        if (evt._stopped || evt._immStopped) break;
+        const anc = pathNodes[i];
+        evt.currentTarget = anc;
+        if (typeof anc.onclick === 'function') {
+          const r = await anc.onclick(evt);
+          if (ret === undefined && r !== undefined) ret = r;
+        }
+        const ancBub = (anc._listeners && anc._listeners.get('click') || []).filter(x => !x.capture);
+        for (const item of ancBub) {
+          if (evt._immStopped) break;
+          const r = await item.fn(evt);
+          if (ret === undefined && r !== undefined) ret = r;
+        }
       }
     }
     return ret;
@@ -466,13 +507,13 @@ function buildHtmlTemplate(htmlSource) {
     const between = bodyHtml.slice(lastIdx, m.index);
     if (between && stack.length > 1) {
       const top = stack[stack.length - 1];
-      const decoded = between.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ');
+      const decoded = between.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&#160;|&nbsp;/g, ' ');
       if (top.tag === 'pre') {
         top.text += decoded;
       } else {
-        const trimmed = decoded.replace(/\s+/g, ' ').trim();
-        if (trimmed && top.children.length === 0) {
-          top.text = top.text ? (top.text + ' ' + trimmed) : trimmed;
+        const collapsed = decoded.replace(/\s+/g, ' ');
+        if (collapsed.trim() && top.children.length === 0) {
+          top.text = top.text ? (top.text + collapsed) : collapsed;
         }
       }
     }
@@ -650,7 +691,7 @@ export function makeBlobResponse(status, bytes, type = 'image/png') {
 export function sampleValidStatus(overrides = {}) {
   return Object.assign({
     ok: true,
-    version: '3.2.1',
+    version: '3.2.2',
     bridgeAvailable: true,
     nightActive: false,
     nightLabel: 'Авто (22:00–07:00)',
@@ -663,7 +704,7 @@ export function sampleValidStatus(overrides = {}) {
     volume: { level: 9, max: 15, muted: false },
     telemetry: {
       ssid: 'Home5G',
-      ip: '192.168.1.50',
+      ip: '192.168.50.50',
       rssi: -52,
       linkSpeedMbps: 433,
       socTempC: 54.3,
@@ -922,6 +963,7 @@ export function createHarness(htmlSource, scriptSource, opts = {}) {
     return mql;
   };
   windowObj.matchMedia = matchMediaFn;
+  if (opts.location) windowObj.location = opts.location;
 
   const sandbox = {
     window: windowObj,
@@ -932,6 +974,11 @@ export function createHarness(htmlSource, scriptSource, opts = {}) {
     ...(opts.location ? { location: opts.location } : {}),
     ...(opts.disableSegmenter ? { Intl: {} } : {}),
     ...(opts.XMLHttpRequest ? { XMLHttpRequest: opts.XMLHttpRequest } : {}),
+    ...(opts.BroadcastChannel ? { BroadcastChannel: opts.BroadcastChannel } : {}),
+    ...(opts.requestAnimationFrame ? {
+      requestAnimationFrame: opts.requestAnimationFrame,
+      cancelAnimationFrame: opts.cancelAnimationFrame || (() => {})
+    } : {}),
     matchMedia: matchMediaFn,
     fetch: fetchImpl,
     AbortController: globalThis.AbortController,

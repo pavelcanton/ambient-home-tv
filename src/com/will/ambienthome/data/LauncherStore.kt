@@ -2,28 +2,12 @@ package com.will.ambienthome.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.will.ambienthome.model.AmbientClockStyle
-import com.will.ambienthome.model.AppearanceState
-import com.will.ambienthome.model.AppsLayoutState
-import com.will.ambienthome.model.BackupSchemaCodec
-import com.will.ambienthome.model.BootAutoLaunch
-import com.will.ambienthome.model.BootAutoLaunchConfig
-import com.will.ambienthome.model.CustomShortcuts
-import com.will.ambienthome.model.FeatureState
-import com.will.ambienthome.model.HomeMode
-import com.will.ambienthome.model.LauncherState
-import com.will.ambienthome.model.NightConfig
-import com.will.ambienthome.model.NightMode
-import com.will.ambienthome.model.WallpaperSource
-import com.will.ambienthome.model.WeatherConfig
-import com.will.ambienthome.model.WebRemoteConfig
-import com.will.ambienthome.model.WolTarget
-import com.will.ambienthome.model.sanitizeAndTruncateText
+import com.will.ambienthome.model.*
 import java.security.SecureRandom
 import java.util.WeakHashMap
 
 /**
- * Единое атомарное хранилище состояния Ambient Home 3.2.1 поверх SharedPreferences.
+ * Единое атомарное хранилище состояния Ambient Home 3.2.2 поверх SharedPreferences.
  * Владеет RAM-буфером индексов обоев на каждый WallpaperSource (без EnumMap и лишних записей на флеш)
  * и сохраняет 100% обратную совместимость ключей с v2.0.x–v2.1.1 при обновлении.
  */
@@ -129,32 +113,66 @@ class LauncherStore private constructor(
     internal fun replaceStateIfChanged(
         resolveCandidate: (LauncherState) -> LauncherState?,
         beforeCommit: ((LauncherState) -> Boolean)? = null,
-        syncCommit: Boolean = false
-    ): Triple<Int, LauncherState, LauncherState> = synchronized(MUTATION_LOCK) {
+        syncCommit: Boolean = false,
+        stageBeforeCommit: ((LauncherState) -> ((LauncherState, Boolean) -> Boolean)?)? = null
+    ): Triple<Int, LauncherState, LauncherState> {
+        val snapBefore = readState()
+        val initDecoded = resolveCandidate(snapBefore) ?: return Triple(-1, snapBefore, snapBefore)
+        if (canonicalMergeCandidate(initDecoded, snapBefore) == snapBefore) return Triple(0, snapBefore, snapBefore)
+        val finalizeStage: ((LauncherState, Boolean) -> Boolean)? = when {
+            stageBeforeCommit != null -> stageBeforeCommit(snapBefore) ?: return Triple(-2, snapBefore, snapBefore)
+            beforeCommit != null -> if (!beforeCommit(snapBefore)) return Triple(-2, snapBefore, snapBefore) else null
+            else -> null
+        }
+        var stageSettled = false
         lateinit var current: LauncherState
-        var status = 1
-        var ap: AppearanceState? = null; var ly: AppsLayoutState? = null; var ft: FeatureState? = null
-        synchronized(STORE_LOCK) {
-            current = LauncherState(readAppearance(), readLayout(), readFeatures())
-            val decoded = resolveCandidate(current)
-            if (decoded == null) { status = -1; return@synchronized }
-            val normAp = normalizeAppearance(decoded.appearance); val normLy = normalizeLayout(decoded.layout); val normFt = normalizeFeatures(decoded.features)
-            val fullWp = LinkedHashMap<WallpaperSource, Int>(WallpaperSource.entries.size)
-            for (src in WallpaperSource.entries) fullWp[src] = (normAp.wallpaperIndices[src] ?: current.appearance.wallpaperIndices[src] ?: 0).coerceAtLeast(0)
-            if (LauncherState(normAp.copy(wallpaperIndices = fullWp), normLy, normFt) == current) { status = 0; return@synchronized }
-            ap = normAp; ly = normLy; ft = normFt
+        try {
+            return synchronized(MUTATION_LOCK) {
+                var status = 1
+                var ap: AppearanceState? = null; var ly: AppsLayoutState? = null; var ft: FeatureState? = null
+                synchronized(STORE_LOCK) {
+                    current = LauncherState(readAppearance(), readLayout(), readFeatures())
+                    val decoded = resolveCandidate(current)
+                    if (decoded == null) { status = -1; return@synchronized }
+                    val merged = canonicalMergeCandidate(decoded, current)
+                    if (merged == current) { status = 0; return@synchronized }
+                    ap = merged.appearance; ly = merged.layout; ft = merged.features
+                }
+                if (status != 1) {
+                    stageSettled = true; finalizeStage?.invoke(current, false)
+                    return@synchronized Triple(status, current, current)
+                }
+                if (syncCommit) {
+                    if (finalizeStage != null && !finalizeStage(current, true)) {
+                        stageSettled = true
+                        return@synchronized Triple(-2, current, current)
+                    }
+                    val edit = synchronized(STORE_LOCK) { editAll(ap!!, ly!!, ft!!) }
+                    if (!edit.commit()) {
+                        stageSettled = true; finalizeStage?.invoke(current, false)
+                        return@synchronized Triple(-3, current, current)
+                    }
+                    stageSettled = true
+                    val after = synchronized(STORE_LOCK) { syncRamWallpaperIndices(ap!!); LauncherState(readAppearance(), ly!!, ft!!) }
+                    Triple(1, current, after)
+                } else {
+                    val after = synchronized(STORE_LOCK) { editAll(ap!!, ly!!, ft!!).apply(); syncRamWallpaperIndices(ap!!); LauncherState(readAppearance(), ly!!, ft!!) }
+                    stageSettled = true; finalizeStage?.invoke(current, true)
+                    Triple(1, current, after)
+                }
+            }
+        } finally {
+            if (!stageSettled) try { finalizeStage?.invoke(snapBefore, false) } catch (_: Throwable) {}
         }
-        if (status != 1) return@synchronized Triple(status, current, current)
-        if (beforeCommit != null && !beforeCommit(current)) return@synchronized Triple(-2, current, current)
-        if (syncCommit) {
-            val edit = synchronized(STORE_LOCK) { editAll(ap!!, ly!!, ft!!) }
-            if (!edit.commit()) return@synchronized Triple(-2, current, current)
-            val after = synchronized(STORE_LOCK) { syncRamWallpaperIndices(ap!!); LauncherState(readAppearance(), ly!!, ft!!) }
-            Triple(1, current, after)
-        } else {
-            val after = synchronized(STORE_LOCK) { editAll(ap!!, ly!!, ft!!).apply(); syncRamWallpaperIndices(ap!!); LauncherState(readAppearance(), ly!!, ft!!) }
-            Triple(1, current, after)
+    }
+
+    private fun canonicalMergeCandidate(decoded: LauncherState, base: LauncherState): LauncherState {
+        val normAp = normalizeAppearance(decoded.appearance)
+        val fullWp = LinkedHashMap<WallpaperSource, Int>(WallpaperSource.entries.size)
+        for (src in WallpaperSource.entries) {
+            fullWp[src] = (normAp.wallpaperIndices[src] ?: base.appearance.wallpaperIndices[src] ?: 0).coerceAtLeast(0)
         }
+        return LauncherState(normAp.copy(wallpaperIndices = fullWp), normalizeLayout(decoded.layout), normalizeFeatures(decoded.features))
     }
 
     fun wallpaperIndexFor(source: WallpaperSource): Int = synchronized(STORE_LOCK) {
@@ -227,7 +245,10 @@ class LauncherStore private constructor(
                 mode = NightMode.fromCode(safeGetInt(sp, KEY_NIGHT_MODE, NightMode.AUTO.code)),
                 startHour = safeGetInt(sp, KEY_NIGHT_START, NightConfig.DEFAULT_START_HOUR),
                 endHour = safeGetInt(sp, KEY_NIGHT_END, NightConfig.DEFAULT_END_HOUR),
-                nightDimPercent = safeGetInt(sp, KEY_NIGHT_DIM, NightConfig.DEFAULT_NIGHT_DIM)
+                nightDimPercent = safeGetInt(sp, KEY_NIGHT_DIM, NightConfig.DEFAULT_NIGHT_DIM),
+                useSunSchedule = safeGetBoolean(sp, KEY_NIGHT_USE_SUN, false),
+                sunriseMin = safeGetInt(sp, KEY_NIGHT_SUNRISE_MIN, NightConfig.UNSET_SOLAR_MIN),
+                sunsetMin = safeGetInt(sp, KEY_NIGHT_SUNSET_MIN, NightConfig.UNSET_SOLAR_MIN)
             ),
             sleepHdmiOff = safeGetBoolean(sp, KEY_SLEEP_HDMI_OFF, true),
             weather = WeatherConfig(
@@ -331,17 +352,16 @@ class LauncherStore private constructor(
         val rawBootPkg = sanitizePackageName(f.bootAutoLaunch.packageName).orEmpty()
         val isSelfBoot = BootAutoLaunch.isSelfPackage(rawBootPkg)
         val finalBootPkg = if (isSelfBoot) "" else rawBootPkg
+        val validSolar = f.night.sunriseMin in 0..1439 && f.night.sunsetMin in 0..1439 && f.night.sunriseMin != f.night.sunsetMin
         return f.copy(
             night = f.night.copy(
                 startHour = f.night.startHour.coerceIn(0, 23),
                 endHour = f.night.endHour.coerceIn(0, 23),
-                nightDimPercent = f.night.nightDimPercent.coerceIn(30, 82)
+                nightDimPercent = f.night.nightDimPercent.coerceIn(30, 82),
+                sunriseMin = if (validSolar) f.night.sunriseMin else NightConfig.UNSET_SOLAR_MIN,
+                sunsetMin = if (validSolar) f.night.sunsetMin else NightConfig.UNSET_SOLAR_MIN
             ),
-            weather = if (validCoords) {
-                WeatherConfig(cleanCity, f.weather.latitude, f.weather.longitude)
-            } else {
-                WeatherConfig()
-            },
+            weather = if (validCoords) WeatherConfig(cleanCity, f.weather.latitude, f.weather.longitude) else WeatherConfig(),
             bootAutoLaunch = f.bootAutoLaunch.copy(
                 enabled = if (finalBootPkg.isEmpty()) false else f.bootAutoLaunch.enabled,
                 packageName = finalBootPkg,
@@ -430,6 +450,9 @@ class LauncherStore private constructor(
             .putInt(KEY_NIGHT_START, f.night.startHour)
             .putInt(KEY_NIGHT_END, f.night.endHour)
             .putInt(KEY_NIGHT_DIM, f.night.nightDimPercent)
+            .putBoolean(KEY_NIGHT_USE_SUN, f.night.useSunSchedule)
+            .putInt(KEY_NIGHT_SUNRISE_MIN, f.night.sunriseMin)
+            .putInt(KEY_NIGHT_SUNSET_MIN, f.night.sunsetMin)
             .putBoolean(KEY_SLEEP_HDMI_OFF, f.sleepHdmiOff)
             .putBoolean(KEY_BOOT_ENABLED, f.bootAutoLaunch.enabled)
             .putString(KEY_BOOT_PKG, f.bootAutoLaunch.packageName)
@@ -478,61 +501,28 @@ class LauncherStore private constructor(
         edit.apply()
     }
 
-    private fun safeGetInt(prefs: SharedPreferences, key: String, def: Int): Int = try {
-        prefs.getInt(key, def)
-    } catch (_: ClassCastException) {
-        def
-    }
-
-    private fun safeGetBoolean(prefs: SharedPreferences, key: String, def: Boolean): Boolean = try {
-        prefs.getBoolean(key, def)
-    } catch (_: ClassCastException) {
-        def
-    }
-
-    private fun safeGetString(prefs: SharedPreferences, key: String, def: String? = null): String? = try {
-        prefs.getString(key, def)
-    } catch (_: ClassCastException) {
-        def
-    }
+    private fun safeGetInt(prefs: SharedPreferences, key: String, def: Int): Int = try { prefs.getInt(key, def) } catch (_: ClassCastException) { def }
+    private fun safeGetBoolean(prefs: SharedPreferences, key: String, def: Boolean): Boolean = try { prefs.getBoolean(key, def) } catch (_: ClassCastException) { def }
+    private fun safeGetString(prefs: SharedPreferences, key: String, def: String? = null): String? = try { prefs.getString(key, def) } catch (_: ClassCastException) { def }
 
     companion object {
-        private const val FILE_NAME = "ambient_home_v2"
-        private const val LEGACY_FILE_NAME = "home"
-        private const val KEY_MIGRATED = "migrated_v2"
-        private const val KEY_ORPHAN_ROTATE_NOW = "rotate_now"
-        private const val KEY_MODE = "mode"
-        private const val KEY_WP_SOURCE = "wp_source"
-        private const val KEY_WP_INDEX = "wp_index"
-        private const val KEY_WP_INDEX_PREFIX = "wp_index_"
-        private const val KEY_WP_INTERVAL = "wp_interval"
-        private const val KEY_DIM = "dim"
-        private const val KEY_CLOCK = "clock"
-        private const val KEY_AMBIENT_TIMEOUT = "ambient_timeout"
-        private const val KEY_CLOCK_STYLE = "clock_style"
-        private const val KEY_WP_LOCKED = "wp_locked"
-        private const val KEY_DOCK_PINNED_ONLY = "dock_pinned_only"
-        private const val SELF_PACKAGE = "com.will.ambienthome"
-        private const val KEY_DOCK_ORDER = "dock_order"
-        private const val KEY_PINNED = "pinned_order"
-        private const val KEY_HIDDEN = "hidden_pkgs"
-        private const val KEY_NIGHT_MODE = "night_mode"
-        private const val KEY_NIGHT_START = "night_start_hour"
-        private const val KEY_NIGHT_END = "night_end_hour"
-        private const val KEY_NIGHT_DIM = "night_dim"
-        private const val KEY_SLEEP_HDMI_OFF = "sleep_hdmi_off"
-        private const val KEY_WEATHER_CITY = "weather_city"
-        private const val KEY_WEATHER_LAT = "weather_lat"
-        private const val KEY_WEATHER_LON = "weather_lon"
-        private const val KEY_BOOT_ENABLED = "boot_launch_enabled"
-        private const val KEY_BOOT_PKG = "boot_launch_pkg"
-        private const val KEY_BOOT_LAST_ID = "boot_last_id"
-        private const val KEY_WOL_NAME = "wol_name"
-        private const val KEY_WOL_MAC = "wol_mac"
-        private const val KEY_WOL_BCAST = "wol_bcast"
-        private const val KEY_WEB_ENABLED = "web_remote_enabled"
-        private const val KEY_WEB_PORT = "web_remote_port"
-        private const val KEY_WEB_PIN = "web_remote_pin"
+        private const val FILE_NAME = "ambient_home_v2"; private const val LEGACY_FILE_NAME = "home"
+        private const val KEY_MIGRATED = "migrated_v2"; private const val KEY_ORPHAN_ROTATE_NOW = "rotate_now"
+        private const val KEY_MODE = "mode"; private const val KEY_WP_SOURCE = "wp_source"
+        private const val KEY_WP_INDEX = "wp_index"; private const val KEY_WP_INDEX_PREFIX = "wp_index_"
+        private const val KEY_WP_INTERVAL = "wp_interval"; private const val KEY_DIM = "dim"
+        private const val KEY_CLOCK = "clock"; private const val KEY_AMBIENT_TIMEOUT = "ambient_timeout"
+        private const val KEY_CLOCK_STYLE = "clock_style"; private const val KEY_WP_LOCKED = "wp_locked"
+        private const val KEY_DOCK_PINNED_ONLY = "dock_pinned_only"; private const val SELF_PACKAGE = "com.will.ambienthome"
+        private const val KEY_DOCK_ORDER = "dock_order"; private const val KEY_PINNED = "pinned_order"; private const val KEY_HIDDEN = "hidden_pkgs"
+        private const val KEY_NIGHT_MODE = "night_mode"; private const val KEY_NIGHT_START = "night_start_hour"
+        private const val KEY_NIGHT_END = "night_end_hour"; private const val KEY_NIGHT_DIM = "night_dim"
+        private const val KEY_NIGHT_USE_SUN = "night_use_sun"; private const val KEY_NIGHT_SUNRISE_MIN = "night_sunrise_min"
+        private const val KEY_NIGHT_SUNSET_MIN = "night_sunset_min"; private const val KEY_SLEEP_HDMI_OFF = "sleep_hdmi_off"
+        private const val KEY_WEATHER_CITY = "weather_city"; private const val KEY_WEATHER_LAT = "weather_lat"; private const val KEY_WEATHER_LON = "weather_lon"
+        private const val KEY_BOOT_ENABLED = "boot_launch_enabled"; private const val KEY_BOOT_PKG = "boot_launch_pkg"; private const val KEY_BOOT_LAST_ID = "boot_last_id"
+        private const val KEY_WOL_NAME = "wol_name"; private const val KEY_WOL_MAC = "wol_mac"; private const val KEY_WOL_BCAST = "wol_bcast"
+        private const val KEY_WEB_ENABLED = "web_remote_enabled"; private const val KEY_WEB_PORT = "web_remote_port"; private const val KEY_WEB_PIN = "web_remote_pin"
 
         private class WpIndexCache {
             val ram = IntArray(WallpaperSource.entries.size)

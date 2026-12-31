@@ -117,13 +117,9 @@ object WebRemoteIcons {
     }
 
     internal fun buildIcoWrappingPng(pngBytes: ByteArray, size: Int): ByteArray {
-        require(pngBytes.size >= 24 && PNG_SIGNATURE.indices.all { pngBytes[it] == PNG_SIGNATURE[it] }) {
-            "ICO payload must start with PNG signature"
+        require(ImageContainerValidator.isValidPngStructure(pngBytes)) {
+            "ICO payload must be a structurally valid PNG"
         }
-        require(
-            pngBytes[12] == 'I'.code.toByte() && pngBytes[13] == 'H'.code.toByte() &&
-                pngBytes[14] == 'D'.code.toByte() && pngBytes[15] == 'R'.code.toByte()
-        ) { "ICO PNG payload missing IHDR chunk" }
         val ihdrW = readIntBe(pngBytes, 16)
         val ihdrH = readIntBe(pngBytes, 20)
         require(ihdrW in 1..256 && ihdrH in 1..256) {
@@ -132,11 +128,22 @@ object WebRemoteIcons {
         require(size in 1..256 && size == ihdrW && size == ihdrH) {
             "ICO size=$size does not match PNG IHDR ${ihdrW}x$ihdrH"
         }
+        val bitDepth = pngBytes[24].toInt() and 0xFF
+        val colorType = pngBytes[25].toInt() and 0xFF
+        val bpp = when (colorType) {
+            0, 3 -> bitDepth
+            2 -> bitDepth * 3
+            4 -> bitDepth * 2
+            6 -> bitDepth * 4
+            else -> throw IllegalArgumentException("Unsupported PNG colorType=$colorType")
+        }
         val out = ByteArray(22 + pngBytes.size)
         out[2] = 1; out[4] = 1
         out[6] = (if (ihdrW == 256) 0 else ihdrW).toByte()
         out[7] = (if (ihdrH == 256) 0 else ihdrH).toByte()
-        out[10] = 1; out[12] = 24
+        out[10] = 1
+        out[12] = (bpp and 0xFF).toByte()
+        out[13] = ((bpp ushr 8) and 0xFF).toByte()
         putIntLe(out, 14, pngBytes.size)
         putIntLe(out, 18, 22)
         pngBytes.copyInto(out, 22)

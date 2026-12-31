@@ -192,6 +192,21 @@ object DataServicesHardTest {
                 "CC7-BUG-015" -> testCc7Bug015SystemStatusVpnFallbackRetainsWifiCaps()
                 "CC7-PROTO-003" -> testCc7Proto003TorrServeNullCacheWrapHostLfAndUptimeStrict()
                 "CC7-BUG-014" -> testCc7Bug014ExactAlarmRevokeRescheduleTickAndNotify()
+                "CC7P42_BUG_013" -> testCc7P42Bug013WeatherSlowRtcMonotonicPastMidpoint()
+                "CC7P42_MATH_001" -> testCc7P42Math001WeatherLaggingSkewMonotonicOracle()
+                "CC7P42_PROTO_009" -> testCc7P42Proto009IsoOffsetStrict18HourBounds()
+                "CC7P42_CONCURRENCY_005" -> testCc7P42Concurrency005HttpPumpPermitLifetimeAndJdkAbort()
+                "CC7P42_CONCURRENCY_031" -> testCc7P42Concurrency031DeadlineQueueCurBufAndImmediateAbort()
+                "CC7P42_CONCURRENCY_032" -> testCc7P42Concurrency032AsyncDisconnectWatchdogIsolation()
+                "CC7P42_BUG_053" -> testCc7P42Bug053ClosedTrackedSslSocketUsesDeadlinePump()
+                "CC7P42_BUG_061" -> testCc7P42Bug061TrackedSslSoTimeoutCappedByReadTimeout()
+                "CC7P42_SEC_030" -> testCc7P42Sec030PostDnsSsrfGuardOnOutboundHttps()
+                "CC7P42_CONCURRENCY_034" -> testCc7P42Concurrency034WeatherConcurrentMultiCityIsolation()
+                "CC7P42_LEGAL_003" -> testCc7P42Legal003WeatherClientOpenMeteoAttributionConstants()
+                "CC7P42_CONCURRENCY_035" -> testCc7P42Concurrency035AudioDeviceObserverLifecycleLockAndRollback()
+                "CC7P42_SEC_028" -> testCc7P42Sec028SleepTimerDispatchFifoExceptionShield()
+                "CC7P42_BUG_017" -> testCc7P42Bug017MediaSessionCandidateValidatedBeforeDetachingCurrent()
+                "CC7P42_BUG_020" -> testCc7P42Bug020MediaSessionLongAndroidPackageNamesPreserved()
                 else -> {
                     System.err.println("Unknown --only ID for DataServicesHardTest: $onlyId")
                     System.exit(2)
@@ -247,6 +262,21 @@ object DataServicesHardTest {
         testCc7Bug015SystemStatusVpnFallbackRetainsWifiCaps()
         testCc7Proto003TorrServeNullCacheWrapHostLfAndUptimeStrict()
         testCc7Bug014ExactAlarmRevokeRescheduleTickAndNotify()
+        testCc7P42Bug013WeatherSlowRtcMonotonicPastMidpoint()
+        testCc7P42Math001WeatherLaggingSkewMonotonicOracle()
+        testCc7P42Proto009IsoOffsetStrict18HourBounds()
+        testCc7P42Concurrency005HttpPumpPermitLifetimeAndJdkAbort()
+        testCc7P42Concurrency031DeadlineQueueCurBufAndImmediateAbort()
+        testCc7P42Concurrency032AsyncDisconnectWatchdogIsolation()
+        testCc7P42Bug053ClosedTrackedSslSocketUsesDeadlinePump()
+        testCc7P42Bug061TrackedSslSoTimeoutCappedByReadTimeout()
+        testCc7P42Sec030PostDnsSsrfGuardOnOutboundHttps()
+        testCc7P42Concurrency034WeatherConcurrentMultiCityIsolation()
+        testCc7P42Legal003WeatherClientOpenMeteoAttributionConstants()
+        testCc7P42Concurrency035AudioDeviceObserverLifecycleLockAndRollback()
+        testCc7P42Sec028SleepTimerDispatchFifoExceptionShield()
+        testCc7P42Bug017MediaSessionCandidateValidatedBeforeDetachingCurrent()
+        testCc7P42Bug020MediaSessionLongAndroidPackageNamesPreserved()
 
         println("DataServicesHardTest: passed=$passed failed=$failed")
         if (failed > 0) System.exit(1)
@@ -4596,12 +4626,12 @@ object DataServicesHardTest {
             listOf(2), ranked)
 
         // 2. selectNowPlayingFromSnapshots sanitizes packageName against control/BiDi/oversized leaks
-        val dirtyPkg = "\u202Ecom.evil." + "a".repeat(80) + "\u0000"
+        val dirtyPkg = "\u202Ecom.evil." + "a".repeat(280) + "\u0000"
         val np = MediaSessionBridge.selectNowPlayingFromSnapshots(
             listOf(MediaSessionBridge.SessionSnapshot(dirtyPkg, PlaybackState.STATE_PLAYING, "Track", "Artist", null))
         ) { it }
-        check("[BUG-013] selectNowPlayingFromSnapshots sanitizes packageName (no control/BiDi, len <= 64, got=${np?.packageName})",
-            np != null && np.packageName.length <= 64 && !np.packageName.contains('\u202E') && !np.packageName.contains('\u0000'))
+        check("[BUG-013] selectNowPlayingFromSnapshots sanitizes packageName (no control/BiDi, len <= 256, got=${np?.packageName})",
+            np != null && np.packageName.length <= 256 && !np.packageName.contains('\u202E') && !np.packageName.contains('\u0000'))
 
         // 3. dispatchRankedMediaAction iterates ranked candidates on transport failure before global key fallback!
         val dispM = dshFindMethod(MediaSessionBridge.Companion::class.java, "dispatchRankedMediaAction", 5)
@@ -4957,5 +4987,739 @@ object DataServicesHardTest {
             SleepTimerController.bootIdHook = origBoot
             tmpDir.deleteRecursively()
         }
+    }
+
+    private fun testCc7P42Bug013WeatherSlowRtcMonotonicPastMidpoint() {
+        val origTz = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            WeatherTimeCodec.clearMetaCacheForTest()
+            val json = """
+            {
+              "timezone": "UTC",
+              "utc_offset_seconds": 0,
+              "current": {"time": "2026-12-27T00:15", "temperature_2m": -4.0, "weather_code": 0},
+              "hourly": {
+                "time": ["2026-12-27T00:00", "2026-12-27T03:00", "2026-12-27T06:00", "2026-12-27T09:00"],
+                "temperature_2m": [-4.0, -5.0, -6.0, -7.0],
+                "weather_code": [0, 0, 0, 0]
+              },
+              "daily": {
+                "time": ["2026-12-26", "2026-12-27", "2026-12-28"],
+                "temperature_2m_min": [-10.0, -11.0, -12.0],
+                "temperature_2m_max": [-2.0, -3.0, -4.0],
+                "weather_code": [0, 0, 0]
+              }
+            }
+            """.trimIndent()
+            val baseMs = Instant.parse("2026-12-27T00:15:00Z").toEpochMilli()
+            val fetchedSlowRtc = baseMs - 3L * 3_600_000L // 2026-12-26T21:15Z (3h behind across midnight!)
+            val snap = WeatherClient.parseForecastJson(json, "UTC City", fetchedSlowRtc)!!
+
+            // At +89m, +90m (exact midpoint!), and +120m (past midpoint, raw RTC = 2026-12-26T23:15Z < baseMs!),
+            // day labels MUST NEVER regress back to 2026-12-26 (yesterday)!
+            val s89 = WeatherTimeCodec.resolveDynamicSnapshot(snap, fetchedSlowRtc + 89L * 60_000L)
+            val s90 = WeatherTimeCodec.resolveDynamicSnapshot(snap, fetchedSlowRtc + 90L * 60_000L)
+            val s120 = WeatherTimeCodec.resolveDynamicSnapshot(snap, fetchedSlowRtc + 120L * 60_000L)
+            checkEq("[BUG-013] +89m excludes yesterday 2026-12-26 (daily.size == 2)", 2, s89.daily.size)
+            checkEq("[BUG-013] +90m midpoint does NOT regress to yesterday (daily.size == 2)", 2, s90.daily.size)
+            checkEq("[BUG-013] +120m past midpoint does NOT regress to yesterday (daily.size == 2)", 2, s120.daily.size)
+            checkEq("[BUG-013] +120m hourly advances to 03:00 (>= base + 2h)", "03:00", s120.hourly.firstOrNull()?.hourLabel)
+
+            // Once NTP jumps clock forward to real 2026-12-27T03:30Z (>= baseMs), raw nowEpochMs is adopted!
+            val sNtp = WeatherTimeCodec.resolveDynamicSnapshot(snap, Instant.parse("2026-12-27T03:30:00Z").toEpochMilli())
+            checkEq("[BUG-013] post-NTP jump adopts real 03:30Z (hourly starts at 03:00)", "03:00", sNtp.hourly.firstOrNull()?.hourLabel)
+        } finally {
+            WeatherTimeCodec.clearMetaCacheForTest()
+            TimeZone.setDefault(origTz)
+        }
+    }
+
+    private fun testCc7P42Math001WeatherLaggingSkewMonotonicOracle() {
+        WeatherTimeCodec.clearMetaCacheForTest()
+        try {
+            val effM = WeatherTimeCodec::class.java.declaredMethods.firstOrNull {
+                it.name.startsWith("resolveEffectiveNowMs") && it.parameterCount == 3
+            }?.apply { isAccessible = true }
+            check("[MATH-001] WeatherTimeCodec exposes resolveEffectiveNowMs(meta, fetchedAtMs, nowEpochMs)", effM != null)
+            if (effM == null) return
+
+            val baseMs = Instant.parse("2026-12-27T01:00:00Z").toEpochMilli()
+            val fetchedLag3h = baseMs - 3L * 3_600_000L
+            val json = """
+            {
+              "timezone": "UTC",
+              "utc_offset_seconds": 0,
+              "current": {"time": "2026-12-27T01:00", "temperature_2m": 1.0, "weather_code": 0}
+            }
+            """.trimIndent()
+            val snap = WeatherClient.parseForecastJson(json, "Test", fetchedLag3h)!!
+            val metaM = WeatherTimeCodec::class.java.declaredMethods.firstOrNull {
+                it.name.startsWith("lookupMeta") && it.parameterCount == 1
+            }?.apply { isAccessible = true }
+            val meta = metaM?.invoke(WeatherTimeCodec, snap)
+            check("[MATH-001] lookupMeta found meta", meta != null)
+            if (meta == null) return
+
+            var prevEff = Long.MIN_VALUE
+            for (mins in intArrayOf(0, 60, 89, 90, 91, 120, 170)) {
+                val nowRtc = fetchedLag3h + mins * 60_000L
+                val eff = effM.invoke(WeatherTimeCodec, meta, fetchedLag3h, nowRtc) as Long
+                val expected = baseMs + mins * 60_000L
+                checkEq("[MATH-001] +${mins}m effectiveNow == base + ${mins}m", expected, eff)
+                check("[MATH-001] +${mins}m strictly monotonic ($eff >= $prevEff)", eff >= prevEff)
+                prevEff = eff
+            }
+            // Forward NTP jump to base + 4h adopts raw nowEpochMs!
+            val ntp4h = baseMs + 4L * 3_600_000L
+            val effNtp = effM.invoke(WeatherTimeCodec, meta, fetchedLag3h, ntp4h) as Long
+            checkEq("[MATH-001] NTP jump to base+4h adopts raw nowEpochMs", ntp4h, effNtp)
+        } finally {
+            WeatherTimeCodec.clearMetaCacheForTest()
+        }
+    }
+
+    private fun testCc7P42Proto009IsoOffsetStrict18HourBounds() {
+        for (bad in listOf(
+            "2026-12-26T12:00+18:01",
+            "2026-12-26T12:00-18:01",
+            "2026-12-26T12:00-19:30",
+            "2026-12-26T12:00+23:59"
+        )) {
+            checkEq("[PROTO-009] extractIsoTime rejects '$bad'", "", WeatherTimeCodec.extractIsoTime(bad))
+            checkEq("[PROTO-009] extractIsoDate rejects '$bad'", "", WeatherTimeCodec.extractIsoDate(bad))
+            checkEq("[PROTO-009] parseCityEpochMs rejects '$bad'", null, WeatherTimeCodec.parseCityEpochMs(bad, ZoneOffset.UTC, null))
+        }
+        for (good in listOf(
+            "2026-12-26T12:34Z",
+            "2026-12-26T12:34+18:00",
+            "2026-12-26T12:34-18:00",
+            "2026-12-26T12:34+05:30"
+        )) {
+            checkEq("[PROTO-009] extractIsoTime accepts '$good'", "12:34", WeatherTimeCodec.extractIsoTime(good))
+            checkEq("[PROTO-009] extractIsoDate accepts '$good'", "2026-12-26", WeatherTimeCodec.extractIsoDate(good))
+            check("[PROTO-009] parseCityEpochMs accepts '$good'", WeatherTimeCodec.parseCityEpochMs(good, ZoneOffset.UTC, null) != null)
+        }
+    }
+
+    private fun testCc7P42Concurrency005HttpPumpPermitLifetimeAndJdkAbort() {
+        val hdsCls = Class.forName("com.will.ambienthome.model.HttpDeadlineSupport")
+        val semField = hdsCls.getDeclaredField("ACTIVE_PUMPS").apply { isAccessible = true }
+        val sem = semField.get(null) as java.util.concurrent.Semaphore
+        val guardCls = Class.forName("com.will.ambienthome.model.HttpDeadlineSupport\$HttpDeadlineGuardCore")
+        val guardCtor = guardCls.getDeclaredConstructor(HttpURLConnection::class.java, Long::class.javaPrimitiveType).apply { isAccessible = true }
+        val wrapM = guardCls.getDeclaredMethod("wrapStream", InputStream::class.java).apply { isAccessible = true }
+        val closeM = guardCls.getDeclaredMethod("close").apply { isAccessible = true }
+
+        // 1. Closing a stream whose non-interruptible raw.read() is still blocked MUST NOT release ACTIVE_PUMPS permit
+        // until the pump worker actually exits raw.read()!
+        val inRead = CountDownLatch(1)
+        val unblockRead = CountDownLatch(1)
+        val pumpFinished = CountDownLatch(1)
+        val permitsBefore = sem.availablePermits()
+        val guard = guardCtor.newInstance(makeStubHttpConn(), 5_000L)
+        val raw = object : InputStream() {
+            override fun read(): Int = -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                inRead.countDown()
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                while (unblockRead.count > 0 && System.nanoTime() < deadline) {
+                    try { unblockRead.await(50, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { /* ignore like blocking socket */ }
+                }
+                return -1
+            }
+            override fun close() {
+                // Only count down once raw.close() finishes on pump exit
+            }
+        }
+        try {
+            val wrapped = wrapM.invoke(guard, raw) as InputStream
+            check("[CONCURRENCY-005] pump entered non-interruptible read", inRead.await(2, TimeUnit.SECONDS))
+            wrapped.close()
+            closeM.invoke(guard)
+            Thread.sleep(40L)
+            val permitsWhileBlocked = sem.availablePermits()
+            checkEq("[CONCURRENCY-005] ACTIVE_PUMPS permit stays held while pump thread is still inside raw.read()",
+                permitsBefore - 1, permitsWhileBlocked)
+        } finally {
+            unblockRead.countDown()
+            pumpFinished.countDown()
+        }
+        val deadlineRestore = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (sem.availablePermits() < permitsBefore && System.nanoTime() < deadlineRestore) Thread.sleep(15L)
+        checkEq("[CONCURRENCY-005] ACTIVE_PUMPS permit released cleanly once pump worker exits", permitsBefore, sem.availablePermits())
+
+        // 2. 24 sequential timeouts where conn.disconnect() unblocks non-interruptible raw.read() MUST NOT saturate PUMP_EXEC(18)!
+        var completedCycles = 0
+        for (cycle in 0 until 24) {
+            val disconnectSignal = CountDownLatch(1)
+            val conn = makeStubHttpConn(onDisconnect = { disconnectSignal.countDown() })
+            val g = guardCtor.newInstance(conn, 40L)
+            val s = object : InputStream() {
+                override fun read(): Int = -1
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                    while (disconnectSignal.count > 0 && System.nanoTime() < end) {
+                        try { disconnectSignal.await(20, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+                    }
+                    return -1
+                }
+            }
+            try {
+                val w = wrapM.invoke(g, s) as InputStream
+                try { w.read() } catch (_: IOException) { completedCycles++ }
+            } finally {
+                closeM.invoke(g)
+            }
+        }
+        checkEq("[CONCURRENCY-005] 24 sequential timeout+disconnect cycles complete without PUMP_EXEC saturation", 24, completedCycles)
+    }
+
+    private fun testCc7P42Concurrency031DeadlineQueueCurBufAndImmediateAbort() {
+        val dqCls = Class.forName("com.will.ambienthome.model.HttpDeadlineSupport\$DeadlineQueueInputStream")
+        val dqCtor = dqCls.declaredConstructors.first { it.parameterCount == 5 }.apply { isAccessible = true }
+        val abortM = dqCls.declaredMethods.first { it.name.startsWith("abortForTimeoutOrCancel") }.apply { isAccessible = true }
+        val stubConn = makeStubHttpConn()
+
+        // (a) Read 1 byte from an 8 KiB chunk, sleep past deadlineNs -> next read() MUST throw IOException instead of draining curBuf!
+        val eightKb = ByteArray(8192) { 0x41 }
+        val deadline80Ms = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(80L)
+        val dq1 = dqCtor.newInstance(ByteArrayInputStream(eightKb), stubConn, deadline80Ms, { }, { }) as InputStream
+        try {
+            checkEq("[CONCURRENCY-031] (a) initial byte read before deadline succeeds", 0x41, dq1.read())
+            Thread.sleep(120L) // cross deadlineNs while 8191 bytes remain in curBuf!
+            var threwPastDeadline = false
+            try { dq1.read() } catch (_: IOException) { threwPastDeadline = true }
+            checkEq("[CONCURRENCY-031] (a) read() after deadlineNs throws IOException instead of serving buffered curBuf", true, threwPastDeadline)
+        } finally {
+            try { dq1.close() } catch (_: Throwable) {}
+        }
+
+        // (b) abortForTimeoutOrCancel() on a 5000ms-deadline stream whose raw stream returns -1 on disconnect:
+        // BOTH first and second read() calls MUST throw IOException in <150ms (never returning -1 and never blocking 5000ms)!
+        val abortedGate = CountDownLatch(1)
+        val rawEofOnAbort = object : InputStream() {
+            override fun read(): Int = -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                try { abortedGate.await(5, TimeUnit.SECONDS) } catch (_: InterruptedException) {}
+                return -1
+            }
+        }
+        val dq2 = dqCtor.newInstance(rawEofOnAbort, stubConn, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(5_000L), { abortedGate.countDown() }, { }) as InputStream
+        try {
+            abortM.invoke(dq2)
+            Thread.sleep(25L) // allow pump to observe -1 and call deliverTerminal(EOF_MARKER)
+            val t0 = System.nanoTime()
+            var firstThrew = false
+            var secondThrew = false
+            try { dq2.read() } catch (_: IOException) { firstThrew = true }
+            try { dq2.read() } catch (_: IOException) { secondThrew = true }
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+            check("[CONCURRENCY-031] (b) both 1st ($firstThrew) and 2nd ($secondThrew) read() after abort throw IOException in <150ms (${elapsedMs}ms)",
+                firstThrew && secondThrew && elapsedMs < 150L)
+        } finally {
+            abortedGate.countDown()
+            try { dq2.close() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun testCc7P42Concurrency032AsyncDisconnectWatchdogIsolation() {
+        val guardCls = Class.forName("com.will.ambienthome.model.HttpDeadlineSupport\$HttpDeadlineGuardCore")
+        val guardCtor = guardCls.getDeclaredConstructor(HttpURLConnection::class.java, Long::class.javaPrimitiveType).apply { isAccessible = true }
+        val closeM = guardCls.getDeclaredMethod("close").apply { isAccessible = true }
+        val isTimedOutM = guardCls.getDeclaredMethod("isTimedOut").apply { isAccessible = true }
+
+        // Guard A is pre-connect / header-wait (NO wrapStream pump yet!) and its conn.disconnect() stalls 1500ms on timeout (40ms).
+        // Guard B is also pre-connect with a 120ms deadline: WATCHDOG_EXEC MUST mark Guard B timedOut & invoke connB.disconnect()
+        // within <700ms (never blocked behind Guard A's 1500ms stalled disconnect)!
+        val enteredSlowDisconnect = CountDownLatch(1)
+        val releaseSlowDisconnect = CountDownLatch(1)
+        val connBDisconnected = CountDownLatch(1)
+        val connA = makeStubHttpConn(onDisconnect = {
+            enteredSlowDisconnect.countDown()
+            try { if (!releaseSlowDisconnect.await(1500, TimeUnit.MILLISECONDS)) Unit } catch (_: InterruptedException) {}
+        })
+        val connB = makeStubHttpConn(onDisconnect = { connBDisconnected.countDown() })
+        val gA = guardCtor.newInstance(connA, 40L)
+        var gB: Any? = null
+        try {
+            check("[CONCURRENCY-032] Guard A entered slow disconnect on 40ms watchdog timeout",
+                enteredSlowDisconnect.await(1, TimeUnit.SECONDS))
+            val t0 = System.nanoTime()
+            gB = guardCtor.newInstance(connB, 120L)
+            val bDisconnectedFast = connBDisconnected.await(700, TimeUnit.MILLISECONDS)
+            val bMs = (System.nanoTime() - t0) / 1_000_000L
+            val bTimedOut = isTimedOutM.invoke(gB) as Boolean
+            check("[CONCURRENCY-032] Guard B timedOut=$bTimedOut & disconnected in ${bMs}ms (<700ms) while Guard A disconnect was stalled 1500ms",
+                bDisconnectedFast && bTimedOut && bMs < 700L)
+        } finally {
+            releaseSlowDisconnect.countDown()
+            if (gB != null) try { closeM.invoke(gB) } catch (_: Throwable) {}
+            try { closeM.invoke(gA) } catch (_: Throwable) {}
+        }
+    }
+
+    private fun testCc7P42Bug053ClosedTrackedSslSocketUsesDeadlinePump() {
+        val guardCls = Class.forName("com.will.ambienthome.model.HttpDeadlineSupport\$HttpDeadlineGuardCore")
+        val guardCtor = guardCls.getDeclaredConstructor(HttpURLConnection::class.java, Long::class.javaPrimitiveType).apply { isAccessible = true }
+        val wrapM = guardCls.getDeclaredMethod("wrapStream", InputStream::class.java).apply { isAccessible = true }
+        val closeM = guardCls.getDeclaredMethod("close").apply { isAccessible = true }
+
+        val fakeFactory = object : javax.net.ssl.SSLSocketFactory() {
+            override fun getDefaultCipherSuites(): Array<String> = emptyArray()
+            override fun getSupportedCipherSuites(): Array<String> = emptyArray()
+            override fun createSocket(): java.net.Socket = java.net.Socket()
+            override fun createSocket(s: java.net.Socket, h: String, p: Int, a: Boolean): java.net.Socket = java.net.Socket()
+            override fun createSocket(h: String, p: Int): java.net.Socket = java.net.Socket()
+            override fun createSocket(h: String, p: Int, lh: InetAddress, lp: Int): java.net.Socket = java.net.Socket()
+            override fun createSocket(h: InetAddress, p: Int): java.net.Socket = java.net.Socket()
+            override fun createSocket(a: InetAddress, p: Int, la: InetAddress, lp: Int): java.net.Socket = java.net.Socket()
+        }
+        fun newFakeHttps() = object : javax.net.ssl.HttpsURLConnection(URL("https://127.0.0.1:443/tls")) {
+            override fun getCipherSuite(): String = ""
+            override fun getLocalCertificates(): Array<java.security.cert.Certificate>? = null
+            override fun getServerCertificates(): Array<java.security.cert.Certificate> = emptyArray()
+            override fun disconnect() {}
+            override fun usingProxy(): Boolean = false
+            override fun connect() {}
+        }
+        val https = newFakeHttps().apply { sslSocketFactory = fakeFactory }
+        val guard = guardCtor.newInstance(https, 120L)
+        val unblock = CountDownLatch(1)
+        try {
+            // Create a socket through the wrapped TrackingSslSocketFactory and CLOSE it before wrapStream()!
+            val closedSock = https.sslSocketFactory.createSocket()
+            closedSock.close()
+            val stalling = object : InputStream() {
+                override fun read(): Int = -1
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    try { unblock.await(3, TimeUnit.SECONDS) } catch (_: InterruptedException) {}
+                    return -1
+                }
+            }
+            val wrapped = wrapM.invoke(guard, stalling) as InputStream
+            check("[BUG-053] closed tracked SSL socket does NOT bypass DeadlineQueueInputStream", wrapped !== stalling)
+            val t0 = System.nanoTime()
+            var timedOut = false
+            try { wrapped.read() } catch (_: IOException) { timedOut = true }
+            val ms = (System.nanoTime() - t0) / 1_000_000L
+            check("[BUG-053] stalling stream enforced 120ms deadline (${ms}ms)", timedOut && ms < 600L)
+        } finally {
+            unblock.countDown()
+            closeM.invoke(guard)
+        }
+    }
+
+    private fun testCc7P42Bug061TrackedSslSoTimeoutCappedByReadTimeout() {
+        val guardCls = Class.forName("com.will.ambienthome.model.HttpDeadlineSupport\$HttpDeadlineGuardCore")
+        val guardCtor = guardCls.getDeclaredConstructor(HttpURLConnection::class.java, Long::class.javaPrimitiveType).apply { isAccessible = true }
+        val wrapM = guardCls.getDeclaredMethod("wrapStream", InputStream::class.java).apply { isAccessible = true }
+        val closeM = guardCls.getDeclaredMethod("close").apply { isAccessible = true }
+
+        class LiveFakeSocket : java.net.Socket() {
+            var lastTimeout = 0
+            override fun isConnected(): Boolean = true
+            override fun isClosed(): Boolean = false
+            override fun setSoTimeout(timeout: Int) { lastTimeout = timeout }
+            override fun getSoTimeout(): Int = lastTimeout
+        }
+        val liveSockets = ArrayList<LiveFakeSocket>()
+        val fakeFactory = object : javax.net.ssl.SSLSocketFactory() {
+            override fun getDefaultCipherSuites(): Array<String> = emptyArray()
+            override fun getSupportedCipherSuites(): Array<String> = emptyArray()
+            override fun createSocket(): java.net.Socket = LiveFakeSocket().also { liveSockets.add(it) }
+            override fun createSocket(s: java.net.Socket, h: String, p: Int, a: Boolean): java.net.Socket = createSocket()
+            override fun createSocket(h: String, p: Int): java.net.Socket = createSocket()
+            override fun createSocket(h: String, p: Int, lh: InetAddress, lp: Int): java.net.Socket = createSocket()
+            override fun createSocket(h: InetAddress, p: Int): java.net.Socket = createSocket()
+            override fun createSocket(a: InetAddress, p: Int, la: InetAddress, lp: Int): java.net.Socket = createSocket()
+        }
+
+        fun newFakeHttps() = object : javax.net.ssl.HttpsURLConnection(URL("https://127.0.0.1:443/tls")) {
+            override fun getCipherSuite(): String = ""
+            override fun getLocalCertificates(): Array<java.security.cert.Certificate>? = null
+            override fun getServerCertificates(): Array<java.security.cert.Certificate> = emptyArray()
+            override fun disconnect() {}
+            override fun usingProxy(): Boolean = false
+            override fun connect() {}
+        }
+        // Case 1: conn.readTimeout = 2000, totalTimeoutMs = 25000 -> socket.soTimeout MUST be <= 2000 (NOT raised to 25000!)
+        val https1 = newFakeHttps().apply { sslSocketFactory = fakeFactory; readTimeout = 2_000 }
+        val g1 = guardCtor.newInstance(https1, 25_000L)
+        try {
+            https1.sslSocketFactory.createSocket()
+            wrapM.invoke(g1, ByteArrayInputStream(byteArrayOf(1)))
+            check("[BUG-061] conn.readTimeout=2000 caps tracked SSL socket soTimeout <= 2000 (got ${liveSockets[0].lastTimeout})",
+                liveSockets[0].lastTimeout in 1..2_000)
+        } finally {
+            closeM.invoke(g1)
+        }
+
+        // Case 2: conn.readTimeout = 6000, totalTimeoutMs = 450 -> socket.soTimeout MUST be <= 450!
+        val https2 = newFakeHttps().apply { sslSocketFactory = fakeFactory; readTimeout = 6_000 }
+        val g2 = guardCtor.newInstance(https2, 450L)
+        try {
+            https2.sslSocketFactory.createSocket()
+            wrapM.invoke(g2, ByteArrayInputStream(byteArrayOf(1)))
+            check("[BUG-061] remainingMs=450 caps tracked SSL socket soTimeout <= 450 (got ${liveSockets[1].lastTimeout})",
+                liveSockets[1].lastTimeout in 1..450)
+        } finally {
+            closeM.invoke(g2)
+        }
+    }
+
+    private fun testCc7P42Sec030PostDnsSsrfGuardOnOutboundHttps() {
+        val checkIpM = WallpaperWeatherHelpers::class.java.declaredMethods.firstOrNull {
+            it.name.startsWith("isForbiddenSsrfAddress") && it.parameterCount == 1
+        }?.apply { isAccessible = true }
+        val dnsField = WallpaperWeatherHelpers::class.java.declaredFields.firstOrNull {
+            it.name == "dnsResolver"
+        }?.apply { isAccessible = true }
+        check("[SEC-030] WallpaperWeatherHelpers exposes isForbiddenSsrfAddress & dnsResolver",
+            checkIpM != null && dnsField != null)
+        if (checkIpM == null || dnsField == null) return
+
+        // 1. Direct IP classification across IPv4, IPv6, CGNAT, link-local, ULA, multicast, and IPv4-mapped IPv6
+        val forbiddenLiterals = listOf(
+            byteArrayOf(127, 0, 0, 1),
+            byteArrayOf(0, 0, 0, 0),
+            byteArrayOf(10, 0, 0, 1),
+            byteArrayOf(172.toByte(), 16, 0, 1),
+            byteArrayOf(192.toByte(), 168.toByte(), 50, 1),
+            byteArrayOf(169.toByte(), 254.toByte(), 169.toByte(), 254.toByte()),
+            byteArrayOf(100, 64, 0, 1),
+            byteArrayOf(224.toByte(), 0, 0, 1),
+            byteArrayOf(255.toByte(), 255.toByte(), 255.toByte(), 255.toByte()),
+            ByteArray(16).apply { this[15] = 1 }, // ::1
+            ByteArray(16), // ::
+            ByteArray(16).apply { this[0] = 0xFE.toByte(); this[1] = 0x80.toByte(); this[15] = 1 }, // fe80::1
+            ByteArray(16).apply { this[0] = 0xFD.toByte(); this[15] = 1 }, // fd00::1 ULA
+            ByteArray(16).apply { this[0] = 0xFF.toByte(); this[15] = 1 }, // ff00::1 multicast
+            ByteArray(16).apply { this[10] = 0xFF.toByte(); this[11] = 0xFF.toByte(); this[12] = 127; this[15] = 1 } // ::ffff:127.0.0.1
+        )
+        for (raw in forbiddenLiterals) {
+            val addr = InetAddress.getByAddress("rebind.test", raw)
+            checkEq("[SEC-030] rejects SSRF address ${addr.hostAddress}", true, checkIpM.invoke(WallpaperWeatherHelpers, addr))
+        }
+        for (pub in listOf(byteArrayOf(93, 184.toByte(), 216.toByte(), 34), byteArrayOf(198.toByte(), 35, 26, 96))) {
+            val addr = InetAddress.getByAddress("public.test", pub)
+            checkEq("[SEC-030] allows public address ${addr.hostAddress}", false, checkIpM.invoke(WallpaperWeatherHelpers, addr))
+        }
+
+        // 2. End-to-end DNS-rebinding interception in WeatherClient, OnlineWallpaperProvider & prepareOutboundConnection (TTL=0 TOCTOU + 4-arg createSocket)!
+        val origDns = dnsField.get(WallpaperWeatherHelpers)
+        val trapAccepts = AtomicInteger(0)
+        val tlsBytesReceived = AtomicInteger(0)
+        val trapSrv = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val trapThread = Thread {
+            while (!trapSrv.isClosed) {
+                try {
+                    trapSrv.accept().use { s ->
+                        val c = trapAccepts.incrementAndGet()
+                        s.soTimeout = 200
+                        if (c >= 2) {
+                            val b = try { s.getInputStream().read() } catch (_: Throwable) { -1 }
+                            if (b >= 0) tlsBytesReceived.incrementAndGet()
+                        }
+                    }
+                } catch (_: Throwable) { break }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            dnsField.set(WallpaperWeatherHelpers, { host: String ->
+                arrayOf(InetAddress.getByAddress(host, byteArrayOf(127, 0, 0, 1)))
+            })
+            val wRes = WeatherClient.httpGetFrom("https://api.open-meteo.com/v1/forecast", setOf("api.open-meteo.com"), requireHttps = true, connectTimeoutMs = 200, readTimeoutMs = 200, totalTimeoutMs = 500L)
+            val oRes = OnlineWallpaperProvider.httpGetStringFrom("https://commons.wikimedia.org/w/api.php", setOf("commons.wikimedia.org"), requireHttps = true, totalTimeoutMs = 500L)
+            checkEq("[SEC-030] WeatherClient port-443 blocks DNS-rebound 127.0.0.1 in prepareOutboundConnection", null, wRes)
+            checkEq("[SEC-030] OnlineWallpaperProvider port-443 blocks DNS-rebound 127.0.0.1 in prepareOutboundConnection", null, oRes)
+
+            // TTL=0 DNS rebinding TOCTOU: dnsResolver pins public 93.184.216.34 during prepareOutboundConnection, while OS DNS resolves 'localhost' -> 127.0.0.1!
+            val port = trapSrv.localPort
+            dnsField.set(WallpaperWeatherHelpers, { host: String ->
+                arrayOf(InetAddress.getByAddress(host, byteArrayOf(93, 184.toByte(), 216.toByte(), 34)))
+            })
+            val rebindUrl = "https://localhost:$port/rebind"
+            val conn = (java.net.URL(rebindUrl).openConnection(java.net.Proxy.NO_PROXY) as javax.net.ssl.HttpsURLConnection).apply {
+                connectTimeout = 150
+                readTimeout = 150
+            }
+            val prepM = WallpaperWeatherHelpers::class.java.declaredMethods.first { it.name.startsWith("prepareOutboundConnection") }.apply { isAccessible = true }
+            checkEq("[SEC-030] prepareOutboundConnection succeeds when dnsResolver pins public IP", true, prepM.invoke(WallpaperWeatherHelpers, conn, rebindUrl, true))
+            try { conn.responseCode } catch (_: Throwable) {}
+            conn.disconnect()
+            checkEq("[SEC-030] zero TCP connections reached loopback 127.0.0.1 on TTL=0 OS DNS rebinding", 0, trapAccepts.get())
+
+            // Direct 4-arg SSLSocketFactory.createSocket(Socket, host, port, autoClose) MUST reject unpinned/loopback pre-connected Socket before TLS ClientHello!
+            val preConn = java.net.Socket("127.0.0.1", port)
+            var wrapBlocked = false
+            try {
+                conn.sslSocketFactory.createSocket(preConn, "localhost", port, true)
+            } catch (_: java.io.IOException) {
+                wrapBlocked = true
+            } finally {
+                try { preConn.close() } catch (_: Throwable) {}
+            }
+            checkEq("[SEC-030] 4-arg createSocket rejects unpinned/loopback pre-connected Socket with IOException", true, wrapBlocked)
+            checkEq("[SEC-030] 4-arg createSocket transmits 0 TLS ClientHello bytes to unpinned peer", 0, tlsBytesReceived.get())
+        } finally {
+            dnsField.set(WallpaperWeatherHelpers, origDns)
+            try { trapSrv.close() } catch (_: Throwable) {}
+            trapThread.join(1_000L)
+        }
+    }
+
+    private fun testCc7P42Concurrency034WeatherConcurrentMultiCityIsolation() {
+        val origClock = WeatherClient.elapsedClockMs
+        var nowMs = 50_000_000L
+        try {
+            WeatherClient.elapsedClockMs = { nowMs }
+            WeatherClient.clearCacheForTest()
+            val cityA = WeatherConfig("CityAlpha", 55.75, 37.61)
+            val cityB = WeatherConfig("CityBeta", 59.93, 30.33)
+            val jsonA = """{"current":{"temperature_2m":11.0,"apparent_temperature":9.0,"weather_code":0,"wind_speed_10m":5.0}}"""
+            val jsonB = """{"current":{"temperature_2m":-6.0,"apparent_temperature":-9.0,"weather_code":3,"wind_speed_10m":12.0}}"""
+
+            // Scenario 1: Slow fetch for City A starts first, City B succeeds, then City A finishes -> City B cache MUST remain intact!
+            val aStarted = CountDownLatch(1)
+            val allowAFinish = CountDownLatch(1)
+            val tA = Thread {
+                WeatherClient.fetchForecastWith(cityA, force = true) {
+                    aStarted.countDown()
+                    check("[CONCURRENCY-034] allowAFinish released", allowAFinish.await(3, TimeUnit.SECONDS))
+                    jsonA
+                }
+            }.apply { isDaemon = true; start() }
+            check("[CONCURRENCY-034] slow City A fetch started", aStarted.await(2, TimeUnit.SECONDS))
+            val snapB = WeatherClient.fetchForecastWith(cityB, force = true) { jsonB }
+            checkEq("[CONCURRENCY-034] City B fetch succeeded (-6C)", -6, snapB?.tempC)
+            allowAFinish.countDown()
+            tA.join(3_000L)
+            checkEq("[CONCURRENCY-034] older City A completion NEVER overwrites City B cachedEntry", -6, WeatherClient.getCached(cityB)?.tempC)
+
+            // Scenario 2: City B enters 15m failure backoff while slow City A finishes -> City B failure backoff MUST NOT be cleared!
+            WeatherClient.clearCacheForTest()
+            val a2Started = CountDownLatch(1)
+            val allowA2Finish = CountDownLatch(1)
+            val tA2 = Thread {
+                WeatherClient.fetchForecastWith(cityA, force = true) {
+                    a2Started.countDown()
+                    check("[CONCURRENCY-034] allowA2Finish released", allowA2Finish.await(3, TimeUnit.SECONDS))
+                    jsonA
+                }
+            }.apply { isDaemon = true; start() }
+            check("[CONCURRENCY-034] slow City A #2 started", a2Started.await(2, TimeUnit.SECONDS))
+            checkEq("[CONCURRENCY-034] City B fails and enters backoff", null, WeatherClient.fetchForecastWith(cityB, force = false) { null })
+            checkEq("[CONCURRENCY-034] City B is in failure backoff", true, WeatherClient.isInFailureBackoff(cityB, nowMs + 1_000L))
+            allowA2Finish.countDown()
+            tA2.join(3_000L)
+            checkEq("[CONCURRENCY-034] City A success NEVER clears City B failure backoff", true, WeatherClient.isInFailureBackoff(cityB, nowMs + 1_000L))
+        } finally {
+            WeatherClient.elapsedClockMs = origClock
+            WeatherClient.clearCacheForTest()
+        }
+    }
+
+    private fun testCc7P42Legal003WeatherClientOpenMeteoAttributionConstants() {
+        val licField = WeatherClient::class.java.declaredFields.firstOrNull { it.name == "OPEN_METEO_LICENSE_URI" }?.apply { isAccessible = true }
+        val attrField = WeatherClient::class.java.declaredFields.firstOrNull { it.name == "OPEN_METEO_ATTRIBUTION_TEXT" }?.apply { isAccessible = true }
+        check("[LEGAL-003] WeatherClient exposes OPEN_METEO_LICENSE_URI & OPEN_METEO_ATTRIBUTION_TEXT",
+            licField != null && attrField != null)
+        if (licField != null && attrField != null) {
+            val lic = licField.get(WeatherClient) as String
+            val attr = attrField.get(WeatherClient) as String
+            checkEq("[LEGAL-003] OPEN_METEO_LICENSE_URI exact CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/", lic)
+            check("[LEGAL-003] OPEN_METEO_ATTRIBUTION_TEXT includes Open-Meteo, CC BY 4.0 URI, and non-commercial Free API notice",
+                attr.contains("Open-Meteo") && attr.contains("https://creativecommons.org/licenses/by/4.0/") &&
+                    attr.lowercase(Locale.ROOT).contains("non-commercial"))
+        }
+    }
+
+    private fun testCc7P42Concurrency035AudioDeviceObserverLifecycleLockAndRollback() {
+        // (a) startWithGuards rollback when initialRefresh invokes notifyBtState(true) and then throws:
+        // notifyBtState(false) MUST still invoke onBtAudioChanged(false)!
+        val events = CopyOnWriteArrayList<Boolean>()
+        val obs = AudioDeviceObserver(
+            dshUnsafeAlloc(DshFakeCtx::class.java),
+            dshUnsafeAlloc(android.os.Handler::class.java)
+        ) { connected ->
+            events.add(connected)
+            if (connected) throw RuntimeException("listener threw after mutating external state")
+        }
+        val ok = AudioDeviceObserver.startWithGuards(
+            register = { },
+            unregister = { },
+            initialRefresh = { obs.notifyBtState(true) },
+            notifyDisconnected = { v -> obs.notifyBtState(v) }
+        )
+        checkEq("[CONCURRENCY-035] (a) startWithGuards returns false on initialRefresh exception", false, ok)
+        checkEq("[CONCURRENCY-035] (a) rollback emits onBtAudioChanged(false) after throwing onBtAudioChanged(true)",
+            listOf(true, false), events.toList())
+
+        // (b) 12-thread concurrent start()/stop() stress with re-entrant stop() inside listener:
+        // 0 leaked AudioDeviceCallbacks, maxActive <= 1, and 0 deadlock!
+        val regField = AudioDeviceObserver::class.java.declaredFields.firstOrNull { it.name == "registerHookForTest" }?.apply { isAccessible = true }
+        val unregField = AudioDeviceObserver::class.java.declaredFields.firstOrNull { it.name == "unregisterHookForTest" }?.apply { isAccessible = true }
+        check("[CONCURRENCY-035] (b) AudioDeviceObserver exposes register/unregister hooks for lifecycle race verification",
+            regField != null && unregField != null)
+        if (regField == null || unregField == null) return
+
+        val activeCallbacks = java.util.Collections.synchronizedSet(
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap<android.media.AudioDeviceCallback, Boolean>())
+        )
+        val maxConcurrent = AtomicInteger(0)
+        val dummyAm = dshUnsafeAlloc(android.media.AudioManager::class.java)
+        class AmCtx : android.content.ContextWrapper(null) {
+            override fun getSystemService(name: String): Any? = if (name == android.content.Context.AUDIO_SERVICE) dummyAm else null
+        }
+        lateinit var stressObs: AudioDeviceObserver
+        stressObs = AudioDeviceObserver(
+            dshUnsafeAlloc(AmCtx::class.java),
+            dshUnsafeAlloc(android.os.Handler::class.java)
+        ) {
+            // Re-entrant stop() inside callback must never deadlock!
+            stressObs.stop()
+        }
+        regField.set(stressObs, { cb: android.media.AudioDeviceCallback ->
+            activeCallbacks.add(cb)
+            val cur = activeCallbacks.size
+            maxConcurrent.updateAndGet { maxOf(it, cur) }
+            Unit
+        })
+        unregField.set(stressObs, { cb: android.media.AudioDeviceCallback ->
+            activeCallbacks.remove(cb)
+            Unit
+        })
+        val barrier = java.util.concurrent.CyclicBarrier(12)
+        val workers = (0 until 12).map { idx ->
+            Thread {
+                check("[CONCURRENCY-035] barrier synced", barrier.await(3, TimeUnit.SECONDS) >= 0)
+                repeat(40) { step ->
+                    if ((idx + step) % 2 == 0) stressObs.start() else stressObs.stop()
+                }
+            }.apply { isDaemon = true; start() }
+        }
+        for (w in workers) w.join(4_000L)
+        stressObs.stop()
+        checkEq("[CONCURRENCY-035] (b) 0 leaked AudioDeviceCallbacks after 12-thread start/stop race", 0, activeCallbacks.size)
+        check("[CONCURRENCY-035] (b) at most 1 active AudioDeviceCallback registered concurrently (max=${maxConcurrent.get()})",
+            maxConcurrent.get() <= 1)
+    }
+
+    private fun testCc7P42Sec028SleepTimerDispatchFifoExceptionShield() {
+        val tmp = Files.createTempDirectory("cc7_sec028_l1_").toFile()
+        try {
+            // 1. SecurityException inside precheckFifo MUST NOT escape dispatchHdmiSleepToDir!
+            var secThrew = false
+            val secRes = try {
+                SleepTimerController.dispatchHdmiSleepToDir(
+                    filesDir = tmp,
+                    precheckFifo = { throw SecurityException("SELinux denial on fifo stat") },
+                    writeFifo = { _, _ -> true to "" }
+                )
+            } catch (_: Throwable) {
+                secThrew = true
+                true to "escaped"
+            }
+            check("[SEC-028] SecurityException in precheckFifo caught cleanly -> bridge_permission_denied (got $secRes)",
+                !secThrew && !secRes.first && secRes.second == "bridge_permission_denied")
+
+            // 2. InvalidPathException / IOException inside precheckFifo or writeFifo MUST NOT escape!
+            var ioThrew = false
+            val ioRes = try {
+                SleepTimerController.dispatchHdmiSleepToDir(
+                    filesDir = tmp,
+                    precheckFifo = { throw java.nio.file.InvalidPathException("evil\u0000.fifo", "nul byte") },
+                    writeFifo = { _, _ -> true to "" }
+                )
+            } catch (_: Throwable) {
+                ioThrew = true
+                true to "escaped"
+            }
+            check("[SEC-028] InvalidPathException in precheckFifo caught cleanly -> bridge_io_error (got $ioRes)",
+                !ioThrew && !ioRes.first && ioRes.second.isNotEmpty())
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug017MediaSessionCandidateValidatedBeforeDetachingCurrent() {
+        // MediaController.Callback is abstract (and <init> is Stub! on android.jar), so allocate a concrete subclass via Unsafe!
+        class ConcreteTestControllerCallback : android.media.session.MediaController.Callback()
+        val ctx = dshUnsafeAlloc(DshFakeCtx::class.java)
+        val bridge = dshAllocMediaBridge(ctx) { }
+        val startedF = MediaSessionBridge::class.java.getDeclaredField("started").apply { isAccessible = true }
+        val activeCtrlF = MediaSessionBridge::class.java.getDeclaredField("activeController").apply { isAccessible = true }
+        val activeCbF = MediaSessionBridge::class.java.getDeclaredField("controllerCallback").apply { isAccessible = true }
+        val bindBestM = MediaSessionBridge::class.java.getDeclaredMethod(
+            "bindBestController", List::class.java, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+        startedF.setBoolean(bridge, true)
+
+        val ctrlA = dshUnsafeAlloc(android.media.session.MediaController::class.java)
+        val cbA = dshUnsafeAlloc(ConcreteTestControllerCallback::class.java)
+        activeCtrlF.set(bridge, ctrlA)
+        activeCbF.set(bridge, cbA)
+
+        // 1. Direct attachCandidateController(ctrlB) where ctrlB.registerCallback throws (Stub! on JVM):
+        // previous healthy activeController ctrlA + cbA MUST remain attached (not prematurely detached)!
+        val ctrlB = dshUnsafeAlloc(android.media.session.MediaController::class.java)
+        val attachM = MediaSessionBridge::class.java.getDeclaredMethod(
+            "attachCandidateController", android.media.session.MediaController::class.java
+        ).apply { isAccessible = true }
+        try { attachM.invoke(bridge, ctrlB) } catch (_: Throwable) {}
+        check("[BUG-017] failed candidate registerCallback preserves previous activeController ctrlA & callback cbA",
+            activeCtrlF.get(bridge) === ctrlA && activeCbF.get(bridge) === cbA)
+
+        // 2. Also verify companion failover helper switchToFirstHealthyCandidate preserves current on all-fail & detaches previous once on success!
+        val switchM = dshFindMethod(MediaSessionBridge.Companion::class.java, "switchToFirstHealthyCandidate", 5)
+        check("[BUG-017] MediaSessionBridge exposes switchToFirstHealthyCandidate(5) rollback-safe switcher", switchM != null)
+        if (switchM != null) {
+            val events = ArrayList<String>()
+            // (a) Candidate B throws on register, Candidate C fails refresh (DETACH_AND_FAILOVER) -> A stays untouched (0 detach on A)!
+            val resFail = switchM.invoke(
+                MediaSessionBridge.Companion,
+                "ctrlA",
+                listOf("ctrlB", "ctrlC"),
+                { c: String -> events.add("reg:$c"); if (c == "ctrlB") throw RuntimeException("binder dead"); true },
+                { c: String -> events.add("unreg:$c"); Unit },
+                { c: String -> events.add("ref:$c"); MediaSessionBridge.RefreshAction.DETACH_AND_FAILOVER }
+            )
+            checkEq("[BUG-017] (a) all candidates failing returns null", null, resFail)
+            checkEq("[BUG-017] (a) dead candidate C unregistered & ctrlA NEVER detached",
+                listOf("reg:ctrlB", "reg:ctrlC", "ref:ctrlC", "unreg:ctrlC"), events)
+
+            // (b) Candidate D succeeds -> D registered & refreshed FIRST, then previous ctrlA unregistered exactly once (0 duplicate active callbacks)!
+            events.clear()
+            val resOk = switchM.invoke(
+                MediaSessionBridge.Companion,
+                "ctrlA",
+                listOf("ctrlD"),
+                { c: String -> events.add("reg:$c"); true },
+                { c: String -> events.add("unreg:$c"); Unit },
+                { c: String -> events.add("ref:$c"); MediaSessionBridge.RefreshAction.EMIT_STATE }
+            )
+            checkEq("[BUG-017] (b) healthy candidate D wins", "ctrlD", resOk)
+            checkEq("[BUG-017] (b) candidate D validated before ctrlA unregistered",
+                listOf("reg:ctrlD", "ref:ctrlD", "unreg:ctrlA"), events)
+        }
+
+        bindBestM.invoke(bridge, emptyList<android.media.session.MediaController>(), false, false)
+        check("[BUG-017] bindBestController(detachWhenEmpty=false) preserves ctrlA", activeCtrlF.get(bridge) === ctrlA)
+    }
+
+    private fun testCc7P42Bug020MediaSessionLongAndroidPackageNamesPreserved() {
+        val longPkg = "com.organization.enterprise.division.androidtv.streaming.player.clientapp" // 73 chars (> 64, <= 256!)
+        checkEq("[BUG-020] fixture package length == 73", 73, longPkg.length)
+        val snap = MediaSessionBridge.SessionSnapshot(longPkg, PlaybackState.STATE_PLAYING, "Live Concert", "Symphony Orchestra", null)
+        val resolvedArg = ArrayList<String>()
+        val res = MediaSessionBridge.selectNowPlayingFromSnapshots(listOf(snap)) { p ->
+            resolvedArg.add(p)
+            if (p == longPkg) "Enterprise TV Streamer" else "TRUNCATED"
+        }
+        check("[BUG-020] selectNowPlayingFromSnapshots returned NowPlayingState for 73-char package", res != null)
+        checkEq("[BUG-020] NowPlayingState.packageName preserves full 73-char package name", longPkg, res?.packageName)
+        checkEq("[BUG-020] resolveLabel received untruncated 73-char package name", listOf(longPkg), resolvedArg)
+        checkEq("[BUG-020] NowPlayingState.appLabel resolved to 'Enterprise TV Streamer'", "Enterprise TV Streamer", res?.appLabel)
     }
 }

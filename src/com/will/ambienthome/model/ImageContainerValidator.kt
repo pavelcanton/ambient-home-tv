@@ -34,7 +34,8 @@ internal object ImageContainerValidator {
     fun isPngMagic(bytes: ByteArray): Boolean =
         bytes.size >= PNG_MAGIC.size && PNG_MAGIC.indices.all { bytes[it] == PNG_MAGIC[it] }
 
-    fun isLegalJpegStartMarker(marker: Int): Boolean = marker in 0xC0..0xFE && marker !in 0xD0..0xD9
+    fun isLegalJpegStartMarker(marker: Int): Boolean =
+        marker in 0xC0..0xFE && marker !in 0xD0..0xDA && marker != 0xC8 && marker != 0xDC
 
     /** Проверяет SOI + опциональные 0xFF fill-байты (ITU-T T.81 §B.1.1.2) + легальный стартовый маркер. */
     fun hasValidJpegHeaderPrefix(bytes: ByteArray, len: Int = bytes.size): Boolean {
@@ -46,19 +47,19 @@ internal object ImageContainerValidator {
     }
 
     fun detectImageExtension(bytes: ByteArray): String? = when {
-        hasValidJpegHeaderPrefix(bytes, minOf(bytes.size, 64)) -> "jpg"
+        hasValidJpegHeaderPrefix(bytes, minOf(bytes.size, 65_536)) -> "jpg"
         isPngMagic(bytes) -> "png"
         bytes.size >= 12 && hasAscii4(bytes, 0, 'R', 'I', 'F', 'F') && hasAscii4(bytes, 8, 'W', 'E', 'B', 'P') -> "webp"
         else -> null
     }
 
     /**
-     * Полная структурная проверка PNG (W3C PNG §5.4-5.6, §11.2):
+     * Полная структурная проверка PNG (W3C PNG §5.4-5.6, §10.1, §11.2):
      * - сигнатура, 13B IHDR + лимиты осей/МП;
-     * - CRC32 каждого чанка (включая IHDR, PLTE, IDAT, ancillary и IEND);
-     * - обязательный валидный PLTE (1..256 записей, len%3==0, <= 2^bitDepth) до IDAT при colorType==3 (запрещён для 0/4);
-     * - строго последовательные IDAT-чанки;
-     * - отклонение любых неизвестных критических чанков (бит 5 первого байта типа == 0).
+     * - CRC32 каждого чанка, reserved bit 5 третьего байта типа == 0;
+     * - обязательный валидный PLTE до IDAT при colorType==3 (запрещён для 0/4);
+     * - строго последовательные IDAT-чанки + RFC 1950 zlib header (CM=8, CINFO<=7, FDICT=0, FCHECK%31==0, >=10B);
+     * - отклонение любых неизвестных критических чанков.
      */
     fun isValidPngStructure(bytes: ByteArray): Boolean {
         if (bytes.size < MIN_PNG_BYTES || !isPngMagic(bytes) || readIntBe(bytes, 8) != 13 || !hasAscii4(bytes, 12, 'I', 'H', 'D', 'R')) return false
@@ -77,11 +78,8 @@ internal object ImageContainerValidator {
 
         var pos = 33
         var idatBytes = 0L
-        var sawPlte = false
-        var sawIdat = false
-        var idatClosed = false
-        var sawIend = false
-        var chunks = 0
+        var z0 = -1; var z1 = -1
+        var sawPlte = false; var sawIdat = false; var idatClosed = false; var sawIend = false; var chunks = 0
 
         while (pos < bytes.size) {
             if (sawIend || ++chunks > MAX_PNG_CHUNKS || pos + 12 > bytes.size) return false
@@ -92,6 +90,7 @@ internal object ImageContainerValidator {
                 val c = u8(bytes, pos + i)
                 if (c !in 0x41..0x5A && c !in 0x61..0x7A) return false
             }
+            if (u8(bytes, pos + 6) !in 0x41..0x5A) return false
             crc.reset()
             crc.update(bytes, pos + 4, 4 + len)
             if (crc.value.toInt() != readIntBe(bytes, pos + 8 + len)) return false
@@ -108,6 +107,10 @@ internal object ImageContainerValidator {
                 hasAscii4(bytes, pos + 4, 'I', 'D', 'A', 'T') -> {
                     if (idatClosed || (ct == 3 && !sawPlte)) return false
                     sawIdat = true
+                    for (k in 0 until minOf(len, 2)) {
+                        val zb = u8(bytes, pos + 8 + k)
+                        if (z0 < 0) z0 = zb else if (z1 < 0) z1 = zb
+                    }
                     idatBytes += len.toLong()
                 }
                 hasAscii4(bytes, pos + 4, 'I', 'E', 'N', 'D') -> {
@@ -121,10 +124,14 @@ internal object ImageContainerValidator {
             }
             pos = next.toInt()
         }
-        return idatBytes > 0L && sawIend && (ct != 3 || sawPlte)
+        val validZlib = idatBytes >= 10L && z0 >= 0 && z1 >= 0 &&
+            (z0 and 0x0F) == 8 && (z0 ushr 4) <= 7 && (z1 and 0x20) == 0 && (((z0 shl 8) or z1) % 31) == 0
+        return validZlib && sawIend && (ct != 3 || sawPlte)
     }
 
-    /** Единый O(1)-RAM потоковый ITU-T T.81 валидатор JPEG (SOI, 0xFF fill, SOF, SOS Ls=6+2*Ns, >=1 scan byte, post-SOS, EOI). */
+    private fun isSofMarker(m: Int): Boolean = m in 0xC0..0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC
+
+    /** Единый O(1)-RAM потоковый ITU-T T.81 валидатор JPEG (SOI, 0xFF fill, single SOF, SOS Ns<=Nf, RST, EOI). */
     open class StreamingJpegValidatorCore(
         private val allowTrailingAfterEoi: Boolean = true
     ) {
@@ -135,13 +142,18 @@ internal object ImageContainerValidator {
         private var segRem = 0
         private var segments = 0
         private var sofIdx = 0
+        private var sofComps = 0
+        private var compByteIdx = 0
         private val sofHead = ByteArray(6)
         private var seenSof = false
         private var seenSos = false
         private var seenScanByte = false
         private var hasScanByteInCurSos = false
+        private var hasScanByteSinceRst = false
         private var seenEoi = false
         private var failed = false
+        private var consumedBytes: Long = 0L
+        var eoiEndOffset: Long = -1L; private set
 
         open fun feed(buf: ByteArray, off: Int, len: Int): Boolean {
             if (failed) return false
@@ -156,10 +168,12 @@ internal object ImageContainerValidator {
                     val skip = minOf(segRem, end - i)
                     segRem -= skip
                     i += skip
+                    consumedBytes += skip.toLong()
                     if (segRem == 0) state = afterSkipState
                     continue
                 }
                 val b = buf[i++].toInt() and 0xFF
+                consumedBytes++
                 when (state) {
                     0 -> if (b == 0xFF) state = 1 else return fail()
                     1 -> if (b == 0xD8) state = 2 else return fail()
@@ -172,8 +186,8 @@ internal object ImageContainerValidator {
                         segLen = segLen or b
                         if (segLen < 2) return fail()
                         segRem = segLen - 2
-                        if (curMarker in 0xC0..0xCF && curMarker != 0xC4 && curMarker != 0xC8 && curMarker != 0xCC) {
-                            if (segLen < 8) return fail()
+                        if (isSofMarker(curMarker)) {
+                            if (seenSof || segLen < 8) return fail()
                             sofIdx = 0
                             state = 8
                         } else if (curMarker == 0xDA) {
@@ -192,44 +206,73 @@ internal object ImageContainerValidator {
                             val h = (u8(sofHead, 1) shl 8) or u8(sofHead, 2)
                             val w = (u8(sofHead, 3) shl 8) or u8(sofHead, 4)
                             val comps = u8(sofHead, 5)
-                            if (prec !in 2..16 || comps !in 1..4 || segLen != 8 + comps * 3 || !isValidImageDims(w, h)) {
-                                return fail()
-                            }
+                            if ((curMarker == 0xC0 && prec != 8) || prec !in 2..16 || comps !in 1..4 ||
+                                segLen != 8 + comps * 3 || !isValidImageDims(w, h)
+                            ) return fail()
+                            sofComps = comps
                             seenSof = true
-                            afterSkipState = 4
-                            state = if (segRem == 0) 4 else 9
+                            compByteIdx = 0
+                            state = if (segRem == 0) 4 else 14
                         }
                     }
-                    13 -> {
-                        // SOS Ns byte: ITU-T T.81 §B.2.3 requires Ns in 1..4 and Ls == 6 + 2 * Ns
+                    14 -> {
                         segRem--
-                        if (b !in 1..4 || segLen != 6 + 2 * b || segRem <= 0) return fail()
+                        if (compByteIdx % 3 == 1) {
+                            val hi = (b ushr 4) and 0x0F
+                            val vi = b and 0x0F
+                            if (hi !in 1..4 || vi !in 1..4) return fail()
+                        }
+                        compByteIdx++
+                        if (segRem == 0) state = 4
+                    }
+                    13 -> {
+                        segRem--
+                        if (b !in 1..sofComps || segLen != 6 + 2 * b || segRem <= 0) return fail()
                         seenSos = true
                         hasScanByteInCurSos = false
+                        hasScanByteSinceRst = false
                         afterSkipState = 10
                         state = 9
                     }
                     10 -> if (b == 0xFF) state = 11 else {
                         hasScanByteInCurSos = true
+                        hasScanByteSinceRst = true
                         seenScanByte = true
                     }
                     11 -> when {
                         b == 0x00 -> {
                             hasScanByteInCurSos = true
+                            hasScanByteSinceRst = true
                             seenScanByte = true
                             state = 10
                         }
-                        b in 0xD0..0xD7 -> state = 10
-                        b == 0xFF -> Unit
+                        b == 0xFF -> state = 15
+                        b in 0xD0..0xD7 -> {
+                            if (!hasScanByteSinceRst) return fail()
+                            hasScanByteSinceRst = false
+                            state = 10
+                        }
                         b == 0xD9 -> {
                             if (!hasScanByteInCurSos) return fail()
-                            seenEoi = true
-                            state = 12
+                            seenEoi = true; eoiEndOffset = consumedBytes; state = 12
                         }
                         b == 0xD8 || b == 0x01 -> return fail()
-                        b in 0xC0..0xFE -> {
-                            if (!hasScanByteInCurSos || !beginMarker(b)) return fail()
+                        b in 0xC0..0xFE -> if (!hasScanByteInCurSos || !beginMarker(b)) return fail()
+                        else -> return fail()
+                    }
+                    15 -> when {
+                        b == 0xFF -> Unit
+                        b in 0xD0..0xD7 -> {
+                            if (!hasScanByteSinceRst) return fail()
+                            hasScanByteSinceRst = false
+                            state = 10
                         }
+                        b == 0xD9 -> {
+                            if (!hasScanByteInCurSos) return fail()
+                            seenEoi = true; eoiEndOffset = consumedBytes; state = 12
+                        }
+                        b == 0x00 || b == 0x01 || b == 0xD8 -> return fail()
+                        b in 0xC0..0xFE -> if (!hasScanByteInCurSos || !beginMarker(b)) return fail()
                         else -> return fail()
                     }
                     else -> return fail()
@@ -244,10 +287,11 @@ internal object ImageContainerValidator {
             if (++segments > MAX_JPEG_SEGMENTS) return fail()
             if (m == 0xD9) {
                 return if (seenSof && seenSos && seenScanByte) {
-                    seenEoi = true; state = 12; true
+                    seenEoi = true; eoiEndOffset = consumedBytes; state = 12; true
                 } else fail()
             }
-            if (m !in 0xC0..0xFE || m == 0xD8 || m in 0xD0..0xD7) return fail()
+            if (m !in 0xC0..0xFE || m == 0xD8 || m == 0xC8 || m in 0xD0..0xD7) return fail()
+            if (isSofMarker(m) && seenSof) return fail()
             if (m == 0xDA && !seenSof) return fail()
             curMarker = m
             state = 6
@@ -267,51 +311,77 @@ internal object ImageContainerValidator {
         return v.feed(bytes, 0, bytes.size) && v.isCompleteValid()
     }
 
-    private fun isValidWebpVp8(b: ByteArray, o: Int, sz: Int, maxW: Int = MAX_IMAGE_AXIS, maxH: Int = MAX_IMAGE_AXIS): Boolean {
+    /** Обрезает валидный JPEG ровно по маркеру EOI (0xFF 0xD9) для безопасного копирования из daily-кэша. */
+    fun trimJpegToEoiOrNull(bytes: ByteArray): ByteArray? {
+        if (bytes.size < 4) return null
+        val v = StreamingJpegValidatorCore(allowTrailingAfterEoi = true)
+        if (!v.feed(bytes, 0, bytes.size) || !v.isCompleteValid()) return null
+        val end = v.eoiEndOffset
+        if (end !in 4L..bytes.size.toLong()) return null
+        val endInt = end.toInt()
+        return if (endInt == bytes.size) bytes else bytes.copyOf(endInt)
+    }
+
+    private fun isValidWebpVp8(b: ByteArray, o: Int, sz: Int, targetW: Int = MAX_IMAGE_AXIS, targetH: Int = MAX_IMAGE_AXIS, exactDims: Boolean = false): Boolean {
         if (sz < 10 || o + 10 > b.size || (u8(b, o) and 1) != 0 ||
             u8(b, o + 3) != 0x9D || u8(b, o + 4) != 0x01 || u8(b, o + 5) != 0x2A
         ) return false
+        val firstPartSize = u24Le(b, o) ushr 5
+        if (firstPartSize > sz - 10) return false
         val w = u8(b, o + 6) or ((u8(b, o + 7) and 0x3F) shl 8)
         val h = u8(b, o + 8) or ((u8(b, o + 9) and 0x3F) shl 8)
-        return w <= maxW && h <= maxH && isValidImageDims(w, h)
+        val dimsMatch = if (exactDims) (w == targetW && h == targetH) else (w <= targetW && h <= targetH)
+        return dimsMatch && isValidImageDims(w, h)
     }
 
-    private fun isValidWebpVp8L(b: ByteArray, o: Int, sz: Int, maxW: Int = MAX_IMAGE_AXIS, maxH: Int = MAX_IMAGE_AXIS): Boolean {
+    private fun isValidWebpVp8L(b: ByteArray, o: Int, sz: Int, targetW: Int = MAX_IMAGE_AXIS, targetH: Int = MAX_IMAGE_AXIS, exactDims: Boolean = false): Boolean {
         if (sz < 5 || o + 5 > b.size || u8(b, o) != 0x2F) return false
         val bits = readIntLe(b, o + 1)
         val w = (bits and 0x3FFF) + 1
         val h = ((bits ushr 14) and 0x3FFF) + 1
-        return ((bits ushr 29) and 0x7) == 0 && w <= maxW && h <= maxH && isValidImageDims(w, h)
+        val dimsMatch = if (exactDims) (w == targetW && h == targetH) else (w <= targetW && h <= targetH)
+        return ((bits ushr 29) and 0x7) == 0 && dimsMatch && isValidImageDims(w, h)
     }
 
-    private fun isValidWebpAnmf(b: ByteArray, pos: Int, sz: Int, cw: Int, ch: Int): Boolean {
-        if (sz < 24) return false
+    private fun vp8LHasAlpha(b: ByteArray, o: Int): Boolean = ((readIntLe(b, o + 1) ushr 28) and 1) != 0
+
+    private fun isValidWebpAnmf(b: ByteArray, pos: Int, sz: Int, cw: Int, ch: Int, allowAlpha: Boolean): Int {
+        if (sz < 24 || (u8(b, pos + 23) and 0xFC) != 0) return -1
         val fx = u24Le(b, pos + 8).toLong() * 2L; val fy = u24Le(b, pos + 11).toLong() * 2L
         val fw = u24Le(b, pos + 14) + 1; val fh = u24Le(b, pos + 17) + 1
-        if (!isValidImageDims(fw, fh) || fx + fw.toLong() > cw.toLong() || fy + fh.toLong() > ch.toLong()) return false
-        val end = pos + 8 + sz; var sub = pos + 24; var hasFrame = false; var seenAlph = false; var subs = 0
+        if (!isValidImageDims(fw, fh) || fx + fw.toLong() > cw.toLong() || fy + fh.toLong() > ch.toLong()) return -1
+        val end = pos + 8 + sz; var sub = pos + 24; var hasFrame = false; var frameAlpha = false; var seenAlph = false; var pendingAlph = false; var subs = 0
         while (sub < end) {
-            if (++subs > MAX_WEBP_CHUNKS || sub + 8 > end || !isPrintableFourCc(b, sub)) return false
+            if (++subs > MAX_WEBP_CHUNKS || sub + 8 > end || !isPrintableFourCc(b, sub)) return -1
             val sSz = readIntLe(b, sub + 4); val sPayEnd = sub.toLong() + 8L + sSz.toLong()
-            if (sSz < 0 || sPayEnd > end.toLong()) return false
+            val sPad = sSz and 1; val sNext = sPayEnd + sPad.toLong()
+            if (sSz < 0 || sNext > end.toLong() || (sPad == 1 && b[sPayEnd.toInt()] != 0.toByte())) return -1
+            if (pendingAlph && !hasAscii4(b, sub, 'V', 'P', '8', ' ')) return -1
             when {
-                hasAscii4(b, sub, 'A', 'L', 'P', 'H') -> if (seenAlph || hasFrame || sSz < 1) return false else seenAlph = true
-                hasAscii4(b, sub, 'V', 'P', '8', ' ') -> if (hasFrame || !isValidWebpVp8(b, sub + 8, sSz, fw, fh)) return false else hasFrame = true
-                hasAscii4(b, sub, 'V', 'P', '8', 'L') -> if (seenAlph || hasFrame || !isValidWebpVp8L(b, sub + 8, sSz, fw, fh)) return false else hasFrame = true
+                hasAscii4(b, sub, 'V', 'P', '8', 'X') || hasAscii4(b, sub, 'A', 'N', 'I', 'M') || hasAscii4(b, sub, 'A', 'N', 'M', 'F') -> return -1
+                hasAscii4(b, sub, 'A', 'L', 'P', 'H') ->
+                    if (!allowAlpha || seenAlph || hasFrame || sSz < 1) return -1 else { seenAlph = true; pendingAlph = true }
+                hasAscii4(b, sub, 'V', 'P', '8', ' ') ->
+                    if (hasFrame || !isValidWebpVp8(b, sub + 8, sSz, fw, fh, exactDims = true)) return -1 else { frameAlpha = seenAlph; pendingAlph = false; hasFrame = true }
+                hasAscii4(b, sub, 'V', 'P', '8', 'L') -> {
+                    if (seenAlph || hasFrame || !isValidWebpVp8L(b, sub + 8, sSz, fw, fh, exactDims = true)) return -1
+                    val a = vp8LHasAlpha(b, sub + 8); if (a && !allowAlpha) return -1
+                    frameAlpha = a; hasFrame = true
+                }
             }
-            sub = minOf(end.toLong(), sPayEnd + (sSz and 1).toLong()).toInt()
+            sub = sNext.toInt()
         }
-        return hasFrame
+        return if (!hasFrame || pendingAlph) -1 else if (frameAlpha) 1 else 0
     }
 
-    /** Полная структурная проверка WebP (RFC 9649 §2.7: обязательный одиночный 6B ANIM до ANMF, запрет ALPH+VP8L). */
+    /** Полная структурная проверка WebP (RFC 9649 §2.7: обязательный 0x00 pad, флаги VP8X, точные размеры холста/кадров). */
     fun isValidWebpStructure(bytes: ByteArray): Boolean {
         if (bytes.size < 20 || !hasAscii4(bytes, 0, 'R', 'I', 'F', 'F') || !hasAscii4(bytes, 8, 'W', 'E', 'B', 'P')) return false
         val riffSize = readIntLe(bytes, 4)
         if (riffSize < 12 || riffSize.toLong() + 8L != bytes.size.toLong()) return false
         val cSize = readIntLe(bytes, 16)
-        val cEnd = 20L + cSize.toLong() + (cSize and 1).toLong()
-        if (cSize < 0 || cEnd > bytes.size.toLong()) return false
+        val cPayEnd = 20L + cSize.toLong(); val cPad = cSize and 1; val cEnd = cPayEnd + cPad.toLong()
+        if (cSize < 0 || cEnd > bytes.size.toLong() || (cPad == 1 && bytes[cPayEnd.toInt()] != 0.toByte())) return false
         return when {
             hasAscii4(bytes, 12, 'V', 'P', '8', ' ') -> cEnd == bytes.size.toLong() && isValidWebpVp8(bytes, 20, cSize)
             hasAscii4(bytes, 12, 'V', 'P', '8', 'L') -> cEnd == bytes.size.toLong() && isValidWebpVp8L(bytes, 20, cSize)
@@ -321,28 +391,33 @@ internal object ImageContainerValidator {
                 ) return false
                 val cw = u24Le(bytes, 24) + 1; val ch = u24Le(bytes, 27) + 1
                 if (!isValidImageDims(cw, ch)) return false
-                val isAnim = (u8(bytes, 20) and 0x02) != 0
-                var pos = 30; var hasImg = false; var seenAnim = false; var seenAnmf = false; var seenAlph = false; var chunks = 0
+                val flags = u8(bytes, 20)
+                val isAnim = (flags and 0x02) != 0; val hasAlphaFlag = (flags and 0x10) != 0
+                var pos = 30; var hasImg = false; var seenAnim = false; var seenAnmf = false; var seenAlph = false; var pendingAlph = false; var anyFrameAlpha = false; var chunks = 0
                 while (pos < bytes.size) {
                     if (++chunks > MAX_WEBP_CHUNKS || pos + 8 > bytes.size || !isPrintableFourCc(bytes, pos)) return false
                     val sz = readIntLe(bytes, pos + 4)
-                    val next = pos.toLong() + 8L + sz.toLong() + (sz and 1).toLong()
-                    if (sz < 0 || next > bytes.size.toLong()) return false
+                    val payEnd = pos.toLong() + 8L + sz.toLong(); val pad = sz and 1; val next = payEnd + pad.toLong()
+                    if (sz < 0 || next > bytes.size.toLong() || (pad == 1 && bytes[payEnd.toInt()] != 0.toByte())) return false
+                    if (pendingAlph && !hasAscii4(bytes, pos, 'V', 'P', '8', ' ')) return false
                     when {
+                        hasAscii4(bytes, pos, 'V', 'P', '8', 'X') -> return false
                         hasAscii4(bytes, pos, 'A', 'L', 'P', 'H') ->
-                            if (isAnim || seenAlph || hasImg || sz < 1) return false else seenAlph = true
+                            if (isAnim || !hasAlphaFlag || seenAlph || hasImg || sz < 1) return false else { seenAlph = true; pendingAlph = true }
                         hasAscii4(bytes, pos, 'V', 'P', '8', ' ') ->
-                            if (isAnim || hasImg || !isValidWebpVp8(bytes, pos + 8, sz, cw, ch)) return false else hasImg = true
+                            if (isAnim || hasImg || hasAlphaFlag != pendingAlph || !isValidWebpVp8(bytes, pos + 8, sz, cw, ch, exactDims = true)) return false else { pendingAlph = false; hasImg = true }
                         hasAscii4(bytes, pos, 'V', 'P', '8', 'L') ->
-                            if (isAnim || seenAlph || hasImg || !isValidWebpVp8L(bytes, pos + 8, sz, cw, ch)) return false else hasImg = true
+                            if (isAnim || seenAlph || hasImg || !isValidWebpVp8L(bytes, pos + 8, sz, cw, ch, exactDims = true) || vp8LHasAlpha(bytes, pos + 8) != hasAlphaFlag) return false else hasImg = true
                         hasAscii4(bytes, pos, 'A', 'N', 'I', 'M') ->
                             if (!isAnim || seenAnim || seenAnmf || sz != 6) return false else seenAnim = true
-                        hasAscii4(bytes, pos, 'A', 'N', 'M', 'F') ->
-                            if (!isAnim || !seenAnim || !isValidWebpAnmf(bytes, pos, sz, cw, ch)) return false else { seenAnmf = true; hasImg = true }
+                        hasAscii4(bytes, pos, 'A', 'N', 'M', 'F') -> {
+                            val fr = if (!isAnim || !seenAnim) -1 else isValidWebpAnmf(bytes, pos, sz, cw, ch, hasAlphaFlag)
+                            if (fr < 0) return false else { seenAnmf = true; hasImg = true; if (fr == 1) anyFrameAlpha = true }
+                        }
                     }
                     pos = next.toInt()
                 }
-                hasImg && (!isAnim || seenAnim)
+                hasImg && !pendingAlph && (!isAnim || (seenAnim && (!hasAlphaFlag || anyFrameAlpha)))
             }
             else -> false
         }

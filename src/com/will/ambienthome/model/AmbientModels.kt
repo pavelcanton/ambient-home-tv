@@ -1,7 +1,7 @@
 package com.will.ambienthome.model
 
 /**
- * Чистые модели данных для возможностей Ambient Home 3.2.1:
+ * Чистые модели данных для возможностей Ambient Home 3.2.2:
  * стили часов, ночной кино-режим, погода, «Сейчас играет», таймер сна,
  * холодный автозапуск, Wake-on-LAN, USB и LAN Web-пульт.
  */
@@ -43,12 +43,20 @@ data class NightConfig(
     val mode: NightMode = NightMode.AUTO,
     val startHour: Int = DEFAULT_START_HOUR,
     val endHour: Int = DEFAULT_END_HOUR,
-    val nightDimPercent: Int = DEFAULT_NIGHT_DIM
+    val nightDimPercent: Int = DEFAULT_NIGHT_DIM,
+    val useSunSchedule: Boolean = false,
+    val sunriseMin: Int = UNSET_SOLAR_MIN,
+    val sunsetMin: Int = UNSET_SOLAR_MIN
 ) {
+    val hasSolarWindow: Boolean
+        get() = sunriseMin in 0..1439 && sunsetMin in 0..1439 && sunriseMin != sunsetMin
+
     companion object {
         const val DEFAULT_START_HOUR = 22
         const val DEFAULT_END_HOUR = 7
         const val DEFAULT_NIGHT_DIM = 55
+        const val UNSET_SOLAR_MIN = -1
+        val NIGHT_DIM_PRESETS: IntArray = intArrayOf(30, 40, 50, 55, 68, 82)
     }
 }
 
@@ -68,7 +76,10 @@ data class WeatherConfig(
     val longitude: Double = Double.NaN
 ) {
     val isConfigured: Boolean
-        get() = cityName.isNotBlank() && latitude in -90.0..90.0 && longitude in -180.0..180.0
+        get() = !WebRemoteProtocol.hasForbiddenTextChar(cityName) &&
+            cityName.any { ch -> ch > ' ' && !ch.isWhitespace() && !ch.isSurrogate() } &&
+            latitude.isFinite() && longitude.isFinite() &&
+            latitude in -90.0..90.0 && longitude in -180.0..180.0
 }
 
 data class HourlyForecast(
@@ -110,6 +121,11 @@ data class WeatherSnapshot(
         pillTempText
     } else {
         "$pillTempText · ${condition.trim()}"
+    }
+
+    companion object {
+        const val OPEN_METEO_ATTRIBUTION: String =
+            "Weather data by Open-Meteo.com (CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/) · Free API for non-commercial use (<10,000 calls/day)"
     }
 }
 
@@ -188,7 +204,7 @@ data class UsbVolumeInfo(
     val label: String
 )
 
-data class DailyWallpaperMeta(
+class DailyWallpaperMeta(
     val url: String,
     val caption: String,
     val dateKey: String
@@ -267,7 +283,7 @@ data class AmbientClockLayout(
     }
 }
 
-data class QuickControlState(
+class QuickControlState(
     val nightLabel: String,
     val sleepLabel: String,
     val webRemoteEnabled: Boolean,
@@ -335,15 +351,11 @@ internal object MediaRoutingPolicy {
     fun isResumableState(state: Int?): Boolean = state == STATE_PAUSED
 
     fun decideTransportOp(action: String, playbackState: Int?): String {
+        if (playbackState == null || playbackState == STATE_ERROR) return ""
         val playing = isPlayingState(playbackState)
-        val dead = playbackState == null || playbackState == STATE_ERROR
         return when (action) {
-            "media_pause" -> when {
-                dead -> ""
-                playbackState == STATE_PAUSED -> "noop"
-                else -> "pause"
-            }
-            "media_play" -> if (playing) "noop" else if (dead) "" else "play"
+            "media_pause" -> if (playbackState == STATE_PAUSED) "noop" else "pause"
+            "media_play" -> if (playing) "noop" else "play"
             "media_play_pause" -> if (playing) "pause" else "play"
             "media_next" -> "next"
             "media_prev" -> "prev"
@@ -417,15 +429,94 @@ internal object SleepTimerPolicy {
         graceMs.coerceAtLeast(0L).let { g -> nowMs > deadlineMs && deadlineMs <= Long.MAX_VALUE - g && nowMs > deadlineMs + g }
 
     fun resolveSafeSleepFifo(dir: java.io.File?, fifoName: String): java.io.File? = try {
-        val d = dir ?: return null; val dp = d.toPath()
-        if (WebRemoteProtocol.isSymlinkPath(dp) || !java.nio.file.Files.isDirectory(dp, java.nio.file.LinkOption.NOFOLLOW_LINKS)) null
-        else java.io.File(d, fifoName).takeIf { it.parentFile?.canonicalPath == d.canonicalPath }
+        if (dir == null || fifoName.isEmpty() || fifoName == "." || fifoName == ".." ||
+            fifoName.indexOf('/') >= 0 || fifoName.indexOf('\\') >= 0 || fifoName.indexOf(':') >= 0 ||
+            fifoName.indexOf('\u0000') >= 0 || WebRemoteProtocol.hasForbiddenTextChar(fifoName)
+        ) null else {
+            val dp = dir.toPath()
+            if (WebRemoteProtocol.isSymlinkOrJunctionPath(dp) ||
+                !java.nio.file.Files.isDirectory(dp, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            ) null else {
+                val normDir = dp.toAbsolutePath().normalize()
+                val resolved = normDir.resolve(fifoName).normalize()
+                if (resolved.parent != normDir || resolved.fileName?.toString() != fifoName ||
+                    WebRemoteProtocol.isSymlinkOrJunctionPath(resolved) ||
+                    resolved.toFile().parentFile?.canonicalPath != dir.canonicalPath
+                ) null else resolved.toFile()
+            }
+        }
     } catch (_: Throwable) { null }
 
-    fun precheckSleepFifo(fifo: java.io.File): String? {
-        val p = fifo.toPath()
-        if (!java.nio.file.Files.exists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return "bridge_fifo_missing"
-        return if (WebRemoteProtocol.isSymlinkPath(p) || java.nio.file.Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
-            java.nio.file.Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) "bridge_not_fifo" else null
+    fun precheckSleepFifo(fifo: java.io.File): String? = try {
+        if (fifo.path.indexOf('\u0000') >= 0) "bridge_io_error"
+        else {
+            val p = fifo.toPath()
+            if (!java.nio.file.Files.exists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) "bridge_fifo_missing"
+            else if (WebRemoteProtocol.isSymlinkPath(p) || java.nio.file.Files.isSymbolicLink(p) ||
+                java.nio.file.Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+                java.nio.file.Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            ) "bridge_not_fifo" else null
+        }
+    } catch (_: SecurityException) {
+        "bridge_permission_denied"
+    } catch (_: java.nio.file.AccessDeniedException) {
+        "bridge_permission_denied"
+    } catch (_: Throwable) {
+        "bridge_io_error"
     }
+}
+
+/** Локализованные русские подписи секций и dot-путей схемы бэкапа (0 зависимостей, чистый DAG). */
+internal object BackupLabelsRu {
+    val KNOWN_SECTION_KEYS: Map<String, Set<String>> = mapOf(
+        "appearance" to setOf("homeMode", "wallpaperSource", "wallpaperIntervalMin", "dimPercent", "showClock", "ambientTimeoutMin", "clockStyle", "wallpaperLocked", "dockPinnedOnly"),
+        "layout" to setOf("pinnedPackages", "dockOrder", "hiddenPackages"),
+        "night" to setOf("mode", "startHour", "endHour", "nightDimPercent", "useSunSchedule"),
+        "sleep" to setOf("hdmiOff"),
+        "weather" to setOf("cityName", "latitude", "longitude"),
+        "bootAutoLaunch" to setOf("enabled", "packageName"),
+        "wol" to setOf("name", "mac", "broadcastIp"),
+        "webRemote" to setOf("enabled", "port")
+    )
+
+    private val SECTION_LABELS_RU: Map<String, String> = mapOf(
+        "appearance" to "Оформление", "layout" to "Приложения и док", "night" to "Ночной режим",
+        "sleep" to "Таймер сна", "weather" to "Погода", "bootAutoLaunch" to "Автозапуск",
+        "wol" to "Включение ПК (WoL)", "webRemote" to "LAN Web-пульт"
+    )
+
+    private val FIELD_LABELS_RU: Map<String, String> = mapOf(
+        "appearance.homeMode" to "Режим главного экрана",
+        "appearance.wallpaperSource" to "Источник обоев",
+        "appearance.clockStyle" to "Стиль часов заставки",
+        "appearance.wallpaperIntervalMin" to "Интервал смены обоев",
+        "appearance.dimPercent" to "Затемнение обоев",
+        "appearance.ambientTimeoutMin" to "Таймер заставки",
+        "appearance.showClock" to "Часы на главном экране",
+        "appearance.wallpaperLocked" to "Фиксация обоев",
+        "appearance.dockPinnedOnly" to "Только избранные в доке",
+        "layout.pinnedPackages" to "Избранные приложения",
+        "layout.dockOrder" to "Порядок приложений в доке",
+        "layout.hiddenPackages" to "Скрытые приложения",
+        "night.mode" to "Ночной кино-режим",
+        "night.startHour" to "Начало ночного режима",
+        "night.endHour" to "Конец ночного режима",
+        "night.nightDimPercent" to "Ночное затемнение",
+        "night.useSunSchedule" to "Ночной режим по закату/рассвету",
+        "sleep.hdmiOff" to "Гашение HDMI по таймеру сна",
+        "weather.cityName" to "Город погоды",
+        "weather.latitude" to "Широта погоды",
+        "weather.longitude" to "Долгота погоды",
+        "bootAutoLaunch.enabled" to "Холодный автозапуск",
+        "bootAutoLaunch.packageName" to "Приложение автозапуска",
+        "wol.name" to "Имя ПК (WoL)",
+        "wol.mac" to "MAC-адрес ПК (WoL)",
+        "wol.broadcastIp" to "Широковещательный IP (WoL)",
+        "webRemote.enabled" to "Состояние LAN Web-пульта",
+        "webRemote.port" to "Порт LAN Web-пульта"
+    )
+
+    fun localizeSectionKey(key: String): String = SECTION_LABELS_RU[key] ?: key
+    fun localizeWarningPath(path: String): String = FIELD_LABELS_RU[path] ?: SECTION_LABELS_RU[path] ?: path
+    fun localizeWarnings(warnings: List<String>): List<String> = warnings.map(::localizeWarningPath)
 }

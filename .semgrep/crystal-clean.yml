@@ -99,7 +99,7 @@ rules:
       include:
         - "**/launcher/src/**"
         - "**/src/**"
-    pattern-regex: 'catch\s*\(\s*(?:[A-Za-z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)\s*:\s*Throwable\s*\)\s*\{\s*\}'
+    pattern-regex: 'catch\s*\(\s*(?:[A-Za-z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)\s*:\s*Throwable\s*\)\s*\{(?:\s|//[^\r\n]*|/\*[\s\S]*?\*/)*\}'
 
   - id: ambient-no-runtime-exec
     languages: [kotlin]
@@ -120,7 +120,7 @@ rules:
   - id: ambient-no-unsafe-http-redirect
     languages: [kotlin]
     severity: ERROR
-    message: "instanceFollowRedirects = true or HttpURLConnection.setFollowRedirects(true) bypasses host/HTTPS SSRF allowlists; handle redirects explicitly."
+    message: "instanceFollowRedirects = true or implicit default HttpURLConnection follow-redirects bypasses host/HTTPS SSRF allowlists; set instanceFollowRedirects = false explicitly."
     paths:
       include:
         - "**/launcher/src/**"
@@ -137,6 +137,34 @@ rules:
       - pattern: java.net.HttpURLConnection.setFollowRedirects(true)
       - pattern: javax.net.ssl.HttpsURLConnection.setFollowRedirects(true)
       - pattern: setFollowRedirects(true)
+      - patterns:
+          - pattern-either:
+              - pattern: $U.openConnection(...) as HttpURLConnection
+              - pattern: $U.openConnection(...) as HttpsURLConnection
+              - pattern: $U.openConnection(...) as java.net.HttpURLConnection
+              - pattern: $U.openConnection(...) as javax.net.ssl.HttpsURLConnection
+              - pattern: ($U.openConnection(...) as HttpURLConnection)
+              - pattern: ($U.openConnection(...) as HttpsURLConnection)
+          - pattern-not-inside: |
+              ($U.openConnection(...) as $T).apply {
+                  ...
+                  instanceFollowRedirects = false
+                  ...
+              }
+          - pattern-not-inside: |
+              ($U.openConnection(...) as $T).apply {
+                  ...
+                  setInstanceFollowRedirects(false)
+                  ...
+              }
+          - pattern-not-inside: |
+              val $C = $U.openConnection(...) as $T
+              ...
+              $C.instanceFollowRedirects = false
+          - pattern-not-inside: |
+              val $C = $U.openConnection(...) as $T
+              ...
+              $C.setInstanceFollowRedirects(false)
 
   - id: ambient-no-non-atomic-rename
     languages: [kotlin]
@@ -166,12 +194,12 @@ rules:
   - id: ambient-no-dom-xss-sinks
     languages: [generic]
     severity: ERROR
-    message: "DOM XSS sinks (innerHTML/outerHTML/srcdoc/insertAdjacentHTML/createContextualFragment/document.write(ln)/eval/Function) are forbidden."
+    message: "DOM XSS sinks (innerHTML/outerHTML/srcdoc/setHTMLUnsafe/parseHTMLUnsafe/insertAdjacentHTML/createContextualFragment/document.write(ln)/eval/Function) are forbidden."
     paths:
       include:
         - "**/web_remote.html"
         - "**/TvCheckReport.ps1"
-    pattern-regex: '(?:\.|\[[ \t]*[''"\x60])(?:innerHTML|outerHTML|srcdoc)(?:[''"\x60][ \t]*\])?\s*\+?=|(?:\.|\[[ \t]*[''"\x60])(?:insertAdjacentHTML|createContextualFragment)(?:[''"\x60][ \t]*\])?\s*\(|\bdocument(?:\.write(?:ln)?|\[[ \t]*[''"\x60]write(?:ln)?[''"\x60][ \t]*\])\s*\(|\.(?:setAttribute)\s*\(\s*[''"\x60]srcdoc[''"\x60]|(?:(?:\bwindow|\bglobalThis|\bself)\s*\[\s*[''"\x60](?:eval|Function)[''"\x60]\s*\]|\beval|(?:\bnew\s+)?\bFunction)\s*\('
+    pattern-regex: '(?:\.|\[[ \t]*[''"\x60])(?i:innerHTML|outerHTML|srcdoc)(?:[''"\x60][ \t]*\])?\s*\+?=|(?:\.|\[[ \t]*[''"\x60])(?:insertAdjacentHTML|createContextualFragment|setHTMLUnsafe|parseHTMLUnsafe)(?:[''"\x60][ \t]*\])?\s*\(|\bDocument\.parseHTMLUnsafe\s*\(|\bdocument(?:\.write(?:ln)?|\[[ \t]*[''"\x60]write(?:ln)?[''"\x60][ \t]*\])\s*\(|\.(?:setAttribute|setAttributeNS)\s*\((?:[^,()\r\n]+,\s*)?[''"\x60](?i:srcdoc)[''"\x60]|(?:(?:\bwindow|\bglobalThis|\bself)\s*\[\s*[''"\x60](?:eval|Function)[''"\x60]\s*\]|\beval|(?:\bnew\s+)?\bFunction)\s*\('
 
   - id: ambient-no-external-cdn-urls
     languages: [generic]
@@ -181,7 +209,7 @@ rules:
       include:
         - "**/web_remote.html"
         - "**/TvCheckReport.ps1"
-    pattern-regex: '(?is)(?:<(?:script|link|img|iframe|embed|source|video|audio)\b[^>]*\b(?:src|href)\s*=\s*["\x27]?|<object\b[^>]*\bdata\s*=\s*["\x27]?|@import\b[^;]*(?:url\s*\(\s*)?["\x27]?|\burl\s*\(\s*["\x27]?|\b(?:fetch|import|importScripts)\s*\(\s*["\x27\x60]|\bnew\s+WebSocket\s*\(\s*["\x27\x60]|\.\s*open\s*\(\s*["\x27][^"\x27\r\n]+["\x27]\s*,\s*["\x27\x60])(?:https?:|wss?:)?//'
+    pattern-regex: '(?is)(?:<(?:script|link|img|iframe|embed|source|video|audio)\b[^>]*\b(?:src|href)\s*=\s*["\x27]?|<object\b[^>]*\bdata\s*=\s*["\x27]?|@import\b[^;]*(?:url\s*\(\s*)?["\x27]?|\burl\s*\(\s*["\x27]?|\b(?:fetch|import|importScripts)\s*\(\s*["\x27\x60]|(?:\bnavigator\s*\.\s*|\.\s*)sendBeacon\s*\(\s*["\x27\x60]|\bnew\s+(?:WebSocket|EventSource|Worker|SharedWorker)\s*\(\s*["\x27\x60]|\.\s*open\s*\(\s*["\x27][^"\x27\r\n]+["\x27]\s*,\s*["\x27\x60])(?:https?:|wss?:)?//'
 
   - id: hk1-no-wpa-cli-as-root
     languages: [bash]
@@ -189,12 +217,12 @@ rules:
     message: "HK1 Anti-Brick rule: calling wpa_cli as root corrupts Android 13 Wi-Fi HAL / wpa_supplicant state."
     paths:
       include:
-        - "**/tv-cleanup/**/*.sh"
-        - "**/launcher/extras/**/*.sh"
-        - "**/extras/**/*.sh"
+        - "**/*.sh"
+        - "*.sh"
       exclude:
         - "**/test_*.sh"
-    pattern-regex: '^\s*[^#\n]*\bwpa_cli\b'
+        - "test_*.sh"
+    pattern-regex: '(?m)^(?![ \t]*#)(?:[ \t]*|(?:(?:"(?:\\.|[^"\\\r\n])*"|''[^''\r\n]*''|\$\{[^}\r\n]*\}|\\.|(?<![ \t;&|()])#|[^#"''\r\n\\$])|\$(?!\{))*(?:[;&|(!\x60{][ \t]*|\b(?:if|elif|then|do|else|while|until|command|builtin|time|exec|env|nohup)[ \t]+))(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\\r\n])*"|''[^''\r\n]*''|[^\s;&|()#\r\n]*)|\d*(?:>>?|<<?-?|<>|>&|<&)[ \t]*[^\s;&|()#\r\n]+|(?:command|builtin|time|exec|!))[ \t]+)*(?:(?:[^\s;&|()#"''\r\n]*/)?\\?w\\?p\\?a\\?_\\?c\\?l\\?i|"(?:[^"\r\n]*/)?wpa_cli"|''(?:[^''\r\n]*/)?wpa_cli'')(?:[ \t;&|)\r\n]|$)'
 
   - id: hk1-no-shell-eval
     languages: [bash]
@@ -202,31 +230,28 @@ rules:
     message: "Shell eval is forbidden in root/install scripts; use strict POSIX case dispatch and quoted arguments."
     paths:
       include:
-        - "**/tv-cleanup/**/*.sh"
-        - "**/launcher/extras/**/*.sh"
-        - "**/launcher/scripts/**/*.sh"
         - "**/launcher/build.sh"
-        - "**/extras/**/*.sh"
-        - "**/scripts/**/*.sh"
-        - "**/build.sh"
         - "build.sh"
+        - "**/*.sh"
+        - "*.sh"
       exclude:
         - "**/test_*.sh"
-    pattern-regex: '(?m)^(?![ \t]*#)(?:[ \t]*|[^#\r\n]*[;&|(!\x60{][ \t]*|[^#\r\n]*\b(?:if|elif|then|do|else|while|until|command|builtin|time)[ \t]+)(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s;&|()#\r\n]*)|\d*(?:>>?|<<?-?|<>|>&|<&)[ \t]*[^\s;&|()#\r\n]+|(?:command|builtin|time|!))[ \t]+)*eval[ \t]+'
+        - "test_*.sh"
+    pattern-regex: '(?m)^(?![ \t]*#)(?:[ \t]*|(?:(?:"(?:\\.|[^"\\\r\n])*"|''[^''\r\n]*''|\$\{[^}\r\n]*\}|\\.|(?<![ \t;&|()])#|[^#"''\r\n\\$])|\$(?!\{))*(?:[;&|(!\x60{][ \t]*|\b(?:if|elif|then|do|else|while|until|command|builtin|time|exec|env|nohup)[ \t]+))(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\\r\n])*"|''[^''\r\n]*''|[^\s;&|()#\r\n]*)|\d*(?:>>?|<<?-?|<>|>&|<&)[ \t]*[^\s;&|()#\r\n]+|(?:command|builtin|time|exec|!))[ \t]+)*(?:\\?e\\?v\\?a\\?l|"eval"|''eval'')(?:[ \t]+|$)'
 
   - id: hk1-no-chmod-untrusted-dir
     languages: [generic]
     severity: ERROR
-    message: "V-02/V-03: chmod on app-owned/tmp paths follows symlinks as root; stage inside 0700 $STAGE_DIR instead."
+    message: "V-02/V-03: chmod or symlink-following chown (without -h) on app-owned/tmp paths follows symlinks as root; stage inside 0700 $STAGE_DIR and use chown -h."
     paths:
       include:
-        - "**/tv-cleanup/device/**/*.sh"
         - "**/tv-cleanup/deploy/**/*.sh"
-        - "**/launcher/extras/**/*.sh"
-        - "**/extras/**/*.sh"
+        - "**/*.sh"
+        - "*.sh"
       exclude:
         - "**/test_*.sh"
-    pattern-regex: '^\s*[^#\n]*\bchmod\s+[^\n]*(?:\$\{?(?:LOG|FIFO|_hs_(?:files|dst)|_hh_dst|_ef_files)\}?|\$\{?APP_DIR\}?/files|/data/local/tmp)'
+        - "test_*.sh"
+    pattern-regex: '(?m)^(?![ \t]*#)(?:[ \t]*|(?:(?:"(?:\\.|[^"\\\r\n])*"|''[^''\r\n]*''|\$\{[^}\r\n]*\}|\\.|(?<![ \t;&|()])#|[^#"''\r\n\\$])|\$(?!\{))*(?:[;&|(!\x60{][ \t]*|\b(?:if|elif|then|do|else|while|until|command|builtin|time|exec|env|nohup)[ \t]+))(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\\r\n])*"|''[^''\r\n]*''|[^\s;&|()#\r\n]*)|\d*(?:>>?|<<?-?|<>|>&|<&)[ \t]*[^\s;&|()#\r\n]+|(?:command|builtin|time|exec|!))[ \t]+)*(?:(?:\\?c\\?h\\?m\\?o\\?d|"chmod"|''chmod'')[ \t]+[^#\r\n]*?(?:\$\{?(?:LOG|FIFO|APP_DIR|FILES_DIR|_[A-Za-z0-9_]*(?:fifo|files)[A-Za-z0-9_]*|_(?:hs|hh|was|ef|sf)_dst)\b\}?|/data/(?:local/tmp|(?:data|user|user_de)/)|/sdcard\b|/storage/emulated\b)|(?:\b(?:run_)?chown|"chown"|''chown'')[ \t]+(?:-[RcvfLHP]+[ \t]+)*(?!-(?:[Rcvf]*h|-no-dereference)\b)[^#\r\n]*?(?:\$\{?(?:LOG|FIFO|APP_DIR|FILES_DIR|_[A-Za-z0-9_]*(?:fifo|files|tmp|dst)[A-Za-z0-9_]*)\b\}?|/data/(?:local/tmp|(?:data|user|user_de)/)|/sdcard\b|/storage/emulated\b))'
 
   - id: ps1-require-cmdletbinding
     languages: [generic]
@@ -235,6 +260,8 @@ rules:
     paths:
       include:
         - "**/tv-cleanup/tv-*.ps1"
+        - "**/tv-*.ps1"
+        - "tv-*.ps1"
         - "**/launcher/*.ps1"
         - "**/launcher/**/*.ps1"
         - "build.ps1"

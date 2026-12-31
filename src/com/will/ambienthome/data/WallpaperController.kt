@@ -26,21 +26,15 @@ class WallpaperController(
 
     internal companion object {
         const val TAG = "AmbientHome"
+        private const val CANCELLED_RETRY_DELAY_MS = 15_000L
 
         @Volatile
         internal var bitmapRecycler: (Bitmap) -> Unit = { bmp ->
-            try {
-                if (!bmp.isRecycled) bmp.recycle()
-            } catch (_: Throwable) {
-            }
+            try { if (!bmp.isRecycled) bmp.recycle() } catch (_: Throwable) {}
         }
 
         internal fun recycleQuietly(bmp: Bitmap?) {
-            if (bmp == null) return
-            try {
-                bitmapRecycler(bmp)
-            } catch (_: Throwable) {
-            }
+            if (bmp != null) try { bitmapRecycler(bmp) } catch (_: Throwable) {}
         }
     }
 
@@ -60,6 +54,7 @@ class WallpaperController(
     private var screenW: Int = 1920
     private var screenH: Int = 1080
     private var resumed: Boolean = false
+    @Volatile private var paused: Boolean = false
 
     @Volatile
     private var alive: Boolean = true
@@ -69,16 +64,21 @@ class WallpaperController(
 
     private var appliedKey: WpRequestKey? = null
     private var appliedWasFallback: Boolean = false
+    private var fallbackSource: WallpaperSource? = null
+    private var fallbackIndex: Int = -1
     private var pendingBaseKey: WpRequestKey? = null
     private var pendingPersist: Boolean = false
     private var pendingDelta: Int = 0
     private var pendingForceReload: Boolean = false
     private var lastNightActive: Boolean = false
     private var lastDayStamp: Int = -1
+    private val dailyRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val dailyRefreshForcePending = java.util.concurrent.atomic.AtomicBoolean(false)
     private val queuedResult = java.util.concurrent.atomic.AtomicReference<Pair<Long, WallpaperRepository.BakedWallpaper?>?>(null)
 
     @Volatile internal var mainPoster: ((Runnable) -> Boolean)? = null
     @Volatile internal var mainDelayedPoster: ((Runnable, Long) -> Boolean)? = null
+    @Volatile internal var postDelayedMainHook: ((Runnable, Long) -> Boolean)? = null
     @Volatile internal var mainCallbacksRemover: ((Runnable) -> Unit)? = null
     @Volatile internal var dailyRefresher: ((Context, Boolean) -> OnlineWallpaperProvider.RefreshOutcome)? = null
     @Volatile internal var calendarProvider: (() -> Calendar)? = null
@@ -110,7 +110,7 @@ class WallpaperController(
     }
 
     private fun postMainDelayed(r: Runnable, delayMs: Long): Boolean = try {
-        mainDelayedPoster?.invoke(r, delayMs) ?: mainHandler.postDelayed(r, delayMs)
+        postDelayedMainHook?.invoke(r, delayMs) ?: mainDelayedPoster?.invoke(r, delayMs) ?: mainHandler.postDelayed(r, delayMs)
     } catch (t: Throwable) {
         safeLogWarn(TAG, "mainHandler.postDelayed failed", t)
         false
@@ -155,9 +155,9 @@ class WallpaperController(
     }
 
     fun onResume(newState: LauncherState) {
+        paused = false
         resumed = true
         state = newState
-        lastNightActive = isNightNow()
         lastDayStamp = currentDayStamp()
         requestIfNeeded(advance = false, persistImmediately = false)
         scheduleRotation()
@@ -165,6 +165,7 @@ class WallpaperController(
     }
 
     fun onPause() {
+        paused = true
         resumed = false
         removeMainCallbacks(rotateTask)
         removeMainCallbacks(dailyRefreshTask)
@@ -173,6 +174,7 @@ class WallpaperController(
 
     fun onDestroy() {
         alive = false
+        paused = true
         resumed = false
         queuedResult.getAndSet(null)?.second?.let { recycleQuietly(it.bitmap) }
         removeMainCallbacks(rotateTask)
@@ -229,12 +231,8 @@ class WallpaperController(
             lastDayStamp = today
         }
         val nowNight = isNightNow()
-        if (nowNight != lastNightActive) {
-            val accepted = requestStepChecked(delta = 0, persistImmediately = false, forceReload = false)
-            if (accepted) {
-                lastNightActive = nowNight
-                return true
-            }
+        if (nowNight != lastNightActive && pendingBaseKey?.nightActive != nowNight) {
+            return requestStepChecked(delta = 0, persistImmediately = false, forceReload = false)
         }
         return false
     }
@@ -389,8 +387,19 @@ class WallpaperController(
                     val delivered = consumeQueuedResult(gen)
                     onBakeFinished(gen, finalKey, delivered)
                 })
-                if (!posted) recycleUnpostedResult(gen)
+                if (!posted) {
+                    recycleUnpostedResult(gen)
+                    clearPendingIfCurrent(gen)
+                }
+            } else {
+                clearPendingIfCurrent(gen)
             }
+        }
+    }
+
+    private fun clearPendingIfCurrent(gen: Long) {
+        if (gen == requestGen) {
+            pendingBaseKey = null; pendingPersist = false; pendingDelta = 0; pendingForceReload = false
         }
     }
 
@@ -400,12 +409,7 @@ class WallpaperController(
         result: WallpaperRepository.BakedWallpaper?
     ) {
         if (result == null) {
-            if (gen == requestGen) {
-                pendingBaseKey = null
-                pendingPersist = false
-                pendingDelta = 0
-                pendingForceReload = false
-            }
+            clearPendingIfCurrent(gen)
             return
         }
         if (!shouldDispatchBake(gen)) {
@@ -417,8 +421,15 @@ class WallpaperController(
         pendingPersist = false
         pendingDelta = 0
         pendingForceReload = false
-        appliedKey = reqKey.copy(index = if (result.isFallback) reqKey.index else result.resolvedIndex)
+        appliedKey = reqKey.copy(index = result.resolvedIndex)
         appliedWasFallback = result.isFallback
+        if (result.isFallback) {
+            fallbackSource = reqKey.source
+            fallbackIndex = result.resolvedIndex
+        } else {
+            fallbackSource = null
+            fallbackIndex = -1
+        }
         lastNightActive = reqKey.nightActive
         currentDailyFile = if (reqKey.source == WallpaperSource.ONLINE_DAILY && !result.isFallback) result.sourceFile else null
         if (!result.isFallback) {
@@ -432,9 +443,14 @@ class WallpaperController(
         val permRelevant = ap.wallpaperSource.requiresMediaPermission()
         val hasPerm = permRelevant && WallpaperRepository.hasMediaPermission(appContext)
         val nightActive = isNightNow()
+        val effIdx = if (appliedWasFallback && fallbackSource == ap.wallpaperSource && fallbackIndex >= 0) {
+            fallbackIndex
+        } else {
+            store.wallpaperIndexFor(ap.wallpaperSource)
+        }
         return WpRequestKey(
             source = ap.wallpaperSource,
-            index = store.wallpaperIndexFor(ap.wallpaperSource),
+            index = effIdx,
             dimPercent = if (ap.wallpaperSource == WallpaperSource.GRADIENT) 0 else ap.dimPercent,
             nightActive = nightActive,
             nightDim = if (nightActive && ap.wallpaperSource != WallpaperSource.GRADIENT) {
@@ -478,37 +494,85 @@ class WallpaperController(
         try { onOnlineRefreshFailed() } catch (t: Throwable) { safeLogWarn(TAG, "onOnlineRefreshFailed failed", t) }
     }
 
+    @Volatile private var dailyWorkerStarted = false
+    private val dailyQueueResubmitted = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun maybeRefreshDailyOnline(force: Boolean = false) {
-        if (!alive || state.appearance.wallpaperSource != WallpaperSource.ONLINE_DAILY) return
+        if (!alive || paused || state.appearance.wallpaperSource != WallpaperSource.ONLINE_DAILY) return
+        if (!dailyRefreshInFlight.compareAndSet(false, true)) {
+            if (force) {
+                dailyRefreshForcePending.set(true)
+                if (!dailyWorkerStarted && dailyQueueResubmitted.compareAndSet(false, true)) {
+                    submitDailyRefreshWorker(force = true, ownsFlight = false)
+                }
+            }
+            return
+        }
+        dailyQueueResubmitted.set(false)
+        submitDailyRefreshWorker(force = force, ownsFlight = true)
+    }
+
+    private fun submitDailyRefreshWorker(force: Boolean, ownsFlight: Boolean) {
         val submitted = try {
             netRunner {
-                if (!alive) return@netRunner
-                val outcome = try {
-                    dailyRefresher?.invoke(appContext, force)
-                        ?: OnlineWallpaperProvider.refreshIfDueDetailed(appContext, force = force)
-                } catch (t: Throwable) {
-                    safeLogWarn(TAG, "OnlineWallpaper refresh failed", t)
-                    OnlineWallpaperProvider.RefreshOutcome.FAILED
+                if (!ownsFlight && !dailyRefreshInFlight.compareAndSet(false, true)) {
+                    if (dailyWorkerStarted) return@netRunner
                 }
-                if (!alive) return@netRunner
-                postMain(Runnable {
-                    if (!alive) return@Runnable
-                    if (outcome == OnlineWallpaperProvider.RefreshOutcome.FAILED) notifyOnlineRefreshFailed()
-                    if (resumed && state.appearance.wallpaperSource == WallpaperSource.ONLINE_DAILY) {
-                        if (outcome == OnlineWallpaperProvider.RefreshOutcome.UPDATED) {
-                            requestStep(delta = 0, persistImmediately = false, forceReload = true)
+                dailyWorkerStarted = true
+                dailyQueueResubmitted.set(false)
+                try {
+                    var effForce = force || dailyRefreshForcePending.getAndSet(false)
+                    while (true) {
+                        dailyRefreshForcePending.set(false)
+                        if (!alive || paused || state.appearance.wallpaperSource != WallpaperSource.ONLINE_DAILY) return@netRunner
+                        val outcome = try {
+                            dailyRefresher?.invoke(appContext, effForce)
+                                ?: OnlineWallpaperProvider.refreshIfDueDetailed(appContext, force = effForce)
+                        } catch (t: Throwable) {
+                            safeLogWarn(TAG, "OnlineWallpaper refresh failed", t)
+                            OnlineWallpaperProvider.RefreshOutcome.FAILED
                         }
-                        scheduleDailyRefresh(afterFailure = outcome == OnlineWallpaperProvider.RefreshOutcome.FAILED)
+                        if (!alive) return@netRunner
+                        if (!effForce && dailyRefreshForcePending.getAndSet(false) &&
+                            (outcome == OnlineWallpaperProvider.RefreshOutcome.SKIPPED_THROTTLED || outcome == OnlineWallpaperProvider.RefreshOutcome.UP_TO_DATE)
+                        ) {
+                            effForce = true
+                            continue
+                        }
+                        postMain(Runnable {
+                            if (!alive || state.appearance.wallpaperSource != WallpaperSource.ONLINE_DAILY) return@Runnable
+                            if (outcome == OnlineWallpaperProvider.RefreshOutcome.FAILED) notifyOnlineRefreshFailed()
+                            if (!paused) {
+                                if (outcome == OnlineWallpaperProvider.RefreshOutcome.UPDATED) {
+                                    requestStep(delta = 0, persistImmediately = false, forceReload = true)
+                                }
+                                if (outcome == OnlineWallpaperProvider.RefreshOutcome.CANCELLED) {
+                                    removeMainCallbacks(dailyRefreshTask)
+                                    postMainDelayed(dailyRefreshTask, CANCELLED_RETRY_DELAY_MS)
+                                } else if (resumed) {
+                                    scheduleDailyRefresh(afterFailure = outcome == OnlineWallpaperProvider.RefreshOutcome.FAILED)
+                                }
+                            }
+                        })
+                        break
                     }
-                })
+                } finally {
+                    dailyWorkerStarted = false
+                    dailyRefreshInFlight.set(false)
+                    if (dailyRefreshForcePending.getAndSet(false)) maybeRefreshDailyOnline(force = true)
+                }
             }
         } catch (t: Throwable) {
             safeLogWarn(TAG, "netRunner rejected daily wallpaper refresh", t)
             false
         }
-        if (!submitted && alive && state.appearance.wallpaperSource == WallpaperSource.ONLINE_DAILY) {
-            notifyOnlineRefreshFailed()
-            if (resumed) scheduleDailyRefresh(afterFailure = true)
+        if (!submitted && ownsFlight) {
+            dailyRefreshForcePending.set(false)
+            dailyRefreshInFlight.set(false)
+            if (alive && !paused && state.appearance.wallpaperSource == WallpaperSource.ONLINE_DAILY) {
+                notifyOnlineRefreshFailed()
+                if (resumed) scheduleDailyRefresh(afterFailure = true)
+            }
         }
     }
 }

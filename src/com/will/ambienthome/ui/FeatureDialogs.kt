@@ -17,7 +17,7 @@ import java.util.Locale
 import java.util.WeakHashMap
 
 /**
- * Feature modal dialogs for Ambient Home 3.2.1:
+ * Feature modal dialogs for Ambient Home 3.2.2:
  * City Picker, Sleep Timer, LAN Web Remote (Hero PIN + RLE QR + live rebind),
  * NotificationListener Access, Choice List, and Scroll-Safe Text Input.
  */
@@ -58,51 +58,7 @@ object FeatureDialogs {
     internal fun resolveInfoDialogInitialFocus(hasTopInfoCard: Boolean): InfoDialogInitialFocus =
         if (hasTopInfoCard) InfoDialogInitialFocus.TOP_INFO_CARD else InfoDialogInitialFocus.PRIMARY_ACTION
 
-    internal fun isWebRemoteUrlOnline(url: String): Boolean {
-        for (i in 0 until url.length) { val c = url[i].code; if (c < 0x20 || c == 0x7F) return false }
-        val s = url.trim()
-        val schemeEnd = when { s.startsWith("http://") -> 7; s.startsWith("https://") -> 8; else -> return false }
-        var authEnd = s.length
-        for (i in 0 until s.length) {
-            val c = s[i]
-            if (c.code < 0x21 || c.code > 0x7E || c == '<' || c == '>') return false
-            if (i >= schemeEnd && authEnd == s.length && (c == '/' || c == '?' || c == '#')) authEnd = i
-        }
-        if (authEnd <= schemeEnd) return false
-        var pStart = -1
-        if (s[schemeEnd] == '[') {
-            val close = s.indexOf(']', schemeEnd + 1); if (close <= schemeEnd + 1 || close >= authEnd) return false
-            var hasColon = false
-            for (i in schemeEnd + 1 until close) {
-                val c = s[i]
-                if (c == ':') hasColon = true
-                else if (!(c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' || c == '.')) return false
-            }
-            if (!hasColon) return false
-            if (close + 1 < authEnd) { if (s[close + 1] != ':') return false; pStart = close + 2 }
-        } else {
-            var hEnd = authEnd
-            for (i in schemeEnd until authEnd) {
-                val c = s[i]
-                if (c == '@') return false
-                if (c == ':' && hEnd == authEnd) { hEnd = i; pStart = i + 1 }
-            }
-            if (hEnd <= schemeEnd || s[schemeEnd] == '.' || s[hEnd - 1] == '.') return false
-            var prevDot = false
-            for (i in schemeEnd until hEnd) {
-                val c = s[i]
-                if (c == '.') { if (prevDot) return false; prevDot = true }
-                else { prevDot = false; if (!(c in '0'..'9' || c in 'a'..'z' || c in 'A'..'Z' || c == '-')) return false }
-            }
-        }
-        if (pStart >= 0) {
-            val pLen = authEnd - pStart; if (pLen !in 1..5) return false
-            var port = 0
-            for (i in pStart until authEnd) { val d = s[i] - '0'; if (d !in 0..9) return false; port = port * 10 + d }
-            if (port !in 1..65535) return false
-        }
-        return true
-    }
+    internal fun isWebRemoteUrlOnline(url: String): Boolean = com.will.ambienthome.ui.isWebRemoteUrlOnline(url)
 
     internal fun sanitizeWebRemoteDisplayUrl(url: String): String {
         if (!isWebRemoteUrlOnline(url)) return ""
@@ -130,8 +86,10 @@ object FeatureDialogs {
 
     internal fun buildWebRemoteQrPayload(enabled: Boolean, url: String, startError: String, pin: String): String? {
         if (classifyWebRemoteDisplayState(enabled, url, startError) != WebRemoteDisplayState.ONLINE) return null
+        val cleanPin = pin.trim()
+        if (cleanPin.length != 6 || cleanPin.any { it !in '0'..'9' }) return null
         val cleanUrl = sanitizeWebRemoteDisplayUrl(url)
-        if (cleanUrl.isEmpty() || (pin.isNotBlank() && cleanUrl.contains(pin))) return null
+        if (cleanUrl.isEmpty() || cleanUrl.contains(cleanPin)) return null
         if (cleanUrl.toByteArray(Charsets.UTF_8).size > MiniQr.MAX_UTF8_BYTES) return null
         return if (MiniQr.encodeOrNull(cleanUrl) != null) cleanUrl else null
     }
@@ -182,11 +140,14 @@ object FeatureDialogs {
         })
     }
 
-    private fun addDialogHeader(ctx: Context, title: String, titleSp: Float, radiusDp: Int, contentW: Int): LinearLayout =
-        TvDialogs.createCard(ctx, padH = 26, padV = 20, radiusDp = radiusDp).apply {
-            addView(TvDialogs.createTitleView(ctx, title, titleSp, 10, contentW))
-            addView(TvDialogs.createDivider(ctx, contentW, bottomDp = 12))
-        }
+    internal fun assembleFeatureCard(
+        ctx: Context, card: LinearLayout, title: String, titleSp: Float, contentW: Int,
+        body: LinearLayout, reservedDp: Int = 120, cardPadVDp: Int = 20
+    ): ScrollView = TvDialogs.assembleScrollableCard(
+        ctx, card,
+        listOf(TvDialogs.createTitleView(ctx, title, titleSp, 10, contentW), TvDialogs.createDivider(ctx, contentW, bottomDp = 12)),
+        body, reservedDp = reservedDp, cardPadVDp = cardPadVDp
+    )
 
     fun showCityPicker(
         ctx: Context, presets: List<CityPreset>, currentCity: String, onPick: (CityPreset) -> Unit,
@@ -194,7 +155,7 @@ object FeatureDialogs {
     ): Dialog {
         val contentW = TvDialogs.contentWidthPx(ctx, 500, 26); var acted = false
         val dialog = TvDialogs.createDialog(ctx, onDismiss, onBeforeDismiss = { acted = true })
-        val card = addDialogHeader(ctx, "Город погоды (сейчас: ${currentCity.ifBlank { "Выключено" }})", 20.5f, 20, contentW)
+        val card = TvDialogs.createCard(ctx, padH = 26, padV = 20, radiusDp = 20)
         val listBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val searchRow = TvDialogs.createActionRowPx(ctx, "Найти другой город…", contentW, 17f, 18, 11, UiVectorIcons.DialogGlyph.SEARCH, TvDialogs.TINT_MINT) {
             if (acted) return@createActionRowPx; acted = true; TvDialogs.safeDismiss(dialog); onSearchPrompt()
@@ -209,7 +170,9 @@ object FeatureDialogs {
         listBox.addView(TvDialogs.createActionRowPx(ctx, "Отключить погоду", contentW, 17f, 18, 11, UiVectorIcons.DialogGlyph.HIDE, TvDialogs.TINT_CORAL) {
             if (acted) return@createActionRowPx; acted = true; TvDialogs.safeDismiss(dialog); onDisable()
         })
-        TvDialogs.trimLastBottomMargin(listBox); card.addView(TvDialogs.wrapMaxHeightScroll(ctx, listBox, reservedDp = 120))
+        listBox.addView(subtitleView(ctx, WeatherSnapshot.OPEN_METEO_ATTRIBUTION, contentW, 10))
+        TvDialogs.trimLastBottomMargin(listBox)
+        assembleFeatureCard(ctx, card, "Город погоды (сейчас: ${currentCity.ifBlank { "Выключено" }})", 20.5f, contentW, listBox)
         dialog.setContentView(card); TvDialogs.safeShow(ctx, dialog, searchRow, onShowFailed = { acted = true })
         return dialog
     }
@@ -223,7 +186,7 @@ object FeatureDialogs {
         var dismissed = false; var acted = false
         val dialog = TvDialogs.createDialog(ctx, onDismiss, onBeforeDismiss = { dismissed = true; acted = true })
         val approx = if (exactAlarmNotice.isNotBlank()) "~" else ""
-        val card = addDialogHeader(ctx, if (current.active) "Таймер сна · осталось $approx${current.badgeText}" else "Таймер сна", 21f, 20, contentW)
+        val card = TvDialogs.createCard(ctx, padH = 26, padV = 20, radiusDp = 20)
         val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         var focusTarget: TextView? = null
         if (exactAlarmNotice.isNotBlank()) {
@@ -262,7 +225,8 @@ object FeatureDialogs {
                 if (acted) return@createActionRowPx; acted = true; TvDialogs.safeDismiss(dialog); onToggleHdmiOff()
             })
         } else body.addView(subtitleView(ctx, "При срабатывании: пауза воспроизведения и чёрный экран", contentW, 0))
-        TvDialogs.trimLastBottomMargin(body); card.addView(TvDialogs.wrapMaxHeightScroll(ctx, body, reservedDp = 120))
+        TvDialogs.trimLastBottomMargin(body)
+        assembleFeatureCard(ctx, card, if (current.active) "Таймер сна · осталось $approx${current.badgeText}" else "Таймер сна", 21f, contentW, body)
         dialog.setContentView(card); TvDialogs.safeShow(ctx, dialog, focusTarget, onShowFailed = { dismissed = true; acted = true })
         return dialog
     }
@@ -279,7 +243,7 @@ object FeatureDialogs {
         dialog = TvDialogs.createDialog(ctx, onDismiss = onDismiss, onBeforeDismiss = {
             acted = true; nestedConfirm.onParentDismiss(); unregisterWebRemoteRebinder(dialog)
         })
-        val card = addDialogHeader(ctx, "LAN Web-пульт (Телефон / ПК)", 21f, 22, contentW)
+        val card = TvDialogs.createCard(ctx, padH = 26, padV = 20, radiusDp = 22)
 
         val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val infoSlot = LinearLayout(ctx).apply {
@@ -326,7 +290,7 @@ object FeatureDialogs {
         body.addView(rotatePinRow)
         TvDialogs.trimLastBottomMargin(body)
 
-        val scrollView = TvDialogs.wrapMaxHeightScroll(ctx, body, reservedDp = 120)
+        val scrollView = assembleFeatureCard(ctx, card, "LAN Web-пульт (Телефон / ПК)", 21f, contentW, body)
         val bindFn: (Boolean, String, String, String, String) -> Boolean = { en, u, p, s, err ->
             if (acted) false else {
                 val st = classifyWebRemoteDisplayState(en, u, err)
@@ -351,7 +315,7 @@ object FeatureDialogs {
         bindFn(enabled, url, pin, ssid, startError)
         card.tag = bindFn; val fnRef = WeakReference(bindFn)
 
-        card.addView(scrollView); dialog.setContentView(card)
+        dialog.setContentView(card)
         val initialFocus: View = if (resolveInfoDialogInitialFocus(true) == InfoDialogInitialFocus.TOP_INFO_CARD) infoSlot else closeRow
         dialog.setOnShowListener { scrollView.scrollTo(0, 0); scrollView.post { scrollView.scrollTo(0, 0) } }
         TvDialogs.safeShow(ctx, dialog, initialFocus, onShowFailed = { acted = true; nestedConfirm.onParentDismiss(); unregisterWebRemoteRebinder(dialog) })
@@ -366,7 +330,7 @@ object FeatureDialogs {
         val contentW = TvDialogs.contentWidthPx(ctx, 560, 26)
         var dismissed = false; var acted = false
         val dialog = TvDialogs.createDialog(ctx, onDismiss, onBeforeDismiss = { dismissed = true; acted = true })
-        val card = addDialogHeader(ctx, "Виджет «Сейчас играет»", 21f, 22, contentW)
+        val card = TvDialogs.createCard(ctx, padH = 26, padV = 20, radiusDp = 22)
 
         val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val detail = if (granted) {
@@ -399,8 +363,7 @@ object FeatureDialogs {
         body.addView(closeRow)
         TvDialogs.trimLastBottomMargin(body)
 
-        val scrollView = TvDialogs.wrapMaxHeightScroll(ctx, body, reservedDp = 120)
-        card.addView(scrollView)
+        val scrollView = assembleFeatureCard(ctx, card, "Виджет «Сейчас играет»", 21f, contentW, body)
         dialog.setContentView(card)
         val initialFocus: View = when (resolveInfoDialogInitialFocus(true)) {
             InfoDialogInitialFocus.TOP_INFO_CARD -> infoCard
@@ -415,7 +378,7 @@ object FeatureDialogs {
     fun showChoiceList(ctx: Context, title: String, items: List<Pair<String, String>>, onPick: (String) -> Unit, onDismiss: () -> Unit): Dialog {
         val contentW = TvDialogs.contentWidthPx(ctx, 500, 26); var acted = false
         val dialog = TvDialogs.createDialog(ctx, onDismiss, onBeforeDismiss = { acted = true })
-        val card = addDialogHeader(ctx, title, 20.5f, 20, contentW)
+        val card = TvDialogs.createCard(ctx, padH = 26, padV = 20, radiusDp = 20)
         val listBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }; var first: TextView? = null
         if (items.isEmpty()) {
             listBox.addView(subtitleView(ctx, "Список пуст", contentW, 12))
@@ -430,7 +393,8 @@ object FeatureDialogs {
                 if (first == null) first = row; listBox.addView(row)
             }
         }
-        TvDialogs.trimLastBottomMargin(listBox); card.addView(TvDialogs.wrapMaxHeightScroll(ctx, listBox, reservedDp = 120))
+        TvDialogs.trimLastBottomMargin(listBox)
+        assembleFeatureCard(ctx, card, title, 20.5f, contentW, listBox)
         dialog.setContentView(card); TvDialogs.safeShow(ctx, dialog, first, onShowFailed = { acted = true })
         return dialog
     }
@@ -440,7 +404,7 @@ object FeatureDialogs {
     ): Dialog {
         val contentW = TvDialogs.contentWidthPx(ctx, 480, 26); var acted = false
         val dialog = TvDialogs.createDialog(ctx, onDismiss, onBeforeDismiss = { acted = true })
-        val card = addDialogHeader(ctx, title, 20.5f, 20, contentW)
+        val card = TvDialogs.createCard(ctx, padH = 26, padV = 20, radiusDp = 20)
         lateinit var input: EditText
         fun submitNow() { if (acted) return; acted = true; val value = input.text?.toString()?.trim().orEmpty(); TvDialogs.safeDismiss(dialog); onSubmit(value) }
         input = EditText(ctx).apply {
@@ -467,7 +431,8 @@ object FeatureDialogs {
         body.addView(TvDialogs.createActionRowPx(ctx, "Отмена", contentW, 17.5f, 18, 11, UiVectorIcons.DialogGlyph.CLOSE, TvDialogs.TINT_WHITE) {
             if (acted) return@createActionRowPx; acted = true; TvDialogs.safeDismiss(dialog)
         })
-        TvDialogs.trimLastBottomMargin(body); card.addView(TvDialogs.wrapMaxHeightScroll(ctx, body, reservedDp = 120))
+        TvDialogs.trimLastBottomMargin(body)
+        assembleFeatureCard(ctx, card, title, 20.5f, contentW, body)
         dialog.setContentView(card); TvDialogs.safeShow(ctx, dialog, input, onShowFailed = { acted = true })
         return dialog
     }
@@ -554,7 +519,8 @@ object FeatureDialogs {
             else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         infoCol.addView(TextView(ctx).apply { text = "PIN"; setTextColor(TvDialogs.TINT_AMBER); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); letterSpacing = 0.12f })
-        val formattedPin = if (pin.length == 6) "${pin.substring(0, 3)} ${pin.substring(3)}" else pin.ifEmpty { "—" }
+        val cleanPin = pin.trim()
+        val formattedPin = if (cleanPin.length == 6 && cleanPin.all { it in '0'..'9' }) "${cleanPin.substring(0, 3)} ${cleanPin.substring(3)}" else cleanPin.ifEmpty { "—" }
         infoCol.addView(TextView(ctx).apply {
             text = formattedPin; typeface = Typeface.MONOSPACE; setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f); letterSpacing = 0.08f; setPadding(0, TvDialogs.dp(ctx, 2), 0, TvDialogs.dp(ctx, 8))

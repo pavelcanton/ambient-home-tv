@@ -188,7 +188,14 @@ object LanWebRemoteBackendTest {
     }
 
     private fun printTestFileSha256(fileName: String) {
-        val f = listOf(File("test/$fileName"), File("launcher/test/$fileName")).firstOrNull { it.isFile } ?: return
+        val propRoot = System.getProperty("ambient.repo.root")?.takeIf { it.isNotBlank() }?.let(::File)
+        val f = listOfNotNull(
+            propRoot?.let { File(it, "launcher/test/$fileName") },
+            propRoot?.let { File(it, "test/$fileName") },
+            File("test/$fileName"),
+            File("launcher/test/$fileName"),
+            try { File(findLauncherDir(), "test/$fileName") } catch (_: Throwable) { null }
+        ).firstOrNull { it.isFile } ?: error("Cannot locate $fileName for TEST_FILE_SHA256")
         val dig = java.security.MessageDigest.getInstance("SHA-256").digest(f.readBytes())
         println("TEST_FILE=$fileName TEST_FILE_SHA256=${dig.joinToString("") { "%02x".format(it) }}")
     }
@@ -322,9 +329,9 @@ object LanWebRemoteBackendTest {
 
     @JvmStatic
     fun main(args: Array<String>) {
-        val filter = args.firstOrNull { it.startsWith("--only=") }?.substringAfter("--only=")
-        if (filter != null) {
-            printTestFileSha256("LanWebRemoteBackendTest.kt")
+        printTestFileSha256("LanWebRemoteBackendTest.kt")
+        val filter = args.firstOrNull { it.startsWith("--only=") }?.substringAfter("--only=")?.trim()
+        if (!filter.isNullOrEmpty()) {
             when (filter) {
                 "BUG-057" -> testBug057StatusLiteIncludesUptimeSec()
                 "PROTO-005" -> testProto005StatusLiteRebootUptimeDroppedContract()
@@ -332,7 +339,11 @@ object LanWebRemoteBackendTest {
                 "CONCURRENCY-022" -> testConcurrency022PasteAckBarrierOrdering()
                 "CONCURRENCY-023" -> testConcurrency023ScreenshotFastFailAndStalePngGuard()
                 "CONCURRENCY-024" -> testConcurrency024BackupLockAtomicityAndSingleParse()
-                "CONCURRENCY-025" -> testConcurrency025RemoteConfigRevalidationAndAtomicWallpaperStep()
+                "LEGACY-CONCURRENCY-025" -> testConcurrency025RemoteConfigRevalidationAndAtomicWallpaperStep()
+                "CONCURRENCY-025" -> {
+                    testConcurrency025RemoteConfigRevalidationAndAtomicWallpaperStep()
+                    testCc7P42Concurrency025UnifiedCompanionStatusLockAndSyncRunning()
+                }
                 "CONCURRENCY-026" -> testConcurrency026CommitClipboardCancelAndInterruptibleLock()
                 "PERF-005" -> testPerf005FastPinLiteDiagAndDedupApps()
                 "PROTO-018" -> testProto018FractionalAfrModesAndSnapping()
@@ -359,10 +370,23 @@ object LanWebRemoteBackendTest {
                 "CC7-CONCURRENCY-019" -> testCc7Concurrency019CrossInstanceTeardownStartupBarrierNoBindException()
                 "CC7-CONCURRENCY-020" -> testCc7Concurrency020ExecutorRejectAndFactoryThrowStopForeground()
                 "CC7-CONCURRENCY-021" -> testCc7Concurrency021StartupFatalStopBeforePublishNeverLeavesZombie()
+                "SEC-010" -> testCc7P42Sec010FailClosedPasteAckGuard()
+                "BUG-024" -> testCc7P42Bug024OnStartCommandStopsSelfWhenCreateAborted()
+                "BUG-025" -> testCc7P42Bug025ScreenshotCleanupAndInodeFileKeyFreshness()
+                "BUG-026" -> testCc7P42Bug026ReadLiteWifiRssiUnderActiveVpnAndInvalidRssiFallback()
+                "BUG-063", "BUG-063_lane2" -> testCc7P42Bug063AfrApi33SdkGuard()
+                "PROTO-015" -> testCc7P42Proto015ForegroundChannelImportanceLowAndLegacyCleanup()
+                "FEAT-QW-03", "FEAT-QW-03_lane2" -> testCc7P42FeatQw03BackendVolumeSetPercentAndLevelCompat()
+                "BUG-060", "CONCURRENCY-004" -> testCc7P42Bug060AndConcurrency004HdmiWakeAndMidFadeWake()
+                "BUG-004" -> testCc7P42Bug004RemoteBackupImportRollbackStampsBootId()
+                "UX-QW-03" -> testCc7P42UxQw03BackendDryRunAndUndoSummaryStatus()
+                "UX-QW-04" -> testCc7P42UxQw04ServiceErrorRussianHintsAndContext()
+                "FEAT-QW-02" -> testCc7P42FeatQw02AppearanceParityOledBlackoutAndPotdRefresh()
+                "FEAT-QW-04" -> testCc7P42FeatQw04SolarNightScheduleStatusAndConfigZeroHttp()
                 else -> { failed++; System.err.println("Unknown --only filter: $filter") }
             }
             println("LanWebRemoteBackendTest[$filter]: $passed passed, $failed failed")
-            if (failed > 0) System.exit(1)
+            if (failed > 0 || passed == 0) System.exit(1)
             return
         }
         // 1. [TEST-003] LanWebRemoteService compiled runtime tests (PIN validation, ensurePinGenerated, notifyUiEvent, safeLogWarn)
@@ -588,6 +612,20 @@ object LanWebRemoteBackendTest {
         testCc7Concurrency019CrossInstanceTeardownStartupBarrierNoBindException()
         testCc7Concurrency020ExecutorRejectAndFactoryThrowStopForeground()
         testCc7Concurrency021StartupFatalStopBeforePublishNeverLeavesZombie()
+        testCc7P42Sec010FailClosedPasteAckGuard()
+        testCc7P42Concurrency025UnifiedCompanionStatusLockAndSyncRunning()
+        testCc7P42Bug024OnStartCommandStopsSelfWhenCreateAborted()
+        testCc7P42Bug025ScreenshotCleanupAndInodeFileKeyFreshness()
+        testCc7P42Bug026ReadLiteWifiRssiUnderActiveVpnAndInvalidRssiFallback()
+        testCc7P42Bug063AfrApi33SdkGuard()
+        testCc7P42Proto015ForegroundChannelImportanceLowAndLegacyCleanup()
+        testCc7P42FeatQw03BackendVolumeSetPercentAndLevelCompat()
+        testCc7P42Bug060AndConcurrency004HdmiWakeAndMidFadeWake()
+        testCc7P42Bug004RemoteBackupImportRollbackStampsBootId()
+        testCc7P42UxQw03BackendDryRunAndUndoSummaryStatus()
+        testCc7P42UxQw04ServiceErrorRussianHintsAndContext()
+        testCc7P42FeatQw02AppearanceParityOledBlackoutAndPotdRefresh()
+        testCc7P42FeatQw04SolarNightScheduleStatusAndConfigZeroHttp()
 
         println("LanWebRemoteBackendTest: $passed passed, $failed failed")
         if (failed > 0) System.exit(1)
@@ -2724,7 +2762,7 @@ object LanWebRemoteBackendTest {
             check("[ARCH-001] proguard-rules.pro preserves $reqKeep", pgSrc.contains(reqKeep))
         }
 
-        // 4. Stale 3.0.0 / 3.0.2 / 3.2.0 KDocs/test strings in owned files synced to 3.2.1
+        // 4. Stale 3.0.0 / 3.0.2 / 3.2.0 KDocs/test strings in owned files synced to 3.2.2
         for (rel in listOf(
             "src/com/will/ambienthome/data/LauncherStore.kt",
             "src/com/will/ambienthome/model/AmbientModels.kt",
@@ -2867,14 +2905,14 @@ object LanWebRemoteBackendTest {
                 // 1. Direct Router contention from 4 distinct LAN IPs (proves backend paste backpressure itself returns 503 + Retry-After: 1)
                 val routerResps = CopyOnWriteArrayList<LanWebRemoteRouter.HttpResponse>()
                 val directHolder = Thread({
-                    router.route(LanWebRemoteRouter.HttpRequest("POST", "/api/text", headers = mapOf("X-Auth-Token" to "654321"), body = """{"text":"DIRECT_H"}""".toByteArray(), remoteIp = "192.168.1.10"))
+                    router.route(LanWebRemoteRouter.HttpRequest("POST", "/api/text", headers = mapOf("X-Auth-Token" to "654321"), body = """{"text":"DIRECT_H"}""".toByteArray(), remoteIp = "192.168.50.10"))
                 }, "cc7-c18-dir-h").apply { isDaemon = true; start() }
                 burstThreads.add(directHolder)
                 check("[CONCURRENCY-018] direct holder entered blocking paste I/O", holderInPaste.await(3, TimeUnit.SECONDS))
                 val dirT0 = System.nanoTime()
                 val dirContenders = (11..14).map { ipLast ->
                     Thread({
-                        routerResps.add(router.route(LanWebRemoteRouter.HttpRequest("POST", "/api/text", headers = mapOf("X-Auth-Token" to "654321"), body = """{"text":"DIR_$ipLast"}""".toByteArray(), remoteIp = "192.168.1.$ipLast")))
+                        routerResps.add(router.route(LanWebRemoteRouter.HttpRequest("POST", "/api/text", headers = mapOf("X-Auth-Token" to "654321"), body = """{"text":"DIR_$ipLast"}""".toByteArray(), remoteIp = "192.168.50.$ipLast")))
                     }, "cc7-c18-dir-$ipLast").apply { isDaemon = true; start() }
                 }
                 burstThreads.addAll(dirContenders)
@@ -3829,6 +3867,1030 @@ object LanWebRemoteBackendTest {
                 resetServiceCompanionStatus()
             }
         } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    // =========================================================================
+    // Phase 4.2 Wave B Stage 2A — 8 Dedicated Spec IDs + 7 Cross-Cutting Hooks
+    // =========================================================================
+
+    private class TestSystemContext : ContextWrapper(null) {
+        private var fDir: File? = null
+        private var extDir: File? = null
+        private var pkg: String = "com.will.ambienthome"
+        var onStartFgs: ((android.content.Intent?) -> android.content.ComponentName?)? = null
+        var onStopSvc: ((android.content.Intent?) -> Boolean)? = null
+        val startedIntents = CopyOnWriteArrayList<android.content.Intent>()
+
+        fun init(filesDir: File, externalDir: File, pkgName: String = "com.will.ambienthome"): TestSystemContext {
+            fDir = filesDir; extDir = externalDir; pkg = pkgName; return this
+        }
+        override fun getFilesDir(): File = fDir!!
+        override fun getExternalFilesDir(type: String?): File = extDir!!
+        override fun getPackageName(): String = pkg
+        override fun getApplicationContext(): Context = this
+        override fun getSystemService(name: String): Any? = null
+        override fun startForegroundService(service: android.content.Intent?): android.content.ComponentName? =
+            onStartFgs?.invoke(service)
+        override fun stopService(name: android.content.Intent?): Boolean =
+            onStopSvc?.invoke(name) ?: true
+        override fun startActivity(intent: android.content.Intent?) {
+            if (intent != null) startedIntents.add(intent)
+        }
+    }
+
+    private fun testCc7P42Sec010FailClosedPasteAckGuard() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_sec010_").toFile()
+        try {
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = true, pin = "654321")) }
+
+            // 1. Instrumented sendPasteCommand + clipboardWriter when bridge_paste.ack is a directory (prep == null):
+            //    MUST fail closed with (false, "paste_failed") with 0 clipboard mutations and 0 sendPasteCommand calls!
+            val ackPath = File(filesDir, "bridge_paste.ack")
+            ackPath.mkdir()
+            val clipWrites1 = AtomicInteger(0)
+            val pasteCmdCalls1 = AtomicInteger(0)
+            val backend1 = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+            setBackendField(backend1, "clipboardWriter", { _: String -> clipWrites1.incrementAndGet(); true })
+            setBackendField(backend1, "postOnMain", { r: Runnable -> r.run(); true })
+            setBackendField(backend1, "sendPasteCommand", { _: Context, _: String ->
+                pasteCmdCalls1.incrementAndGet()
+                RootBridgeClient.BridgeResult(true) to true
+            })
+            val res1 = backend1.dispatchKeyOrText(null, "secret-otp-123456")
+            checkEq("[SEC-010] directory at bridge_paste.ack fails closed with paste_failed", false to "paste_failed", res1)
+            checkEq("[SEC-010] directory at bridge_paste.ack performs 0 sendPasteCommand FIFO dispatches", 0, pasteCmdCalls1.get())
+            checkEq("[SEC-010] directory at bridge_paste.ack performs 0 clipboard mutations", 0, clipWrites1.get())
+
+            // 2. End-to-end Router POST /api/text with production sendPasteCommand + live FifoOps + tampered ack dir/symlink:
+            //    MUST return HTTP 503 paste_failed with fifoWrites == 0 and clipboardWrites == 0!
+            val clipWrites2 = AtomicInteger(0)
+            val fifoWrites2 = AtomicInteger(0)
+            val backend2 = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+            setBackendField(backend2, "clipboardWriter", { _: String -> clipWrites2.incrementAndGet(); true })
+            setBackendField(backend2, "postOnMain", { r: Runnable -> r.run(); true })
+            val router2 = LanWebRemoteRouter(backend2)
+            val auth = mapOf("X-Auth-Token" to "654321")
+            File(filesDir, "remote.fifo").writeText("fifo")
+
+            withTestFifoOps(object : RootBridgeClient.FifoOps {
+                override fun precheck(fifo: File): String? = null
+                override fun lstatIsFifo(path: String): Boolean = true
+                override fun openWriteNonBlockNoFollow(path: String): Any = Object()
+                override fun fstatIsFifo(handle: Any): Boolean = true
+                override fun write(handle: Any, bytes: ByteArray, offset: Int, length: Int): Int {
+                    fifoWrites2.incrementAndGet()
+                    return length
+                }
+                override fun close(handle: Any) {}
+            }) {
+                val rDir = router2.route(LanWebRemoteRouter.HttpRequest("POST", "/api/text", headers = auth, body = """{"text":"hello"}""".toByteArray()))
+                checkEq("[SEC-010] POST /api/text with directory bridge_paste.ack -> HTTP 503", 503, rDir.status)
+                check("[SEC-010] POST /api/text response contains paste_failed", rDir.body.toString(Charsets.UTF_8).contains("paste_failed"))
+                checkEq("[SEC-010] POST /api/text with directory bridge_paste.ack -> fifoWrites == 0", 0, fifoWrites2.get())
+                checkEq("[SEC-010] POST /api/text with directory bridge_paste.ack -> clipboardWrites == 0", 0, clipWrites2.get())
+
+                // Simulated symlink at bridge_paste.ack via WebRemoteProtocol.isSymlinkPath hook
+                ackPath.delete()
+                ackPath.writeText("""{"ok":true,"rc":0,"seq":1,"ack":"00000000"}""", Charsets.UTF_8)
+                val prevSym = WebRemoteProtocol.isSymlinkPath
+                WebRemoteProtocol.isSymlinkPath = { p -> p.fileName?.toString() == "bridge_paste.ack" }
+                try {
+                    val rSym = router2.route(LanWebRemoteRouter.HttpRequest("POST", "/api/text", headers = auth, body = """{"text":"symlink"}""".toByteArray()))
+                    checkEq("[SEC-010] POST /api/text with symlink bridge_paste.ack -> HTTP 503", 503, rSym.status)
+                    checkEq("[SEC-010] POST /api/text with symlink bridge_paste.ack -> fifoWrites == 0", 0, fifoWrites2.get())
+                    checkEq("[SEC-010] POST /api/text with symlink bridge_paste.ack -> clipboardWrites == 0", 0, clipWrites2.get())
+                } finally {
+                    WebRemoteProtocol.isSymlinkPath = prevSym
+                    ackPath.delete()
+                }
+            }
+
+            // 3. Negative criterion: when root bridge FIFO is genuinely absent/not running and filesDir is clean,
+            //    copied_only fallback works cleanly (commits clipboard once, returns HTTP 200 copied_only)!
+            File(filesDir, "remote.fifo").delete()
+            ackPath.delete()
+            clipWrites2.set(0)
+            val rCopied = router2.route(LanWebRemoteRouter.HttpRequest("POST", "/api/text", headers = auth, body = """{"text":"unrooted text"}""".toByteArray()))
+            checkEq("[SEC-010] unrooted clean filesDir POST /api/text -> HTTP 200", 200, rCopied.status)
+            check("[SEC-010] unrooted clean filesDir POST /api/text -> copied_only", rCopied.body.toString(Charsets.UTF_8).contains("copied_only"))
+            checkEq("[SEC-010] unrooted clean filesDir commits clipboard once", 1, clipWrites2.get())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Concurrency025UnifiedCompanionStatusLockAndSyncRunning() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_conc025_").toFile()
+        try {
+            resetServiceCompanionStatus()
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = true, port = 0, pin = "654321")) }
+
+            val created = CopyOnWriteArrayList<LanWebRemoteServer>()
+            val svcLive = unsafeAlloc(LanWebRemoteService::class.java)
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            setAnyField(svcLive, "store", store)
+            setAnyField(svcLive, "backend", LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true }))
+            setAnyField(svcLive, "foregroundStarter", { _: Int, _: Int -> true })
+            setAnyField(svcLive, "serverIoRunner", { task: () -> Unit -> task() })
+            setAnyField(svcLive, "mainPoster", { r: Runnable -> r.run(); true })
+            setAnyField(svcLive, "mainCallbacksCleaner", { Unit })
+            setAnyField(svcLive, "selfStopper", { _: Int -> Unit })
+            setAnyField(svcLive, "serverFactory", { _: Int, router: LanWebRemoteRouter, onFatal: (String) -> Unit ->
+                LanWebRemoteServer(0, router, onFatalStop = onFatal).also { created.add(it) }
+            })
+
+            val statusEvents = CopyOnWriteArrayList<LanWebRemoteService.ServerStatus>()
+            val lockHeldDuringCallback = AtomicBoolean(false)
+            val companionLockObj = LanWebRemoteService::class.java.getDeclaredField("companionLock").apply { isAccessible = true }.get(null)!!
+
+            try {
+                // 0. Direct companionLock exclusion proof: reportServerStatus MUST NOT mutate isServerRunning/lastStartError
+                //    while another thread holds companionLock (proves unified lock eliminating split-lock TOCTOU)!
+                val lockHeld = CountDownLatch(1)
+                val releaseLock = CountDownLatch(1)
+                val locker = Thread({
+                    synchronized(companionLockObj) {
+                        lockHeld.countDown()
+                        releaseLock.await(3, TimeUnit.SECONDS)
+                    }
+                }, "cc7-c25-holder").apply { isDaemon = true; start() }
+                check("[CONCURRENCY-025] companionLock holder acquired lock", lockHeld.await(2, TimeUnit.SECONDS))
+                val mutatedWhileLocked = AtomicBoolean(false)
+                val writerDone = CountDownLatch(1)
+                val writer = Thread({
+                    LanWebRemoteService.reportServerStatus(true, 8765, "race-probe")
+                    writerDone.countDown()
+                }, "cc7-c25-writer").apply { isDaemon = true; start() }
+                val bypassedLock = writerDone.await(120, TimeUnit.MILLISECONDS)
+                if (bypassedLock || LanWebRemoteService.lastStartError == "race-probe") {
+                    mutatedWhileLocked.set(true)
+                }
+                releaseLock.countDown()
+                locker.join(2000L)
+                writer.join(2000L)
+                checkEq("[CONCURRENCY-025] companion status never mutates outside companionLock", false, mutatedWhileLocked.get())
+                resetServiceCompanionStatus()
+
+                // Start live active instance -> activeInstance == svcLive, isServerRunning == true
+                svcLive.onStartCommand(null, 0, 1)
+                checkEq("[CONCURRENCY-025] svcLive started with isServerRunning=true", true, LanWebRemoteService.isServerRunning)
+
+                LanWebRemoteService.setStatusListener { st ->
+                    // Verify external callback is NEVER invoked while holding companionLock!
+                    val probeLatch = CountDownLatch(1)
+                    val acquired = AtomicBoolean(false)
+                    Thread({
+                        synchronized(companionLockObj) { acquired.set(true) }
+                        probeLatch.countDown()
+                    }, "cc7-c25-lockprobe").apply { isDaemon = true; start() }
+                    if (!probeLatch.await(300, TimeUnit.MILLISECONDS) || !acquired.get()) {
+                        lockHeldDuringCallback.set(true)
+                    }
+                    statusEvents.add(st)
+                }
+
+                var startOp: (Context) -> Unit = { c -> c.startForegroundService(null) }
+                var stopOp: (Context) -> Unit = { c -> c.stopService(null) }
+                val ctrlField = LanWebRemoteService::class.java.declaredFields
+                    .firstOrNull { it.name == "serviceControlOps" }?.apply { isAccessible = true }
+                ctrlField?.set(null, ({ c: Context -> startOp(c) }) to ({ c: Context -> stopOp(c) }))
+                check("[CONCURRENCY-025] LanWebRemoteService exposes JVM-safe serviceControlOps / Intent try-guard", ctrlField != null)
+
+                fun safeSync(c: Context, en: Boolean): Boolean = try {
+                    LanWebRemoteService.syncRunning(c, en); true
+                } catch (_: Throwable) {
+                    false
+                }
+
+                // 1. syncRunning(ctx, false) when ctx.stopService throws MUST NOT flip isServerRunning=false or notify statusListener!
+                statusEvents.clear()
+                ctx.onStopSvc = { throw SecurityException("stopService denied") }
+                checkEq("[CONCURRENCY-025] syncRunning(false) catches stopService failure cleanly", true, safeSync(ctx, false))
+                checkEq("[CONCURRENCY-025] throwing stopService preserves isServerRunning=true", true, LanWebRemoteService.isServerRunning)
+                checkEq("[CONCURRENCY-025] throwing stopService emits 0 premature stopped notifications", 0, statusEvents.size)
+
+                // 2. syncRunning(ctx, true) while activeInstance != null && isServerRunning == true when startForegroundService throws
+                //    MUST NOT falsely transition isServerRunning to false while existing server remains active!
+                statusEvents.clear()
+                ctx.onStartFgs = { throw IllegalStateException("background FGS start blocked") }
+                checkEq("[CONCURRENCY-025] syncRunning(true) catches startForegroundService failure cleanly", true, safeSync(ctx, true))
+                checkEq("[CONCURRENCY-025] throwing startForegroundService with live activeInstance preserves isServerRunning=true",
+                    true, LanWebRemoteService.isServerRunning)
+                checkEq("[CONCURRENCY-025] throwing startForegroundService with live activeInstance emits 0 false stopped events",
+                    0, statusEvents.size)
+
+                // 3. When stopService succeeds, syncRunning(ctx, false) transitions to stopped cleanly AFTER stopService returns,
+                //    and callback runs WITHOUT holding companionLock!
+                val wasRunningDuringStopCall = AtomicBoolean(false)
+                ctx.onStopSvc = {
+                    wasRunningDuringStopCall.set(LanWebRemoteService.isServerRunning)
+                    true
+                }
+                checkEq("[CONCURRENCY-025] syncRunning(false) completes cleanly", true, safeSync(ctx, false))
+                checkEq("[CONCURRENCY-025] isServerRunning remained true DURING ctx.stopService() execution", true, wasRunningDuringStopCall.get())
+                checkEq("[CONCURRENCY-025] isServerRunning became false AFTER ctx.stopService() succeeded", false, LanWebRemoteService.isServerRunning)
+                checkEq("[CONCURRENCY-025] statusListener received 1 stopped event after stopService", 1, statusEvents.size)
+                checkEq("[CONCURRENCY-025] statusListener never invoked while holding companionLock", false, lockHeldDuringCallback.get())
+
+                // 4. When activeInstance is NOT running, throwing startForegroundService DOES report error status
+                LanWebRemoteService::class.java.getDeclaredField("activeInstance").apply { isAccessible = true }.set(null, null)
+                statusEvents.clear()
+                ctx.onStartFgs = { throw SecurityException("fgs denied when stopped") }
+                checkEq("[CONCURRENCY-025] syncRunning(true) when stopped catches throw cleanly", true, safeSync(ctx, true))
+                checkEq("[CONCURRENCY-025] throwing startForegroundService when stopped keeps isServerRunning=false", false, LanWebRemoteService.isServerRunning)
+                check("[CONCURRENCY-025] throwing startForegroundService when stopped records non-blank lastStartError",
+                    LanWebRemoteService.lastStartError.isNotBlank() && statusEvents.size == 1, "err=${LanWebRemoteService.lastStartError}")
+                checkEq("[CONCURRENCY-025] error callback never invoked while holding companionLock", false, lockHeldDuringCallback.get())
+            } finally {
+                LanWebRemoteService::class.java.declaredFields
+                    .firstOrNull { it.name == "serviceControlOps" }?.apply { isAccessible = true }?.set(null, null)
+                try { svcLive.onDestroy() } catch (_: Throwable) {}
+                created.forEach { it.stop() }
+                resetServiceCompanionStatus()
+            }
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug024OnStartCommandStopsSelfWhenCreateAborted() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_bug024_").toFile()
+        try {
+            resetServiceCompanionStatus()
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = true, port = 8765, pin = "654321")) }
+            val backend = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+
+            val statusEvents = CopyOnWriteArrayList<LanWebRemoteService.ServerStatus>()
+            LanWebRemoteService.setStatusListener { statusEvents.add(it) }
+            try {
+                val svc = unsafeAlloc(LanWebRemoteService::class.java)
+                val stops = CopyOnWriteArrayList<Int>()
+                val factoryCalls = AtomicInteger(0)
+                setAnyField(svc, "store", store)
+                setAnyField(svc, "backend", backend)
+                setAnyField(svc, "foregroundStarter", { _: Int, _: Int -> false })
+                setAnyField(svc, "serverIoRunner", { task: () -> Unit -> task() })
+                setAnyField(svc, "mainPoster", { r: Runnable -> r.run(); true })
+                setAnyField(svc, "mainCallbacksCleaner", { Unit })
+                setAnyField(svc, "selfStopper", { sid: Int -> stops.add(sid); Unit })
+                setAnyField(svc, "serverFactory", { port: Int, router: LanWebRemoteRouter, onFatal: (String) -> Unit ->
+                    factoryCalls.incrementAndGet()
+                    LanWebRemoteServer(port, router, onFatalStop = onFatal)
+                })
+
+                val initOk = svc.runCreateForegroundInit(8765)
+                checkEq("[BUG-024] runCreateForegroundInit failure returns false", false, initOk)
+                val errsBeforeStart = statusEvents.size
+
+                val rc7 = svc.onStartCommand(null, 0, 7)
+                val rc2 = svc.onStartCommand(null, 0, 2)
+                checkEq("[BUG-024] onStartCommand(startId=7) returns START_NOT_STICKY", android.app.Service.START_NOT_STICKY, rc7)
+                checkEq("[BUG-024] onStartCommand(startId=2) returns START_NOT_STICKY", android.app.Service.START_NOT_STICKY, rc2)
+                checkEq("[BUG-024] stopSelfWithForeground invoked for both startId=7 and startId=2", listOf(7, 2), stops.toList())
+                checkEq("[BUG-024] serverFactory never invoked when createAborted==true", 0, factoryCalls.get())
+                checkEq("[BUG-024] 0 duplicate status errors emitted on createAborted onStartCommand", errsBeforeStart, statusEvents.size)
+            } finally {
+                resetServiceCompanionStatus()
+            }
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug025ScreenshotCleanupAndInodeFileKeyFreshness() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_bug025_").toFile()
+        try {
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            File(filesDir, "remote.fifo").writeText("fifo")
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = true, pin = "654321")) }
+
+            val shotFile = File(filesDir, "remote_shot.png")
+            val errFile = File(filesDir, "remote_shot.err")
+            val png1 = makeValidPng(128)
+            val png2 = makeValidPng(128) // identical size!
+
+            // 1. After successful captureScreenshotPng(), remote_shot.png and remote_shot.err MUST be deleted from filesDir!
+            withTestFifoOps(object : RootBridgeClient.FifoOps {
+                override fun precheck(fifo: File): String? = null
+                override fun lstatIsFifo(path: String): Boolean = true
+                override fun openWriteNonBlockNoFollow(path: String): Any = Object()
+                override fun fstatIsFifo(handle: Any): Boolean = true
+                override fun write(handle: Any, bytes: ByteArray, offset: Int, length: Int): Int {
+                    if (String(bytes, offset, length, Charsets.UTF_8).trim() == "SCREENSHOT") {
+                        shotFile.writeBytes(png1)
+                    }
+                    return length
+                }
+                override fun close(handle: Any) {}
+            }) {
+                val backend1 = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+                val (bytes, err) = backend1.captureScreenshotPng()
+                check("[BUG-025] captureScreenshotPng returns valid PNG bytes", bytes != null && bytes.contentEquals(png1) && err.isEmpty())
+                checkEq("[BUG-025] sensitive remote_shot.png deleted from filesDir after read", false, shotFile.exists())
+                checkEq("[BUG-025] remote_shot.err absent/deleted from filesDir after read", false, errFile.exists())
+            }
+
+            // 2. After error capture (remote_shot.err written), remote_shot.err is also cleaned up in finally!
+            withTestFifoOps(object : RootBridgeClient.FifoOps {
+                override fun precheck(fifo: File): String? = null
+                override fun lstatIsFifo(path: String): Boolean = true
+                override fun openWriteNonBlockNoFollow(path: String): Any = Object()
+                override fun fstatIsFifo(handle: Any): Boolean = true
+                override fun write(handle: Any, bytes: ByteArray, offset: Int, length: Int): Int {
+                    if (String(bytes, offset, length, Charsets.UTF_8).trim() == "SCREENSHOT") {
+                        errFile.writeText("""{"ok":false,"error":"bridge_screencap_failed","rc":1}""", Charsets.UTF_8)
+                    }
+                    return length
+                }
+                override fun close(handle: Any) {}
+            }) {
+                val backendErr = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+                val (bytes, err) = backendErr.captureScreenshotPng()
+                checkEq("[BUG-025] error capture returns null bytes & bridge_screencap_failed", null to "bridge_screencap_failed", bytes to err)
+                checkEq("[BUG-025] remote_shot.err deleted in finally after error read", false, errFile.exists())
+            }
+
+            // 3. Same-second inode replacement when delShot == false and mtime + size are IDENTICAL:
+            //    Hold open FileInputStream on Windows during prepareScreenshotFiles so deleteIfExists yields delShot == false,
+            //    then swap inode ("ino-old" -> "ino-new") with identical mtime & size when SCREENSHOT fires!
+            val fixedMtime = 1_700_000_000_000L
+            shotFile.writeBytes(png1)
+            shotFile.setLastModified(fixedMtime)
+            val heldStream = AtomicReference(java.io.FileInputStream(shotFile))
+            val curInode = AtomicReference<Any>("ino-old")
+            val backendInode = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+            val hasFileKeyHook = setBackendField(backendInode, "fileKeyReader", { p: java.nio.file.Path, _: java.nio.file.attribute.BasicFileAttributes ->
+                if (p.fileName?.toString() == "remote_shot.png") curInode.get() else null
+            })
+            check("[BUG-025] LanWebRemoteBackend exposes fileKeyReader for inode freshness detection", hasFileKeyHook)
+
+            try {
+                withTestFifoOps(object : RootBridgeClient.FifoOps {
+                    override fun precheck(fifo: File): String? = null
+                    override fun lstatIsFifo(path: String): Boolean = true
+                    override fun openWriteNonBlockNoFollow(path: String): Any = Object()
+                    override fun fstatIsFifo(handle: Any): Boolean = true
+                    override fun write(handle: Any, bytes: ByteArray, offset: Int, length: Int): Int {
+                        if (String(bytes, offset, length, Charsets.UTF_8).trim() == "SCREENSHOT") {
+                            heldStream.getAndSet(null)?.close()
+                            shotFile.writeBytes(png2)
+                            shotFile.setLastModified(fixedMtime)
+                            curInode.set("ino-new")
+                        }
+                        return length
+                    }
+                    override fun close(handle: Any) {}
+                }) {
+                    val resRef = AtomicReference<Pair<ByteArray?, String>?>(null)
+                    val worker = Thread({
+                        resRef.set(backendInode.captureScreenshotPng())
+                    }, "cc7-b25-inode").apply { isDaemon = true; start() }
+                    worker.join(800L)
+                    if (worker.isAlive) {
+                        worker.interrupt()
+                        worker.join(1000L)
+                    }
+                    val res = resRef.get()
+                    check("[BUG-025] same-mtime delShot=false inode replacement detected via fileKey() without timeout",
+                        res != null && res.first != null && res.first!!.contentEquals(png2), "res=${res?.second}")
+                    checkEq("[BUG-025] replaced remote_shot.png deleted after capture", false, shotFile.exists())
+                }
+            } finally {
+                try { heldStream.getAndSet(null)?.close() } catch (_: Throwable) {}
+            }
+
+            // 4. shutdown() cleans up leftover remote_shot.png / remote_shot.err and readScreenshotError receives p.trustedRoot
+            shotFile.writeBytes(png1)
+            errFile.writeText("""{"ok":false,"error":"stale"}""", Charsets.UTF_8)
+            val backendShut = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+            backendShut.shutdown()
+            checkEq("[BUG-025] shutdown() deletes leftover remote_shot.png", false, shotFile.exists())
+            checkEq("[BUG-025] shutdown() deletes leftover remote_shot.err", false, errFile.exists())
+            val backendSrc = readLauncherFile("src/com/will/ambienthome/LanWebRemoteBackend.kt")
+            check("[BUG-025] captureScreenshotPng passes p.trustedRoot to RemoteApiHelpers.readScreenshotError",
+                backendSrc.contains("RemoteApiHelpers.readScreenshotError(p.errFile, p.trustedRoot)"))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug026ReadLiteWifiRssiUnderActiveVpnAndInvalidRssiFallback() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_bug026_").toFile()
+        try {
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            val backend = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+            setBackendField(backend, "procRoot", tmpRoot)
+
+            val snapCls = Class.forName("com.will.ambienthome.LanWebRemoteBackend")
+                .declaredClasses.firstOrNull { it.simpleName == "LiteNetSnap" }
+            check("[BUG-026] LanWebRemoteBackend defines LiteNetSnap for VPN/allNetworks Wi-Fi resolution", snapCls != null)
+            if (snapCls != null) {
+                val ctor = snapCls.declaredConstructors.first { it.parameterCount == 6 }.apply { isAccessible = true }
+                fun snap(active: Boolean, wifi: Boolean, eth: Boolean, vpn: Boolean, notVpn: Boolean, rssi: Int?): Any =
+                    ctor.newInstance(active, wifi, eth, vpn, notVpn, rssi)
+
+                // (a) activeNetwork is TRANSPORT_VPN and allNetworks contains underlying TRANSPORT_WIFI with RSSI -55 -> expect -55 (not -127)
+                var fallbackCalls = 0
+                val hookedA = setBackendField(backend, "wifiNetworksReader", {
+                    listOf(
+                        snap(active = true, wifi = false, eth = false, vpn = true, notVpn = false, rssi = null),
+                        snap(active = false, wifi = true, eth = false, vpn = false, notVpn = true, rssi = -55)
+                    ) to { fallbackCalls++; -72 }
+                })
+                check("[BUG-026] wifiNetworksReader hook wired", hookedA)
+                checkEq("[BUG-026] active VPN + underlying Wi-Fi (-55) reports -55 in statusLiteJson", -55, backend.statusLiteJson()["wifiRssi"])
+                checkEq("[BUG-026] valid transportInfo.rssi (-55) skips WifiManager fallback", 0, fallbackCalls)
+
+                // (b) transportInfo.rssi == -127 (WifiInfo.INVALID_RSSI) and WifiManager.connectionInfo.rssi == -60 -> expect -60
+                setBackendField(backend, "wifiNetworksReader", {
+                    listOf(
+                        snap(active = true, wifi = false, eth = false, vpn = true, notVpn = false, rssi = null),
+                        snap(active = false, wifi = true, eth = false, vpn = false, notVpn = true, rssi = -127)
+                    ) to { fallbackCalls++; -60 }
+                })
+                checkEq("[BUG-026] transportInfo.rssi == -127 falls back to WifiManager.connectionInfo (-60)", -60, backend.statusLiteJson()["wifiRssi"])
+                checkEq("[BUG-026] WifiManager fallback queried once when transportInfo.rssi == -127", 1, fallbackCalls)
+
+                // (c) Negative criteria: genuinely offline or Ethernet-only (even under VPN) reports -127 without bogus WifiManager RSSI
+                var ethFallbackCalled = false
+                setBackendField(backend, "wifiNetworksReader", {
+                    listOf(
+                        snap(active = true, wifi = false, eth = false, vpn = true, notVpn = false, rssi = null),
+                        snap(active = false, wifi = false, eth = true, vpn = false, notVpn = true, rssi = null)
+                    ) to { ethFallbackCalled = true; -48 }
+                })
+                checkEq("[BUG-026] VPN over Ethernet-only reports -127", -127, backend.statusLiteJson()["wifiRssi"])
+                checkEq("[BUG-026] Ethernet-only never queries WifiManager.connectionInfo", false, ethFallbackCalled)
+
+                setBackendField(backend, "wifiNetworksReader", {
+                    emptyList<Any>() to { ethFallbackCalled = true; -48 }
+                })
+                checkEq("[BUG-026] offline device reports -127", -127, backend.statusLiteJson()["wifiRssi"])
+                checkEq("[BUG-026] offline device never queries WifiManager.connectionInfo", false, ethFallbackCalled)
+            }
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug063AfrApi33SdkGuard() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_bug063_").toFile()
+        try {
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            File(filesDir, "remote.fifo").writeText("fifo")
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = true, pin = "654321")) }
+            val backend = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+            setBackendField(backend, "displayModesProvider", {
+                listOf(
+                    Triple(3840, 2160, 23.976f), Triple(3840, 2160, 24.0f), Triple(3840, 2160, 25.0f),
+                    Triple(3840, 2160, 29.97f), Triple(3840, 2160, 30.0f), Triple(3840, 2160, 50.0f),
+                    Triple(3840, 2160, 59.94f), Triple(3840, 2160, 60.0f)
+                )
+            })
+            val router = LanWebRemoteRouter(backend)
+            val auth = mapOf("X-Auth-Token" to "654321")
+            val sentCmds = CopyOnWriteArrayList<String>()
+
+            withTestFifoOps(object : RootBridgeClient.FifoOps {
+                override fun precheck(fifo: File): String? = null
+                override fun lstatIsFifo(path: String): Boolean = true
+                override fun openWriteNonBlockNoFollow(path: String): Any = Object()
+                override fun fstatIsFifo(handle: Any): Boolean = true
+                override fun write(handle: Any, bytes: ByteArray, offset: Int, length: Int): Int {
+                    sentCmds.add(String(bytes, offset, length, Charsets.UTF_8).trim())
+                    return length
+                }
+                override fun close(handle: Any) {}
+            }) {
+                // 1. API 26..32 (e.g. Android 8.0=26, Android 12=31, Android 12L=32) MUST return unsupported_android_version (HTTP 400) & 0 FIFO writes!
+                var curSdk = 31
+                val hasSdkHook = setBackendField(backend, "sdkIntProvider", { curSdk })
+                check("[BUG-063] LanWebRemoteBackend exposes sdkIntProvider hook", hasSdkHook)
+                for (sdk in listOf(26, 31, 32)) {
+                    curSdk = sdk
+                    val r24 = router.route(LanWebRemoteRouter.HttpRequest("POST", "/api/action", headers = auth, body = """{"action":"afr","fps":24}""".toByteArray()))
+                    checkEq("[BUG-063] SDK $sdk AFR fps=24 returns HTTP 400", 400, r24.status)
+                    check("[BUG-063] SDK $sdk AFR fps=24 returns unsupported_android_version",
+                        r24.body.toString(Charsets.UTF_8).contains("unsupported_android_version"), r24.body.toString(Charsets.UTF_8))
+                    val rReset = backend.dispatchAction("afr", mapOf("fps" to 0))
+                    checkEq("[BUG-063] SDK $sdk AFR reset fps=0 returns unsupported_android_version", false to "unsupported_android_version", rReset)
+                }
+                checkEq("[BUG-063] zero FIFO writes on SDK 26..32", 0, sentCmds.size)
+
+                // 2. Negative criterion: API 33+ (Android 13/14) dispatches all standard TV rates + reset cleanly!
+                curSdk = 33
+                for (rate in listOf(23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0)) {
+                    val rOk = router.route(LanWebRemoteRouter.HttpRequest("POST", "/api/action", headers = auth, body = """{"action":"afr","refreshRate":$rate}""".toByteArray()))
+                    checkEq("[BUG-063] SDK 33 AFR $rate returns HTTP 200", 200, rOk.status)
+                }
+                checkEq("[BUG-063] SDK 33 AFR reset fps=0 succeeds", true to "afr_0", backend.dispatchAction("afr", mapOf("fps" to 0)))
+                checkEq("[BUG-063] SDK 33 dispatched all 9 AFR commands to FIFO", 9, sentCmds.size)
+            }
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Proto015ForegroundChannelImportanceLowAndLegacyCleanup() {
+        val svcSrc = readLauncherFile("src/com/will/ambienthome/LanWebRemoteService.kt")
+        check("[PROTO-015] LanWebRemoteService uses NotificationManager.IMPORTANCE_LOW",
+            svcSrc.contains("NotificationManager.IMPORTANCE_LOW"))
+        check("[PROTO-015] LanWebRemoteService has zero IMPORTANCE_MIN occurrences",
+            !svcSrc.contains("IMPORTANCE_MIN"))
+
+        val svc = unsafeAlloc(LanWebRemoteService::class.java)
+        val nm = unsafeAlloc(android.app.NotificationManager::class.java)
+        val ensureM = LanWebRemoteService::class.java.declaredMethods.firstOrNull {
+            it.name.startsWith("ensureForegroundChannel") && it.parameterCount == 3
+        }?.apply { isAccessible = true }
+        check("[PROTO-015] LanWebRemoteService exposes ensureForegroundChannel helper", ensureM != null)
+        if (ensureM != null) {
+            val deletedIds = CopyOnWriteArrayList<String>()
+            val createdMeta = CopyOnWriteArrayList<Triple<String, String, Int>>()
+            val delFn: (android.app.NotificationManager, String) -> Unit = { _, oldId -> deletedIds.add(oldId) }
+            val regFn: (android.app.NotificationManager, String, String, Int) -> Unit = { _, id, name, imp ->
+                createdMeta.add(Triple(id, name, imp))
+            }
+            val imp = ensureM.invoke(svc, nm, delFn, regFn) as Int
+            checkEq("[PROTO-015] ensureForegroundChannel returns IMPORTANCE_LOW (2)",
+                android.app.NotificationManager.IMPORTANCE_LOW, imp)
+            checkEq("[PROTO-015] legacy IMPORTANCE_MIN channel 'ambient_web_remote' deleted on upgrade",
+                listOf("ambient_web_remote"), deletedIds.toList())
+            check("[PROTO-015] bumped channel ID configured with IMPORTANCE_LOW",
+                createdMeta.size == 1 &&
+                    createdMeta[0].first != "ambient_web_remote" &&
+                    createdMeta[0].first.startsWith("ambient_web_remote_v") &&
+                    createdMeta[0].third == android.app.NotificationManager.IMPORTANCE_LOW,
+                "created=$createdMeta")
+        }
+        check("[PROTO-015] notification remains silent (setShowBadge(false) + setSound(null, null))",
+            svcSrc.contains("setShowBadge(false)") && svcSrc.contains("setSound(null, null)"))
+    }
+
+    private fun testCc7P42FeatQw03BackendVolumeSetPercentAndLevelCompat() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_featqw03_").toFile()
+        try {
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val maxVol = AtomicInteger(15)
+            val curVol = AtomicInteger(3)
+            val curMuted = AtomicBoolean(false)
+            val setCalls = CopyOnWriteArrayList<Int>()
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = true, pin = "654321")) }
+            val backend = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+            val hasAudioHook = setBackendField(
+                backend,
+                "audioStreamOps",
+                Triple(
+                    { curVol.get() to maxVol.get() },
+                    { curMuted.get() },
+                    { newLvl: Int -> curVol.set(newLvl); setCalls.add(newLvl); Unit }
+                )
+            )
+            check("[FEAT-QW-03] LanWebRemoteBackend exposes audioStreamOps seam for JVM volume verification", hasAudioHook)
+            val router = LanWebRemoteRouter(backend)
+            val auth = mapOf("X-Auth-Token" to "654321")
+
+            // 1. Live end-to-end POST /api/action volume_set with percent (0, 35, 50, 100) on max=15 -> round(percent/100.0 * 15)
+            for ((pct, expectedIdx) in listOf(0 to 0, 35 to 5, 50 to 8, 100 to 15)) {
+                val resp = router.route(LanWebRemoteRouter.HttpRequest(
+                    "POST", "/api/action", headers = auth,
+                    body = """{"action":"volume_set","percent":$pct}""".toByteArray()
+                ))
+                checkEq("[FEAT-QW-03] POST /api/action volume_set percent=$pct -> HTTP 200", 200, resp.status)
+                checkEq("[FEAT-QW-03] stream volume for percent=$pct (max=15) == $expectedIdx", expectedIdx, curVol.get())
+                val parsed = MiniJson.parseObject(resp.body.toString(Charsets.UTF_8))
+                val sliceVol = (parsed?.get("state") as? Map<*, *>)?.get("volume") as? Map<*, *>
+                checkEq("[FEAT-QW-03] actionStateSlice volume.level matches $expectedIdx", expectedIdx, MiniJson.asInt(sliceVol?.get("level")))
+            }
+
+            // 2. Reject out-of-range / non-numeric percent cleanly with HTTP 400 (0 volume mutations)
+            val callsBeforeBad = setCalls.size
+            for (badJson in listOf(
+                """{"action":"volume_set","percent":-1}""",
+                """{"action":"volume_set","percent":101}""",
+                """{"action":"volume_set","percent":"50"}""",
+                """{"action":"volume_set","percent":false}""",
+                """{"action":"volume_set"}"""
+            )) {
+                val badResp = router.route(LanWebRemoteRouter.HttpRequest("POST", "/api/action", headers = auth, body = badJson.toByteArray()))
+                checkEq("[FEAT-QW-03] invalid volume_set $badJson -> HTTP 400", 400, badResp.status)
+            }
+            for (badParams in listOf<Map<String, Any?>>(
+                mapOf("percent" to -1), mapOf("percent" to 101), mapOf("percent" to "50"), mapOf("percent" to true)
+            )) {
+                checkEq("[FEAT-QW-03] direct backend volume_set rejects $badParams", false, backend.dispatchAction("volume_set", badParams).first)
+            }
+            checkEq("[FEAT-QW-03] invalid percent payloads performed 0 volume mutations", callsBeforeBad, setCalls.size)
+
+            // 3. 100% backward compatibility with 'level'
+            val rLvl = router.route(LanWebRemoteRouter.HttpRequest(
+                "POST", "/api/action", headers = auth,
+                body = """{"action":"volume_set","level":11}""".toByteArray()
+            ))
+            checkEq("[FEAT-QW-03] backward-compat volume_set level=11 -> HTTP 200", 200, rLvl.status)
+            checkEq("[FEAT-QW-03] backward-compat volume_set level=11 sets stream volume 11", 11, curVol.get())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug060AndConcurrency004HdmiWakeAndMidFadeWake() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_wake_").toFile()
+        val origClock = SleepTimerController.elapsedClockMs
+        val origHdmi = SleepTimerController.hdmiSleepDispatcher
+        val origPause = SleepTimerController.sleepPauseDispatcher
+        val sleepHookNames = listOf(
+            "audioVolGetter", "audioVolSetter", "audioFocusAbandoner",
+            "postDelayedHook", "removeCallbackHook", "postHook", "ioDispatcher",
+            "alarmSchedulerHook", "alarmCancellerHook", "prefsHook", "bootIdHook"
+        )
+        val savedSleep = LinkedHashMap<String, Any?>()
+        for (n in sleepHookNames) {
+            SleepTimerController::class.java.declaredFields.firstOrNull { it.name == n }?.apply { isAccessible = true }
+                ?.let { savedSleep[n] = it.get(SleepTimerController) }
+        }
+        try {
+            RemoteEvent.consumePendingHdmiWake()
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            File(filesDir, "remote.fifo").writeText("fifo")
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            val uiEvents = CopyOnWriteArrayList<RemoteEvent>()
+            val backend = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { ev -> uiEvents.add(ev); true }, balEligibleCheck = { true })
+
+            fun setSleep(name: String, v: Any?) {
+                SleepTimerController::class.java.declaredFields.firstOrNull { it.name == name }?.apply { isAccessible = true }?.set(SleepTimerController, v)
+            }
+            var nowMs = 200_000L
+            val hdmiCalls = AtomicInteger(0)
+            val pauseCalls = AtomicInteger(0)
+            val blackoutCalls = AtomicInteger(0)
+            val volumes = CopyOnWriteArrayList<Int>()
+            val fadeTasks = CopyOnWriteArrayList<Runnable>()
+            val writtenCmds = CopyOnWriteArrayList<String>()
+
+            SleepTimerController.elapsedClockMs = { nowMs }
+            SleepTimerController.hdmiSleepDispatcher = { _ -> hdmiCalls.incrementAndGet(); true to "" }
+            SleepTimerController.sleepPauseDispatcher = { _ -> pauseCalls.incrementAndGet(); true }
+            setSleep("ioDispatcher", { r: () -> Unit -> r() })
+            setSleep("prefsHook", { _: Context -> InMemoryPrefs() })
+            setSleep("bootIdHook", { "boot-wake-060" })
+            setSleep("postHook", { r: Runnable -> r.run(); true })
+            setSleep("removeCallbackHook", { r: Runnable -> fadeTasks.remove(r); Unit })
+            setSleep("audioVolGetter", { _: Context -> 12 })
+            setSleep("audioVolSetter", { _: Context, v: Int -> volumes.add(v); Unit })
+            setSleep("audioFocusAbandoner", { _: Context -> Unit })
+            // Queue 900ms fade steps so timer pauses MID-FADE at step 1/5!
+            setSleep("postDelayedHook", { r: Runnable, d: Long ->
+                if (d == 900L) fadeTasks.add(r)
+                true
+            })
+
+            withTestFifoOps(object : RootBridgeClient.FifoOps {
+                override fun precheck(fifo: File): String? = null
+                override fun lstatIsFifo(path: String): Boolean = true
+                override fun openWriteNonBlockNoFollow(path: String): Any = Object()
+                override fun fstatIsFifo(handle: Any): Boolean = true
+                override fun write(handle: Any, bytes: ByteArray, offset: Int, length: Int): Int {
+                    writtenCmds.add(String(bytes, offset, length, Charsets.UTF_8).trim()); return length
+                }
+                override fun close(handle: Any) {}
+            }) {
+                SleepTimerController.cancel(ctx)
+                SleepTimerController.attachListeners(onState = {}, onBlackout = { blackoutCalls.incrementAndGet() })
+
+                // 1. Armed countdown (not fading yet): remote key press MUST NOT cancel armed timer!
+                SleepTimerController.armFromRemote(ctx, 15)
+                backend.dispatchKeyOrText(android.view.KeyEvent.KEYCODE_DPAD_UP, null)
+                checkEq("[CONCURRENCY-004] armed non-fading timer stays active on remote key", true, SleepTimerController.currentState().active)
+
+                // 2. Fire alarm -> pauses MID-FADE at step 1/5 (vol stepped to 9, 900ms task queued)
+                SleepTimerController.armFromRemote(ctx, 1) // 260_000L
+                volumes.clear(); fadeTasks.clear(); uiEvents.clear()
+                nowMs = 260_000L
+                SleepTimerController.onAlarmFiredWithFinisher(ctx, null, null)
+                checkEq("[CONCURRENCY-004] mid-fade step 1 queued 900ms fade task", 1, fadeTasks.size)
+                val staleFadeTask = fadeTasks.first()
+
+                // 3. [BUG-060][CONCURRENCY-004] Dispatch 'hdmi_wake' MID-FADE:
+                //    - aborts active fade & restores volume 12 immediately
+                //    - marks RemoteEvent.markHdmiWakeEvent() & emits STATE_CHANGED to MainActivity listener
+                //    - writes WAKE to remote.fifo
+                val wakeRes = backend.dispatchAction("hdmi_wake", emptyMap())
+                checkEq("[BUG-060] hdmi_wake returns (true, wake_sent)", true to "wake_sent", wakeRes)
+                check("[BUG-060] hdmi_wake wrote WAKE to remote.fifo", writtenCmds.contains("WAKE"))
+                checkEq("[BUG-060] hdmi_wake notified UI listener with STATE_CHANGED", listOf(RemoteEvent.STATE_CHANGED), uiEvents.toList())
+                checkEq("[BUG-060] hdmi_wake marked pendingHdmiWake for blackout exit", true, RemoteEvent.consumePendingHdmiWake())
+                checkEq("[CONCURRENCY-004] hdmi_wake mid-fade removed pendingFadeTask", 0, fadeTasks.size)
+                checkEq("[CONCURRENCY-004] hdmi_wake mid-fade restored original volume 12", 12, volumes.lastOrNull())
+                checkEq("[CONCURRENCY-004] SleepTimerState inactive after mid-fade wake", false, SleepTimerController.currentState().active)
+
+                // Running stale fade task produces 0 blackout / 0 media pause / 0 HDMI SLEEP!
+                staleFadeTask.run()
+                checkEq("[CONCURRENCY-004] 0 blackout calls after mid-fade wake", 0, blackoutCalls.get())
+                checkEq("[CONCURRENCY-004] 0 media pause calls after mid-fade wake", 0, pauseCalls.get())
+                checkEq("[CONCURRENCY-004] 0 HDMI SLEEP calls after mid-fade wake", 0, hdmiCalls.get())
+
+                // 4. [CONCURRENCY-004] Remote D-pad key press during active fade also aborts fade & restores volume!
+                SleepTimerController.armFromRemote(ctx, 1) // 320_000L
+                volumes.clear(); fadeTasks.clear()
+                nowMs = 320_000L
+                SleepTimerController.onAlarmFiredWithFinisher(ctx, null, null)
+                checkEq("[CONCURRENCY-004] second fade queued 900ms task", 1, fadeTasks.size)
+                backend.dispatchKeyOrText(android.view.KeyEvent.KEYCODE_DPAD_CENTER, null)
+                checkEq("[CONCURRENCY-004] remote DPAD_CENTER mid-fade restored volume 12", 12, volumes.lastOrNull())
+                checkEq("[CONCURRENCY-004] remote DPAD_CENTER mid-fade cleared pendingFadeTask", 0, fadeTasks.size)
+            }
+        } finally {
+            RemoteEvent.consumePendingHdmiWake()
+            SleepTimerController.detachListeners()
+            SleepTimerController.elapsedClockMs = origClock
+            SleepTimerController.hdmiSleepDispatcher = origHdmi
+            SleepTimerController.sleepPauseDispatcher = origPause
+            for ((k, v) in savedSleep) {
+                SleepTimerController::class.java.declaredFields.firstOrNull { it.name == k }?.apply { isAccessible = true }?.set(SleepTimerController, v)
+            }
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug004RemoteBackupImportRollbackStampsBootId() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_bug004_").toFile()
+        val prevCodecBootHook = SettingsBackupCodec.bootIdProvider
+        try {
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            val procBootFile = File(tmpRoot, "proc/sys/kernel/random/boot_id").apply {
+                parentFile?.mkdirs()
+                writeText("boot-session-777\n", Charsets.UTF_8)
+            }
+            check("[BUG-004] synthetic boot_id fixture created", procBootFile.isFile)
+            SettingsBackupCodec.bootIdProvider = { "" } // Simulate procRoot-driven or backend bootIdReader path too
+
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = true, pin = "654321")) }
+            val backend = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+            setBackendField(backend, "procRoot", tmpRoot)
+
+            // 1. Import backup enabling bootAutoLaunch -> stamps lastHandledBootId = "boot-session-777"
+            val importJson = """{"schemaVersion":3,"bootAutoLaunch":{"enabled":true,"packageName":"org.jellyfin.androidtv"}}"""
+            val (impOk, impMsg, _) = backend.importBackupJsonDetailed(importJson)
+            checkEq("[BUG-004] backup import enabling bootAutoLaunch succeeds", true to "backup_restored", impOk to impMsg)
+            val afterImportBoot = store.readState().features.bootAutoLaunch
+            checkEq("[BUG-004] import stamps lastHandledBootId to current boot_id", "boot-session-777", afterImportBoot.lastHandledBootId)
+            checkEq("[BUG-004] BootAutoLaunch does NOT misfire in current boot session",
+                false, com.will.ambienthome.model.BootAutoLaunch.shouldTrigger("boot-session-777", afterImportBoot))
+            checkEq("[BUG-004] BootAutoLaunch DOES fire after next actual device reboot",
+                true, com.will.ambienthome.model.BootAutoLaunch.shouldTrigger("boot-session-778", afterImportBoot))
+
+            // 2. Disable bootAutoLaunch via second import (saving enabled state into pre_import_undo.json), then rollback on a new boot!
+            procBootFile.writeText("boot-session-888\n", Charsets.UTF_8)
+            val disableJson = """{"schemaVersion":3,"bootAutoLaunch":{"enabled":false,"packageName":"org.jellyfin.androidtv"}}"""
+            checkEq("[BUG-004] second import disabling bootAutoLaunch succeeds", true, backend.importBackupJson(disableJson).first)
+            val (rbOk, rbMsg) = backend.rollbackBackup()
+            checkEq("[BUG-004] rollback re-enabling bootAutoLaunch succeeds", true to "backup_rolled_back", rbOk to rbMsg)
+            val afterRollbackBoot = store.readState().features.bootAutoLaunch
+            checkEq("[BUG-004] rollback stamps current boot_id 'boot-session-888'", "boot-session-888", afterRollbackBoot.lastHandledBootId)
+            checkEq("[BUG-004] rollback does NOT hijack current session 'boot-session-888'",
+                false, com.will.ambienthome.model.BootAutoLaunch.shouldTrigger("boot-session-888", afterRollbackBoot))
+        } finally {
+            SettingsBackupCodec.bootIdProvider = prevCodecBootHook
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42UxQw03BackendDryRunAndUndoSummaryStatus() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_uxqw03_").toFile()
+        try {
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            store.updateAppearance { it.copy(homeMode = HomeMode.DOCK, dimPercent = 22) }
+            store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = true, port = 8765, pin = "654321")) }
+            val backend = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+            val router = LanWebRemoteRouter(backend)
+            val auth = mapOf("X-Auth-Token" to "654321")
+
+            val cand = """{"schemaVersion":3,"appearance":{"homeMode":"GRID","dimPercent":50},"webRemote":{"enabled":false,"port":9090}}"""
+            val dryResp = router.route(LanWebRemoteRouter.HttpRequest(
+                "POST", "/api/backup", query = mapOf("dryRun" to "1"), headers = auth, body = cand.toByteArray()
+            ))
+            checkEq("[UX-QW-03] POST /api/backup?dryRun=1 against real backend returns 200", 200, dryResp.status)
+            val dryText = dryResp.body.toString(Charsets.UTF_8)
+            val dryObj = MiniJson.parseObject(dryText)
+            check("[UX-QW-03] dryRun=1 computes live LauncherStore diffs without leaking PIN",
+                dryObj != null && dryObj["dryRun"] == true && dryObj["hasChanges"] == true &&
+                    dryObj["disablesWebRemote"] == true && dryObj["webRemotePortChanged"] == true &&
+                    !dryText.contains("654321"), dryText)
+            checkEq("[UX-QW-03] dryRun=1 leaves LauncherStore homeMode untouched", HomeMode.DOCK, store.readState().appearance.homeMode)
+            checkEq("[UX-QW-03] dryRun=1 never writes pre_import_undo.json", false, File(filesDir, "pre_import_undo.json").exists())
+
+            // Real import writes pre_import_undo.json -> statusJson() exposes backupUndoSummary & backupUndoSavedAtMs > 0
+            val applyJson = """{"schemaVersion":3,"appearance":{"homeMode":"GRID","dimPercent":50}}"""
+            val impResp = router.route(LanWebRemoteRouter.HttpRequest("POST", "/api/backup", headers = auth, body = applyJson.toByteArray()))
+            checkEq("[UX-QW-03] real POST /api/backup returns 200", 200, impResp.status)
+            val stMap = backend.statusJson()
+            val summary = stMap["backupUndoSummary"] as? String
+            val savedAtMs = (stMap["backupUndoSavedAtMs"] as? Number)?.toLong() ?: 0L
+            checkEq("[UX-QW-03] statusJson backupUndoAvailable == true", true, stMap["backupUndoAvailable"])
+            check("[UX-QW-03] statusJson exposes non-empty Russian backupUndoSummary ('$summary')",
+                !summary.isNullOrBlank() && summary.contains("Док"), "summary=$summary")
+            check("[UX-QW-03] statusJson exposes positive backupUndoSavedAtMs ($savedAtMs)", savedAtMs > 0L)
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42UxQw04ServiceErrorRussianHintsAndContext() {
+        class ForegroundServiceStartNotAllowedException(msg: String) : IllegalStateException(msg)
+
+        val fmtM = LanWebRemoteService.Companion::class.java.declaredMethods.firstOrNull {
+            it.name.startsWith("formatServiceError") && it.parameterCount == 3
+        }?.apply { isAccessible = true }
+        check("[UX-QW-04] LanWebRemoteService exposes formatServiceError(prefix, throwable, port)", fmtM != null)
+        if (fmtM != null) {
+            val bindMsg = fmtM.invoke(LanWebRemoteService.Companion, "Ошибка запуска", java.net.BindException("Address already in use"), 8765) as String
+            val secMsg = fmtM.invoke(LanWebRemoteService.Companion, "Ошибка запуска сервиса", SecurityException("Permission denied"), 0) as String
+            val fgsMsg = fmtM.invoke(LanWebRemoteService.Companion, "Ошибка foreground-сервиса", ForegroundServiceStartNotAllowedException("not allowed"), 8765) as String
+            val unkMsg = fmtM.invoke(LanWebRemoteService.Companion, "Ошибка запуска", IllegalArgumentException("custom_ctx_42"), 8765) as String
+
+            check("[UX-QW-04] BindException mapped to Russian port hint without 'BindException' ('$bindMsg')",
+                bindMsg.contains(":8765") && bindMsg.contains("занят") && !bindMsg.contains("BindException"), bindMsg)
+            check("[UX-QW-04] SecurityException mapped to Russian permission hint without 'SecurityException' ('$secMsg')",
+                secMsg.contains("разрешен") && !secMsg.contains("SecurityException"), secMsg)
+            check("[UX-QW-04] ForegroundServiceStartNotAllowedException mapped to Russian FGS hint ('$fgsMsg')",
+                fgsMsg.contains("Ambient Home") && !fgsMsg.contains("ForegroundServiceStartNotAllowedException"), fgsMsg)
+            check("[UX-QW-04] unknown Throwable preserves class & message context ('$unkMsg')",
+                unkMsg.contains("IllegalArgumentException") && unkMsg.contains("custom_ctx_42"), unkMsg)
+        }
+    }
+
+    private fun testCc7P42FeatQw02AppearanceParityOledBlackoutAndPotdRefresh() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_featqw02_").toFile()
+        try {
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            store.updateFeatures { f -> f.copy(webRemote = f.webRemote.copy(enabled = true, pin = "654321")) }
+            val events = CopyOnWriteArrayList<RemoteEvent>()
+            val backend = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { ev -> events.add(ev); true }, balEligibleCheck = { true })
+            val router = LanWebRemoteRouter(backend)
+            val auth = mapOf("X-Auth-Token" to "654321")
+
+            // 1. POST /api/config round-trips all 6 FEAT-QW-02 fields and surfaces them in GET /api/status
+            val cfgBody = """{"wallpaperIntervalMin":240,"dimPercent":35,"nightDimPercent":68,"ambientTimeoutMin":30,"dockPinnedOnly":true,"showClock":false}"""
+            val cfgResp = router.route(LanWebRemoteRouter.HttpRequest("POST", "/api/config", headers = auth, body = cfgBody.toByteArray()))
+            checkEq("[FEAT-QW-02] POST /api/config with 6 new appearance/night fields -> HTTP 200", 200, cfgResp.status)
+            val st = backend.statusJson()
+            checkEq("[FEAT-QW-02] statusJson.wallpaperIntervalMin == 240", 240, st["wallpaperIntervalMin"])
+            checkEq("[FEAT-QW-02] statusJson.dimPercent == 35", 35, st["dimPercent"])
+            checkEq("[FEAT-QW-02] statusJson.nightDimPercent == 68", 68, st["nightDimPercent"])
+            checkEq("[FEAT-QW-02] statusJson.ambientTimeoutMin == 30", 30, st["ambientTimeoutMin"])
+            checkEq("[FEAT-QW-02] statusJson.dockPinnedOnly == true", true, st["dockPinnedOnly"])
+            checkEq("[FEAT-QW-02] statusJson.showClock == false", false, st["showClock"])
+
+            // 2. audio_blackout supports True OLED Black preset (trueBlack: true, preset: "TRUE_OLED_BLACK")
+            events.clear()
+            val boResp = router.route(LanWebRemoteRouter.HttpRequest(
+                "POST", "/api/action", headers = auth,
+                body = """{"action":"audio_blackout","trueBlack":true,"preset":"TRUE_OLED_BLACK"}""".toByteArray()
+            ))
+            checkEq("[FEAT-QW-02] POST /api/action audio_blackout TRUE_OLED_BLACK -> HTTP 200", 200, boResp.status)
+            checkEq("[FEAT-QW-02] audio_blackout emitted RemoteEvent.AUDIO_BLACKOUT", listOf(RemoteEvent.AUDIO_BLACKOUT), events.toList())
+            val consumePresetM = LanWebRemoteBackend.Companion::class.java.declaredMethods.firstOrNull {
+                it.name == "consumeAudioBlackoutPreset" && it.parameterCount == 0
+            }?.apply { isAccessible = true }
+            check("[FEAT-QW-02] LanWebRemoteBackend exposes consumeAudioBlackoutPreset()", consumePresetM != null)
+            if (consumePresetM != null) {
+                checkEq("[FEAT-QW-02] consumeAudioBlackoutPreset() == 2 (TRUE_OLED_BLACK)", 2, consumePresetM.invoke(LanWebRemoteBackend.Companion))
+            }
+
+            // 3. POST /api/action refresh_daily_wallpaper triggers forceRefreshDailyOnline() & emits WALLPAPER_UPLOADED on update
+            val refreshCalls = AtomicInteger(0)
+            setBackendField(backend, "dailyWallpaperRefresher", { _: Context -> refreshCalls.incrementAndGet(); true })
+            setBackendField(backend, "dailyRefreshRunner", { task: () -> Unit -> task(); true })
+            events.clear()
+            val potdResp = router.route(LanWebRemoteRouter.HttpRequest(
+                "POST", "/api/action", headers = auth,
+                body = """{"action":"refresh_daily_wallpaper"}""".toByteArray()
+            ))
+            checkEq("[FEAT-QW-02] POST /api/action refresh_daily_wallpaper -> HTTP 200", 200, potdResp.status)
+            checkEq("[FEAT-QW-02] dailyWallpaperRefresher invoked once", 1, refreshCalls.get())
+            checkEq("[FEAT-QW-02] updated POTD emits RemoteEvent.WALLPAPER_UPLOADED", listOf(RemoteEvent.WALLPAPER_UPLOADED), events.toList())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42FeatQw04SolarNightScheduleStatusAndConfigZeroHttp() {
+        val tmpRoot = Files.createTempDirectory("cc7_p42_featqw04_").toFile()
+        try {
+            com.will.ambienthome.data.WeatherClient.clearCacheForTest()
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val extDir = File(tmpRoot, "ext").apply { mkdirs() }
+            val ctx = unsafeAlloc(TestSystemContext::class.java).init(filesDir, extDir)
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            val cityCfg = WeatherConfig("Красноярск", 56.0153, 92.8932)
+            store.updateFeatures { f ->
+                f.copy(
+                    weather = cityCfg,
+                    night = NightConfig(mode = NightMode.AUTO, startHour = 22, endHour = 7, useSunSchedule = false),
+                    webRemote = f.webRemote.copy(enabled = true, pin = "654321")
+                )
+            }
+
+            // Seed WeatherClient RAM cache using an offline synthetic JSON payload (0 HTTP sockets opened!)
+            val fetchCalls = AtomicInteger(0)
+            val sampleForecastJson = """
+                {
+                  "timezone": "Asia/Krasnoyarsk",
+                  "utc_offset_seconds": 25200,
+                  "current": { "time": "2026-12-26T17:30", "temperature_2m": -14.2, "apparent_temperature": -19.0, "wind_speed_10m": 8.0, "weather_code": 1, "is_day": 0 },
+                  "daily": {
+                    "time": ["2026-12-26"],
+                    "weather_code": [1],
+                    "temperature_2m_max": [-11.0],
+                    "temperature_2m_min": [-20.0],
+                    "sunrise": ["2026-12-26T08:45"],
+                    "sunset": ["2026-12-26T16:15"]
+                  }
+                }
+            """.trimIndent()
+            val seeded = com.will.ambienthome.data.WeatherClient.fetchForecastWith(cityCfg, force = true) {
+                fetchCalls.incrementAndGet()
+                sampleForecastJson
+            }
+            check("[FEAT-QW-04] offline WeatherSnapshot seeded with sunrise=08:45 sunset=16:15",
+                seeded != null && seeded.sunrise == "08:45" && seeded.sunset == "16:15")
+            fetchCalls.set(0)
+
+            val backend = LanWebRemoteBackend(ctx, store, unsafeAlloc(Handler::class.java), { true })
+            setBackendField(backend, "procRoot", tmpRoot)
+            // Pin clock to 17:30 (outside fixed 22:00-07:00, but AFTER solar sunset 16:15!)
+            var curHm = 17 to 30
+            setBackendField(backend, "nowHourMinuteProvider", { curHm })
+            val router = LanWebRemoteRouter(backend)
+            val auth = mapOf("X-Auth-Token" to "654321")
+
+            // 1. Before enabling useSunSchedule: at 17:30 fixed 22:00-07:00 schedule has nightActive == false
+            val stFixed = backend.statusJson()
+            checkEq("[FEAT-QW-04] fixed schedule useSunSchedule == false", false, stFixed["useSunSchedule"])
+            checkEq("[FEAT-QW-04] fixed schedule at 17:30 has nightActive == false", false, stFixed["nightActive"])
+            checkEq("[FEAT-QW-04] statusJson exposes cached sunrise=08:45", "08:45", stFixed["sunrise"])
+            checkEq("[FEAT-QW-04] statusJson exposes cached sunset=16:15", "16:15", stFixed["sunset"])
+
+            // 2. Enable useSunSchedule via POST /api/config -> persists solar minutes & activates night at 17:30 with 0 HTTP fetches!
+            val sunResp = router.route(LanWebRemoteRouter.HttpRequest(
+                "POST", "/api/config", headers = auth, body = """{"useSunSchedule":true}""".toByteArray()
+            ))
+            checkEq("[FEAT-QW-04] POST /api/config useSunSchedule=true -> HTTP 200", 200, sunResp.status)
+            val stSun = backend.statusJson()
+            val liteSun = backend.statusLiteJson()
+            checkEq("[FEAT-QW-04] statusJson.useSunSchedule == true", true, stSun["useSunSchedule"])
+            checkEq("[FEAT-QW-04] solar schedule at 17:30 (after 16:15 sunset) has nightActive == true", true, stSun["nightActive"])
+            check("[FEAT-QW-04] nightLabel describes solar window 16:15–08:45 ('${stSun["nightLabel"]}')",
+                (stSun["nightLabel"] as? String).orEmpty().contains("По солнцу 16:15–08:45"), "lbl=${stSun["nightLabel"]}")
+            checkEq("[FEAT-QW-04] statusLiteJson agrees on solar nightActive == true", true, liteSun["nightActive"])
+            checkEq("[FEAT-QW-04] 0 additional HTTP requests performed across status/config", 0, fetchCalls.get())
+
+            // 3. Even after clearing RAM WeatherClient cache (cold-boot offline!), persisted sunriseMin/sunsetMin in LauncherStore keeps working!
+            com.will.ambienthome.data.WeatherClient.clearCacheForTest()
+            curHm = 12 to 0
+            val stMiddayOffline = backend.statusJson()
+            checkEq("[FEAT-QW-04] offline midday 12:00 with persisted solar times has nightActive == false", false, stMiddayOffline["nightActive"])
+            checkEq("[FEAT-QW-04] offline statusJson preserves persisted sunrise=08:45", "08:45", stMiddayOffline["sunrise"])
+            checkEq("[FEAT-QW-04] offline statusJson preserves persisted sunset=16:15", "16:15", stMiddayOffline["sunset"])
+        } finally {
+            com.will.ambienthome.data.WeatherClient.clearCacheForTest()
             tmpRoot.deleteRecursively()
         }
     }

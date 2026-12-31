@@ -203,6 +203,20 @@ object WallpaperMediaTest {
                 "BUG-089" -> testCc7Bug089FallbackPreservesPersistedIndex()
                 "CONCURRENCY-044" -> testCc7Concurrency044AtomicDailyScanAndCaptionInvalidation()
                 "LEGAL-003" -> testCc7Legal003WikimediaEmptyHtmlZwjAndPublicDomain()
+                "CC7P42_SEC_006" -> testCc7P42Sec006BoundedHeaderCacheToctouFailClosed()
+                "CC7P42_SEC_007" -> testCc7P42Sec007BoundedHeaderCacheAncestorSymlinkAndTrustedRoot()
+                "CC7P42_SEC_009" -> testCc7P42Sec009PinnedStreamNonblockAncestorAndIsOther()
+                "CC7P42_BUG_015" -> testCc7P42Bug015SaveBytesPropagatesFsyncFailureAndDirSync()
+                "CC7P42_BUG_062" -> testCc7P42Bug062ScopedStorageCustomWallpaperFallback()
+                "CC7P42_PERF_001" -> testCc7P42Perf001ExtensionFirstBoundedScanAndCacheHitRate()
+                "CC7P42_MATH_002" -> testCc7P42Math002CustomSigCacheMonotonicWrapGuard()
+                "CC7P42_BUG_007" -> testCc7P42Bug007DailyTrailingJpegSavedCleanlyToCustom()
+                "CC7P42_BUG_057" -> testCc7P42Bug057WriteCaptionsTrustedRootUnderOsSymlink()
+                "CC7P42_LEGAL_002" -> testCc7P42Legal002WikimediaFullAttributionAndSaveDailySidecar()
+                "CC7P42_CONCURRENCY_021" -> testCc7P42Concurrency021UnpostedBakeClearsPendingState()
+                "CC7P42_CONCURRENCY_022" -> testCc7P42Concurrency022DailyRefreshCoalesceAndSourceGuards()
+                "CC7P42_BUG_008" -> testCc7P42Bug008FallbackPlaylistSteppingPreservesPersistedIndex()
+                "CC7P42_BUG_016" -> testCc7P42Bug016NightLatchAdvancesOnlyOnBakeSuccess()
                 else -> {
                     System.err.println("Unknown --only ID for WallpaperMediaTest: $onlyId")
                     System.exit(2)
@@ -552,6 +566,7 @@ object WallpaperMediaTest {
         testCc7Bug089FallbackPreservesPersistedIndex()
         testCc7Concurrency044AtomicDailyScanAndCaptionInvalidation()
         testCc7Legal003WikimediaEmptyHtmlZwjAndPublicDomain()
+        runAllCc7P42WallpaperTests()
 
         println("WallpaperMediaTest: $passed passed, $failed failed")
         if (failed > 0) System.exit(1)
@@ -1222,7 +1237,7 @@ object WallpaperMediaTest {
             }
             checkEq("[CONCURRENCY-047] subsequent check after mid-verifier TOCTOU returns false (never poisoned)", false, secondRes)
             checkEq("[CONCURRENCY-047] subsequent check re-ran verifier (count=2)", 2, raceCalls)
-            checkEq("[CONCURRENCY-047] first check returned boolean without throwing", true, firstRes)
+            checkEq("[CONCURRENCY-047] first check fails closed on mid-verifier TOCTOU", false, firstRes)
 
             // 3. Mid-verification swap to symlink MUST NOT cache valid=true!
             val fSym = File(dir, "sym_race.jpg").apply { writeBytes(goodJpg) }
@@ -2023,6 +2038,676 @@ object WallpaperMediaTest {
         for ((k, expectedAuthor) in listOf("wiki_903" to "Cartographer", "wiki_904" to "Free Author", "wiki_905" to "Archivist")) {
             val c = pdMap[k]?.caption.orEmpty()
             check("[LEGAL-003] $k omits '© ' for PD/CC0 (got: $c)", c.contains(expectedAuthor) && !c.contains("©"))
+        }
+    }
+
+    private fun runAllCc7P42WallpaperTests() {
+        testCc7P42Sec006BoundedHeaderCacheToctouFailClosed()
+        testCc7P42Sec007BoundedHeaderCacheAncestorSymlinkAndTrustedRoot()
+        testCc7P42Sec009PinnedStreamNonblockAncestorAndIsOther()
+        testCc7P42Bug015SaveBytesPropagatesFsyncFailureAndDirSync()
+        testCc7P42Bug062ScopedStorageCustomWallpaperFallback()
+        testCc7P42Perf001ExtensionFirstBoundedScanAndCacheHitRate()
+        testCc7P42Math002CustomSigCacheMonotonicWrapGuard()
+        testCc7P42Bug007DailyTrailingJpegSavedCleanlyToCustom()
+        testCc7P42Bug057WriteCaptionsTrustedRootUnderOsSymlink()
+        testCc7P42Legal002WikimediaFullAttributionAndSaveDailySidecar()
+        testCc7P42Concurrency021UnpostedBakeClearsPendingState()
+        testCc7P42Concurrency022DailyRefreshCoalesceAndSourceGuards()
+        testCc7P42Bug008FallbackPlaylistSteppingPreservesPersistedIndex()
+        testCc7P42Bug016NightLatchAdvancesOnlyOnBakeSuccess()
+    }
+
+    private fun testCc7P42Sec006BoundedHeaderCacheToctouFailClosed() {
+        val tmp = Files.createTempDirectory("cc7_sec006_").toFile()
+        try {
+            val cache = com.will.ambienthome.model.BoundedHeaderCache(16)
+            val target = File(tmp, "swap.jpg").apply { writeBytes(validJpegBytes(256)) }
+
+            // 1. Mutating file (length + mtime) during verifier execution MUST fail closed (return false) and NOT cache!
+            val resMutated = cache.isValid(target) { f: File ->
+                f.writeBytes(ByteArray(512) { 0x00 })
+                f.setLastModified(f.lastModified() + 5_000L)
+                true
+            }
+            checkEq("[SEC-006] TOCTOU-replaced file returns false from BoundedHeaderCache.isValid", false, resMutated)
+            checkEq("[SEC-006] TOCTOU-replaced file leaves cache size == 0", 0, cache.size())
+
+            // 2. Unmodified valid file still returns true and caches cleanly
+            val good = File(tmp, "good.jpg").apply { writeBytes(validJpegBytes(256)) }
+            checkEq("[SEC-006] unmodified valid file returns true", true, cache.isValid(good) { _: File -> true })
+            checkEq("[SEC-006] unmodified valid file cached (size == 1)", 1, cache.size())
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Sec007BoundedHeaderCacheAncestorSymlinkAndTrustedRoot() {
+        val tmp = Files.createTempDirectory("cc7_sec007_l1_").toFile()
+        val prevSym = com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath
+        var junctionDir: File? = null
+        try {
+            val anc = File(tmp, "anc").apply { mkdirs() }
+            val sub = File(anc, "wallpapers").apply { mkdirs() }
+            val img = File(sub, "pic.jpg").apply { writeBytes(validJpegBytes(256)) }
+            val cache = com.will.ambienthome.model.BoundedHeaderCache(16)
+
+            // 1. '..' traversal through a symlink ancestor MUST return false even when normalized path lands inside a sibling directory
+            val symAlias = File(tmp, "sym_alias").apply { mkdirs() }
+            val symAliasNorm = symAlias.toPath().toAbsolutePath().normalize()
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == symAliasNorm }
+            checkEq("[SEC-007] '..' traversal through symlink directory rejected by BoundedHeaderCache.isValid", false,
+                cache.isValid(File(symAlias, "../anc/wallpapers/pic.jpg")) { _: File -> true })
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = prevSym
+
+            // 2. Symlink ancestor rejected when unanchored
+            val ancNorm = anc.toPath().toAbsolutePath().normalize()
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == ancNorm }
+            checkEq("[SEC-007] symlink ancestor rejected when trustedRoot == null", false, cache.isValid(img) { _: File -> true })
+
+            // 3. TrustedRoot overload: accepts OS symlink ancestor ABOVE trustedRoot, rejects symlink BELOW trustedRoot!
+            val isValid3 = com.will.ambienthome.model.BoundedHeaderCache::class.java.declaredMethods.firstOrNull {
+                it.name == "isValid" && it.parameterCount == 3
+            }?.apply { isAccessible = true }
+            check("[SEC-007] BoundedHeaderCache exposes 3-arg isValid(File, Path?, verifier)", isValid3 != null)
+            if (isValid3 != null) {
+                val okAnchored = isValid3.invoke(cache, img, sub.toPath(), { _: File -> true }) as Boolean
+                checkEq("[SEC-007] OS symlink above trustedRoot accepted when anchored at sub", true, okAnchored)
+                val subNorm = sub.toPath().toAbsolutePath().normalize()
+                com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == subNorm }
+                val innerSym = isValid3.invoke(cache, img, anc.toPath(), { _: File -> true }) as Boolean
+                checkEq("[SEC-007] inner symlink below trustedRoot rejected", false, innerSym)
+            }
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = prevSym
+
+            // 4. Windows NTFS directory junction test
+            if (System.getProperty("os.name").orEmpty().lowercase(java.util.Locale.ROOT).contains("win")) {
+                val realDir = File(tmp, "real_junc_target").apply { mkdirs() }
+                val realImg = File(realDir, "j.jpg").apply { writeBytes(validJpegBytes(256)) }
+                val junc = File(tmp, "ntfs_junc")
+                val proc = ProcessBuilder("cmd.exe", "/c", "mklink", "/J", junc.absolutePath, realDir.absolutePath)
+                    .redirectErrorStream(true).start()
+                proc.inputStream.readBytes()
+                if (proc.waitFor() == 0 && junc.exists() && realImg.isFile) {
+                    junctionDir = junc
+                    val viaJunc = File(junc, "j.jpg")
+                    checkEq("[SEC-007] NTFS junction ancestor rejected when unanchored", false, cache.isValid(viaJunc) { _: File -> true })
+                    if (isValid3 != null) {
+                        val okAtJuncRoot = isValid3.invoke(cache, viaJunc, junc.toPath(), { _: File -> true }) as Boolean
+                        checkEq("[SEC-007] NTFS junction root accepted when anchored at trustedRoot=junc", true, okAtJuncRoot)
+                    }
+                    val jSub = File(junc, "files").apply { mkdirs() }
+                    val jErr = File(jSub, "remote_shot.err").apply { writeText("""{"ok":false,"error":"bridge_busy"}""", Charsets.UTF_8) }
+                    checkEq("[SEC-007] 1-arg RemoteApiHelpers.readScreenshotError rejects grandparent NTFS junction", null,
+                        com.will.ambienthome.model.RemoteApiHelpers.readScreenshotError(jErr))
+                }
+            }
+        } finally {
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = prevSym
+            if (junctionDir != null) try { Files.deleteIfExists(junctionDir.toPath()) } catch (_: Throwable) {}
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Sec009PinnedStreamNonblockAncestorAndIsOther() {
+        val tmp = Files.createTempDirectory("cc7_sec009_").toFile()
+        val prevSym = com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath
+        val origOpener = WallpaperRepository.osFdOpener
+        try {
+            val parent = File(tmp, "dir").apply { mkdirs() }
+            val pic = File(parent, "pic.jpg").apply { writeBytes(validJpegBytes(256)) }
+
+            // 1. '..' traversal rejected BEFORE osFdOpener is ever called
+            val openerCalls = AtomicInteger(0)
+            WallpaperRepository.osFdOpener = { openerCalls.incrementAndGet(); null }
+            checkEq("[SEC-009] '..' path returns null", null, WallpaperRepository.openPinnedRegularImageStream(File(parent, "../dir/pic.jpg")))
+            checkEq("[SEC-009] osFdOpener NOT invoked on '..' path", 0, openerCalls.get())
+
+            // 2. Parent directory symlink rejected BEFORE osFdOpener is ever called
+            val parentNorm = parent.toPath().toAbsolutePath().normalize()
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == parentNorm }
+            checkEq("[SEC-009] symlink parent returns null", null, WallpaperRepository.openPinnedRegularImageStream(pic))
+            checkEq("[SEC-009] osFdOpener NOT invoked on symlink parent", 0, openerCalls.get())
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = prevSym
+
+            // 3. Valid regular file opens cleanly under JVM fallback
+            WallpaperRepository.openPinnedRegularImageStream(pic).use { s ->
+                check("[SEC-009] valid regular file opens cleanly", s != null && s.read() == 0xFF)
+            }
+
+            // 4. Verify production osFdOpener passes O_NONBLOCK alongside O_RDONLY | O_NOFOLLOW | O_CLOEXEC
+            val src = listOf(File("src/com/will/ambienthome/data/WallpaperRepository.kt"), File("launcher/src/com/will/ambienthome/data/WallpaperRepository.kt"))
+                .firstOrNull { it.isFile }?.readText(Charsets.UTF_8).orEmpty()
+            val openerBlock = src.substringAfter("var osFdOpener").substringBefore("data class UploadedWallpaperInfo")
+            check("[SEC-009] osFdOpener passes OsConstants.O_NONBLOCK", openerBlock.contains("OsConstants.O_NONBLOCK"))
+        } finally {
+            WallpaperRepository.osFdOpener = origOpener
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = prevSym
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug015SaveBytesPropagatesFsyncFailureAndDirSync() {
+        val tmp = Files.createTempDirectory("cc7_bug015_").toFile()
+        val forceField = WallpaperRepository::class.java.declaredFields.firstOrNull { it.name == "uploadChannelForce" }?.apply { isAccessible = true }
+        val dirSyncField = WallpaperRepository::class.java.declaredFields.firstOrNull { it.name == "parentDirSync" }?.apply { isAccessible = true }
+        check("[BUG-015] WallpaperRepository exposes uploadChannelForce & parentDirSync hooks", forceField != null && dirSyncField != null)
+        if (forceField == null || dirSyncField == null) { tmp.deleteRecursively(); return }
+        val origForce = forceField.get(WallpaperRepository)
+        val origDirSync = dirSyncField.get(WallpaperRepository)
+        try {
+            val uploadDir = File(tmp, "up").apply { mkdirs() }
+            val oldBytes = validPngBytes(256)
+            val newBytes = validPngBytes(384)
+
+            val dirSyncCount = AtomicInteger(0)
+            dirSyncField.set(WallpaperRepository, { _: java.nio.file.Path -> dirSyncCount.incrementAndGet(); Unit })
+            val first = WallpaperRepository.saveBytesToDir(uploadDir, "hero.png", oldBytes)
+            check("[BUG-015] initial saveBytesToDir succeeds & calls parentDirSync", first != null && dirSyncCount.get() == 1)
+
+            // Inject fsync IOException -> MUST return null, unlink .tmp, and preserve previous hero.png bytes!
+            forceField.set(WallpaperRepository, { _: java.nio.channels.FileChannel -> throw java.io.IOException("simulated ENOSPC on force") })
+            val failed = WallpaperRepository.saveBytesToDir(uploadDir, "hero.png", newBytes)
+            checkEq("[BUG-015] fsync IOException aborts saveBytesToDir -> null", null, failed)
+            check("[BUG-015] previous hero.png bytes preserved untouched", first!!.readBytes().contentEquals(oldBytes))
+            checkEq("[BUG-015] zero orphan .tmp files left after fsync failure", 0,
+                uploadDir.listFiles()?.count { it.name.endsWith(".tmp") } ?: 0)
+
+            // Directory fsync throwing EINVAL/UnsupportedOperationException MUST NOT fail saveBytesToDir!
+            forceField.set(WallpaperRepository, origForce)
+            dirSyncField.set(WallpaperRepository, { _: java.nio.file.Path -> throw UnsupportedOperationException("dir fsync unsupported") })
+            val okDespiteDirFsync = WallpaperRepository.saveBytesToDir(uploadDir, "hero.png", newBytes)
+            check("[BUG-015] unsupported parent dir fsync caught gracefully", okDespiteDirFsync != null && okDespiteDirFsync.readBytes().contentEquals(newBytes))
+        } finally {
+            forceField.set(WallpaperRepository, origForce)
+            dirSyncField.set(WallpaperRepository, origDirSync)
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug062ScopedStorageCustomWallpaperFallback() {
+        val tmp = Files.createTempDirectory("cc7_bug062_l1_").toFile()
+        val queryField = WallpaperRepository::class.java.declaredFields.firstOrNull {
+            it.name == "mediaStoreCustomFilesQuery"
+        }?.apply { isAccessible = true }
+        val resolveM = WallpaperRepository::class.java.declaredMethods.firstOrNull {
+            it.name.startsWith("collectCustomFilesForContext") && it.parameterCount == 2
+        }?.apply { isAccessible = true }
+        check("[BUG-062] WallpaperRepository exposes Scoped Storage MediaStore/app-external custom file resolver",
+            queryField != null && resolveM != null)
+        if (queryField == null || resolveM == null) { tmp.deleteRecursively(); return }
+        val origQuery = queryField.get(WallpaperRepository)
+        try {
+            val appFiles = File(tmp, "files").apply { mkdirs() }
+            val appExtPics = File(tmp, "ext_pics").apply { mkdirs() }
+            val extWallDir = File(appExtPics, "Wallpapers").apply { mkdirs() }
+            val appExtImg = File(extWallDir, "app_ext.jpg").apply { writeBytes(validJpegBytes(256)) }
+            val msDir = File(tmp, "mediastore_wall").apply { mkdirs() }
+            val msImg = File(msDir, "scoped_api29.png").apply { writeBytes(validPngBytes(256)) }
+
+            queryField.set(WallpaperRepository, { _: android.content.Context, sdk: Int ->
+                if (sdk >= 29) listOf(msImg, appExtImg) else emptyList()
+            })
+
+            class Api29Ctx : ContextWrapper(null) {
+                override fun getFilesDir(): File = appFiles
+                override fun getExternalFilesDir(type: String?): File = appExtPics
+                override fun checkSelfPermission(permission: String): Int = android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            val ctx29 = unsafeAlloc(Api29Ctx::class.java)
+            @Suppress("UNCHECKED_CAST")
+            val found = resolveM.invoke(WallpaperRepository, ctx29, 29) as List<File>
+            val names = found.map { it.name }.toSet()
+            check("[BUG-062] API 29 Scoped Storage resolves both appExternal & MediaStore wallpapers without duplicates (got $names, count=${found.size})",
+                "app_ext.jpg" in names && "scoped_api29.png" in names && found.size == 2)
+        } finally {
+            queryField.set(WallpaperRepository, origQuery)
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Perf001ExtensionFirstBoundedScanAndCacheHitRate() {
+        val tmp = Files.createTempDirectory("cc7_perf001_").toFile()
+        val origVerifier = WallpaperRepository.headerVerifier
+        try {
+            WallpaperRepository.invalidateCustomCache()
+            val dir = File(tmp, "mixed").apply { mkdirs() }
+            for (i in 0 until 1_000) File(dir, "aaa_note_%04d.txt".format(i)).writeText("not an image $i")
+            for (i in 0 until 600) File(dir, "corrupt_%04d.jpg".format(i)).writeBytes(ByteArray(128) { 0x33 })
+            val validBytes = validJpegBytes(256)
+            for (i in 0 until 10) File(dir, "valid_%02d.jpg".format(i)).writeBytes(validBytes)
+
+            val txtVerified = AtomicInteger(0)
+            val totalVerified = AtomicInteger(0)
+            WallpaperRepository.headerVerifier = { f ->
+                totalVerified.incrementAndGet()
+                if (f.name.endsWith(".txt")) txtVerified.incrementAndGet()
+                com.will.ambienthome.model.WebRemoteProtocol.hasValidImageFileHeader(f)
+            }
+
+            val first = WallpaperRepository.collectCustomFilesFromDirs(listOf(dir), verifyHeader = true, perDirCap = 150)
+            val callsFirst = totalVerified.get()
+            checkEq("[PERF-001] 0 header verifier calls on 1,000 .txt files", 0, txtVerified.get())
+            checkEq("[PERF-001] first scan finds all 10 valid JPEGs despite 1,000 .txt + 600 corrupt .jpg", 10, first.size)
+            check("[PERF-001] first scan total header verifications bounded (calls=$callsFirst)", callsFirst in 10..620)
+
+            // Repeat scan MUST hit headerCache (0% LRU thrashing -> 0 additional headerVerifier invocations!)
+            val second = WallpaperRepository.collectCustomFilesFromDirs(listOf(dir), verifyHeader = true, perDirCap = 150)
+            val callsSecond = totalVerified.get() - callsFirst
+            checkEq("[PERF-001] repeat scan returns identical 10 valid JPEGs", first.map { it.name }, second.map { it.name })
+            checkEq("[PERF-001] repeat scan achieves 100% headerCache hit rate (0 extra headerVerifier calls)", 0, callsSecond)
+        } finally {
+            WallpaperRepository.headerVerifier = origVerifier
+            WallpaperRepository.invalidateCustomCache()
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Math002CustomSigCacheMonotonicWrapGuard() {
+        val tmp = Files.createTempDirectory("cc7_math002_").toFile()
+        try {
+            WallpaperRepository.invalidateCustomCache()
+            val dir = File(tmp, "w").apply { mkdirs() }
+            File(dir, "a.jpg").writeBytes(validJpegBytes(256))
+            val sig1 = WallpaperRepository.customFilesSignatureForDirs(listOf(dir), "k", Long.MAX_VALUE - 500L, 50, null)
+
+            // Mutate directory contents and advance clock across signed 64-bit wraparound (Long.MAX_VALUE - 500 -> Long.MIN_VALUE + 500):
+            // raw signed subtraction overflows to +999ms (< 2000ms TTL!), which previously caused a stale false cache hit!
+            File(dir, "b.png").writeBytes(validPngBytes(256))
+            val sigWrap = WallpaperRepository.customFilesSignatureForDirs(listOf(dir), "k", Long.MIN_VALUE + 500L, 50, null)
+            check("[MATH-002] signed wraparound Long.MAX_VALUE->Long.MIN_VALUE recomputes signature ($sig1 -> $sigWrap)",
+                sigWrap != sig1 && sigWrap.startsWith("2:"))
+        } finally {
+            WallpaperRepository.invalidateCustomCache()
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug007DailyTrailingJpegSavedCleanlyToCustom() {
+        val tmp = Files.createTempDirectory("cc7_bug007_").toFile()
+        try {
+            val dailyDir = File(tmp, "wp_daily").apply { mkdirs() }
+            val customDir = File(tmp, "wp_custom").apply { mkdirs() }
+            val cleanJpg = validJpegBytes(9_000)
+            val trailingJpg = cleanJpg + ByteArray(32) { 0x00 }
+
+            // 1. Stream via OnlineWallpaperProvider.saveStreamAsJpeg -> listed in daily cache -> saveDailyFileToDir succeeds!
+            val streamedDaily = File(dailyDir, "daily_20261226.jpg")
+            checkEq("[BUG-007] saveStreamAsJpeg accepts benign trailing padding after EOI", true,
+                OnlineWallpaperProvider.saveStreamAsJpeg(java.io.ByteArrayInputStream(trailingJpg), streamedDaily))
+            checkEq("[BUG-007] listCachedInDir lists streamed daily JPEG", 1, OnlineWallpaperProvider.listCachedInDir(dailyDir).size)
+            val savedFromStreamed = WallpaperRepository.saveDailyFileToDir(customDir, streamedDaily)
+            check("[BUG-007] saveDailyFileToDir succeeds on streamed daily JPEG", savedFromStreamed != null && savedFromStreamed.isFile)
+            if (savedFromStreamed != null) {
+                checkEq("[BUG-007] saved custom JPEG passes strict isValidJpegStructure (0 trailing bytes)", true,
+                    com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(savedFromStreamed.readBytes()))
+            }
+
+            // 2. Legacy already-cached daily JPEG on disk with trailing bytes after EOI ALSO saves cleanly via saveDailyFileToDir!
+            val legacyDaily = File(dailyDir, "daily_20261225.jpg").apply { writeBytes(trailingJpg) }
+            val savedFromLegacy = WallpaperRepository.saveDailyFileToDir(customDir, legacyDaily)
+            check("[BUG-007] saveDailyFileToDir trims & saves legacy cached JPEG with trailing bytes", savedFromLegacy != null && savedFromLegacy.isFile)
+            if (savedFromLegacy != null) {
+                checkEq("[BUG-007] saved legacy JPEG equals exact EOI-trimmed clean JPEG", true,
+                    savedFromLegacy.readBytes().contentEquals(cleanJpg))
+            }
+
+            // 3. Negative control: untrusted upload via saveBytesToDir STILL rejects trailing polyglot bytes after EOI!
+            val polyUpload = cleanJpg + "<script>alert(1)</script>".toByteArray(Charsets.UTF_8)
+            checkEq("[BUG-007] saveBytesToDir still rejects trailing polyglot on untrusted upload", null,
+                WallpaperRepository.saveBytesToDir(customDir, "untrusted.jpg", polyUpload))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug057WriteCaptionsTrustedRootUnderOsSymlink() {
+        val tmp = Files.createTempDirectory("cc7_bug057_").toFile()
+        val prevSym = com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath
+        try {
+            val osDataData = File(tmp, "data_data_link").apply { mkdirs() }
+            val appCache = File(osDataData, "cache").apply { mkdirs() }
+            val dailyDir = File(appCache, "wp_daily").apply { mkdirs() }
+            File(dailyDir, "daily_1.jpg").writeBytes(validJpegBytes(9_000))
+
+            // Simulate Android /data/data ancestor being an OS symlink above dailyDir
+            val osLinkNorm = osDataData.toPath().toAbsolutePath().normalize()
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == osLinkNorm }
+
+            OnlineWallpaperProvider.writeCaptionsInDir(dailyDir, mapOf("daily_1.jpg" to "Mountain Sunrise · CC BY 4.0"))
+            val roundTrip = OnlineWallpaperProvider.readCaptionsInDir(dailyDir)
+            checkEq("[BUG-057] captions.json persists & round-trips when ancestor above wp_daily is OS symlink",
+                "Mountain Sunrise · CC BY 4.0", roundTrip["daily_1.jpg"])
+
+            // Negative control: symlink target captions.json itself MUST STILL be rejected!
+            val capFile = File(dailyDir, "captions.json")
+            val capNorm = capFile.toPath().toAbsolutePath().normalize()
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == capNorm }
+            OnlineWallpaperProvider.writeCaptionsInDir(dailyDir, mapOf("daily_1.jpg" to "Evil Overwrite"))
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == osLinkNorm }
+            checkEq("[BUG-057] symlink captions.json target rejected without overwrite",
+                "Mountain Sunrise · CC BY 4.0", OnlineWallpaperProvider.readCaptionsInDir(dailyDir)["daily_1.jpg"])
+        } finally {
+            com.will.ambienthome.model.WebRemoteProtocol.isSymlinkPath = prevSym
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Legal002WikimediaFullAttributionAndSaveDailySidecar() {
+        val tmp = Files.createTempDirectory("cc7_legal002_l1_").toFile()
+        try {
+            // 1. WIKI_API requests both descriptionurl and LicenseUrl (0 Bing changes!)
+            check("[LEGAL-002] WIKI_API requests descriptionurl & LicenseUrl",
+                OnlineWallpaperProvider.WIKI_API.contains("descriptionurl") &&
+                    OnlineWallpaperProvider.WIKI_API.contains("LicenseUrl"))
+
+            // 2. parseWikimediaAttributions extracts creator, LicenseShortName, LicenseUrl, descriptionurl, and crop/dim modification notice without truncating LicenseUrl!
+            val wikiJson = """{
+              "query": {
+                "pages": {
+                  "4242": {
+                    "title": "File:Very Long Panoramic Alpine Glacier Valley Horizon View At Dawn In Wintertime.jpg",
+                    "imageinfo": [{
+                      "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Glacier.jpg/1920px-Glacier.jpg",
+                      "descriptionurl": "https://commons.wikimedia.org/wiki/File:Glacier.jpg",
+                      "extmetadata": {
+                        "Artist": {"value": "<a href='https://example.org'>Elena Petrova</a>"},
+                        "LicenseShortName": {"value": "CC BY-SA 4.0"},
+                        "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0/"}
+                      }
+                    }]
+                  }
+                }
+              }
+            }"""
+            val parseAttrM = OnlineWallpaperProvider::class.java.declaredMethods.firstOrNull {
+                it.name == "parseWikimediaAttributions" && it.parameterCount == 1
+            }?.apply { isAccessible = true }
+            check("[LEGAL-002] OnlineWallpaperProvider exposes parseWikimediaAttributions(json)", parseAttrM != null)
+            if (parseAttrM == null) return
+
+            @Suppress("UNCHECKED_CAST")
+            val attrMap = parseAttrM.invoke(OnlineWallpaperProvider, wikiJson) as Map<String, Any>
+            val attr = attrMap["wiki_4242"]
+            check("[LEGAL-002] parseWikimediaAttributions parsed wiki_4242", attr != null)
+            if (attr != null) {
+                val fullText = attr.javaClass.getMethod("formatFullNotice").invoke(attr) as String
+                check("[LEGAL-002] full attribution retains Elena Petrova, CC BY-SA 4.0, LicenseUrl, descriptionurl, and cropped/dimmed notice (got: $fullText)",
+                    fullText.contains("Elena Petrova") &&
+                        fullText.contains("CC BY-SA 4.0") &&
+                        fullText.contains("https://creativecommons.org/licenses/by-sa/4.0/") &&
+                        fullText.contains("https://commons.wikimedia.org/wiki/File:Glacier.jpg") &&
+                        fullText.lowercase(java.util.Locale.ROOT).let { it.contains("crop") && it.contains("dim") })
+            }
+
+            // 3. End-to-end daily refresh persists attribution & saveDailyFileToDir copies sidecar to custom wallpapers!
+            val dailyDir = File(tmp, "wp_daily").apply { mkdirs() }
+            val customDir = File(tmp, "wp_custom").apply { mkdirs() }
+            val jpg = validJpegBytes(9_000)
+            val runRefreshM = OnlineWallpaperProvider::class.java.declaredMethods.firstOrNull {
+                it.name.startsWith("runBudgetedRefreshDetailed")
+            }?.apply { isAccessible = true }
+            val writeAttrM = OnlineWallpaperProvider::class.java.declaredMethods.firstOrNull {
+                it.name.startsWith("writeAttributionsInDir") && it.parameterCount == 2
+            }?.apply { isAccessible = true }
+            check("[LEGAL-002] OnlineWallpaperProvider exposes writeAttributionsInDir", writeAttrM != null && runRefreshM != null)
+            val dailyImg = File(dailyDir, "daily_wiki_4242.jpg").apply { writeBytes(jpg) }
+            OnlineWallpaperProvider.writeCaptionsInDir(dailyDir, mapOf("daily_wiki_4242.jpg" to "© Elena Petrova · CC BY-SA 4.0"))
+            if (writeAttrM != null && attr != null) {
+                writeAttrM.invoke(OnlineWallpaperProvider, dailyDir, mapOf("daily_wiki_4242.jpg" to attr))
+            }
+            val savedCustom = WallpaperRepository.saveDailyFileToDir(customDir, dailyImg)
+            check("[LEGAL-002] saveDailyFileToDir succeeded", savedCustom != null)
+            val readSavedM = WallpaperRepository::class.java.declaredMethods.firstOrNull {
+                it.name == "readSavedAttribution" && it.parameterCount == 1
+            }?.apply { isAccessible = true }
+            check("[LEGAL-002] WallpaperRepository exposes readSavedAttribution(File)", readSavedM != null)
+            if (savedCustom != null && readSavedM != null) {
+                val savedNotice = readSavedM.invoke(WallpaperRepository, savedCustom) as String
+                check("[LEGAL-002] saved custom wallpaper sidecar retains creator + LicenseUrl + crop/dim notice (got: $savedNotice)",
+                    savedNotice.contains("Elena Petrova") &&
+                        savedNotice.contains("https://creativecommons.org/licenses/by-sa/4.0/") &&
+                        savedNotice.lowercase(java.util.Locale.ROOT).contains("crop"))
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Concurrency021UnpostedBakeClearsPendingState() {
+        val tmp = Files.createTempDirectory("cc7_conc021_").toFile()
+        val bakeHookF = WallpaperRepository::class.java.declaredFields.firstOrNull { it.name == "bakeItemHook" }?.apply { isAccessible = true }
+        val posterF = WallpaperController::class.java.declaredFields.firstOrNull { it.name == "mainPoster" }?.apply { isAccessible = true }
+        check("[CONCURRENCY-021] hooks accessible", bakeHookF != null && posterF != null)
+        if (bakeHookF == null || posterF == null) { tmp.deleteRecursively(); return }
+        val origHook = bakeHookF.get(WallpaperRepository)
+        try {
+            val bakes = ArrayList<Int>()
+            bakeHookF.set(WallpaperRepository, { _: android.content.Context, resId: Int?, _: File?, _: Int, _: Int, _: Boolean, _: Int, _: Int ->
+                bakes.add(resId ?: -1)
+                unsafeAlloc(android.graphics.Bitmap::class.java) to false
+            })
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            val ctrl = WallpaperController(
+                appContext = newStubContext(tmp),
+                store = store,
+                mainHandler = unsafeAlloc(Handler::class.java),
+                ioRunner = { task -> task(); true },
+                netRunner = { true },
+                onWallpaperReady = { _, _ -> }
+            )
+            // Generation 1: mainPoster returns false -> unposted bake MUST clear pendingBaseKey & pendingDelta!
+            posterF.set(ctrl, { _: Runnable -> false })
+            ctrl.syncState(LauncherState(appearance = AppearanceState(wallpaperSource = WallpaperSource.BUILTIN)), 1920, 1080)
+            ctrl.requestStep(delta = 1, persistImmediately = true, forceReload = false)
+            val bakesAfterFailedPost = bakes.size
+
+            // Restore working mainPoster:
+            // (a) requestIfNeeded(false, false) MUST dispatch a fresh bake instead of short-circuiting on stranded pendingBaseKey!
+            posterF.set(ctrl, { r: Runnable -> r.run(); true })
+            ctrl.requestIfNeeded(advance = false, persistImmediately = false)
+            check("[CONCURRENCY-021] (a) requestIfNeeded after unposted bake dispatches fresh bake", bakes.size == bakesAfterFailedPost + 1)
+            checkEq("[CONCURRENCY-021] (a) applied index after recovery is 0", 0, store.wallpaperIndexFor(WallpaperSource.BUILTIN))
+
+            // (b) Subsequent requestStep(+1) MUST step by +1 (to index 1), NOT +2 (from stranded pendingDelta=1)!
+            ctrl.requestStep(delta = 1, persistImmediately = true, forceReload = false)
+            checkEq("[CONCURRENCY-021] (b) subsequent requestStep(+1) lands on index 1 (not +2)", 1, store.wallpaperIndexFor(WallpaperSource.BUILTIN))
+        } finally {
+            bakeHookF.set(WallpaperRepository, origHook)
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Concurrency022DailyRefreshCoalesceAndSourceGuards() {
+        val tmp = Files.createTempDirectory("cc7_conc022_").toFile()
+        val bakeHookF = WallpaperRepository::class.java.declaredFields.firstOrNull { it.name == "bakeItemHook" }?.apply { isAccessible = true }
+        val posterF = WallpaperController::class.java.declaredFields.firstOrNull { it.name == "mainPoster" }?.apply { isAccessible = true }
+        val refresherF = WallpaperController::class.java.declaredFields.firstOrNull { it.name == "dailyRefresher" }?.apply { isAccessible = true }
+        val delayHookF = WallpaperController::class.java.declaredFields.firstOrNull { it.name == "postDelayedMainHook" }?.apply { isAccessible = true }
+        check("[CONCURRENCY-022] WallpaperController hooks accessible", bakeHookF != null && posterF != null && refresherF != null)
+        if (bakeHookF == null || posterF == null || refresherF == null) { tmp.deleteRecursively(); return }
+        val origHook = bakeHookF.get(WallpaperRepository)
+        try {
+            bakeHookF.set(WallpaperRepository, { _: android.content.Context, _: Int?, _: File?, _: Int, _: Int, _: Boolean, _: Int, _: Int ->
+                unsafeAlloc(android.graphics.Bitmap::class.java) to false
+            })
+            val queuedNet = ArrayList<() -> Unit>()
+            val failAlerts = AtomicInteger(0)
+            val refreshCalls = AtomicInteger(0)
+            var nextOutcome = OnlineWallpaperProvider.RefreshOutcome.FAILED
+            val scheduledDelays = ArrayList<Long>()
+
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            val ctrl = WallpaperController(
+                appContext = newStubContext(tmp),
+                store = store,
+                mainHandler = unsafeAlloc(Handler::class.java),
+                ioRunner = { task -> task(); true },
+                netRunner = { task -> queuedNet.add(task); true },
+                onWallpaperReady = { _, _ -> },
+                onOnlineRefreshFailed = { failAlerts.incrementAndGet() }
+            )
+            posterF.set(ctrl, { r: Runnable -> r.run(); true })
+            refresherF.set(ctrl, { _: android.content.Context, _: Boolean ->
+                refreshCalls.incrementAndGet()
+                nextOutcome
+            })
+            delayHookF?.set(ctrl, { _: Runnable, delayMs: Long -> scheduledDelays.add(delayMs); true })
+
+            val onlineState = LauncherState(appearance = AppearanceState(wallpaperSource = WallpaperSource.ONLINE_DAILY))
+            ctrl.syncState(onlineState, 1920, 1080)
+            ctrl.onResume(onlineState)
+            queuedNet.clear()
+
+            // (a) 3 rapid forceRefreshDailyOnline() calls while first netRunner task is in-flight -> at most 1 queued netRunner task!
+            ctrl.forceRefreshDailyOnline()
+            ctrl.forceRefreshDailyOnline()
+            ctrl.forceRefreshDailyOnline()
+            checkEq("[CONCURRENCY-022] (a) 3 concurrent forceRefreshDailyOnline calls coalesce to 1 in-flight net task", 1, queuedNet.size)
+
+            // (b) Switch wallpaperSource to BUILTIN BEFORE queued netRunner task executes -> dailyRefresher NOT invoked & onOnlineRefreshFailed NOT invoked!
+            ctrl.syncState(LauncherState(appearance = AppearanceState(wallpaperSource = WallpaperSource.BUILTIN)), 1920, 1080)
+            val task1 = queuedNet.removeAt(0)
+            task1()
+            checkEq("[CONCURRENCY-022] (b) dailyRefresher skipped when source switched away before execution", 0, refreshCalls.get())
+            checkEq("[CONCURRENCY-022] (b) onOnlineRefreshFailed suppressed when source != ONLINE_DAILY", 0, failAlerts.get())
+
+            // (c) Mid-flight source switch: dailyRefresher runs while ONLINE_DAILY, switches to BUILTIN during network call, returns FAILED -> 0 alerts!
+            ctrl.syncState(onlineState, 1920, 1080)
+            queuedNet.clear()
+            refresherF.set(ctrl, { _: android.content.Context, _: Boolean ->
+                refreshCalls.incrementAndGet()
+                ctrl.syncState(LauncherState(appearance = AppearanceState(wallpaperSource = WallpaperSource.BUILTIN)), 1920, 1080)
+                OnlineWallpaperProvider.RefreshOutcome.FAILED
+            })
+            ctrl.forceRefreshDailyOnline()
+            queuedNet.removeAt(0).invoke()
+            checkEq("[CONCURRENCY-022] (c) mid-flight switch to BUILTIN suppresses onOnlineRefreshFailed", 0, failAlerts.get())
+
+            // (d) RefreshOutcome.CANCELLED with empty cache schedules short retry delay (<= 30s, not 12h!)
+            ctrl.syncState(onlineState, 1920, 1080)
+            queuedNet.clear(); scheduledDelays.clear()
+            refresherF.set(ctrl, { _: android.content.Context, _: Boolean ->
+                OnlineWallpaperProvider.RefreshOutcome.CANCELLED
+            })
+            ctrl.forceRefreshDailyOnline()
+            queuedNet.removeAt(0).invoke()
+            if (delayHookF != null) {
+                check("[CONCURRENCY-022] (d) CANCELLED schedules short retry backoff <= 30_000ms (delays=$scheduledDelays)",
+                    scheduledDelays.any { it in 1_000L..30_000L })
+            } else {
+                val src = listOf(File("src/com/will/ambienthome/data/WallpaperController.kt"), File("launcher/src/com/will/ambienthome/data/WallpaperController.kt"))
+                    .firstOrNull { it.isFile }?.readText(Charsets.UTF_8).orEmpty()
+                check("[CONCURRENCY-022] (d) CANCELLED has short retry backoff in WallpaperController", src.contains("RefreshOutcome.CANCELLED"))
+            }
+        } finally {
+            bakeHookF.set(WallpaperRepository, origHook)
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug008FallbackPlaylistSteppingPreservesPersistedIndex() {
+        val tmp = Files.createTempDirectory("cc7_bug008_").toFile()
+        val bakeHookF = WallpaperRepository::class.java.declaredFields.firstOrNull { it.name == "bakeItemHook" }?.apply { isAccessible = true }
+        val posterF = WallpaperController::class.java.declaredFields.firstOrNull { it.name == "mainPoster" }?.apply { isAccessible = true }
+        check("[BUG-008] hooks accessible", bakeHookF != null && posterF != null)
+        if (bakeHookF == null || posterF == null) { tmp.deleteRecursively(); return }
+        val origHook = bakeHookF.get(WallpaperRepository)
+        try {
+            val bakedResIds = ArrayList<Int>()
+            bakeHookF.set(WallpaperRepository, { _: android.content.Context, resId: Int?, _: File?, _: Int, _: Int, _: Boolean, _: Int, _: Int ->
+                bakedResIds.add(resId ?: -1)
+                unsafeAlloc(android.graphics.Bitmap::class.java) to false
+            })
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            store.recordWallpaperIndex(WallpaperSource.ONLINE_DAILY, 3, persistImmediately = true)
+            val ctrl = WallpaperController(
+                appContext = newStubContext(tmp), // empty cache -> ONLINE_DAILY falls back to 5 built-ins!
+                store = store,
+                mainHandler = unsafeAlloc(Handler::class.java),
+                ioRunner = { task -> task(); true },
+                netRunner = { true },
+                onWallpaperReady = { _, _ -> }
+            )
+            posterF.set(ctrl, { r: Runnable -> r.run(); true })
+            val st = LauncherState(appearance = AppearanceState(
+                wallpaperSource = WallpaperSource.ONLINE_DAILY,
+                wallpaperIndices = mapOf(WallpaperSource.ONLINE_DAILY to 3)
+            ))
+            ctrl.syncState(st, 1920, 1080)
+            ctrl.requestIfNeeded(advance = false, persistImmediately = false)
+            val initialCount = bakedResIds.size
+            checkEq("[BUG-008] initial fallback bake occurred once", 1, initialCount)
+
+            // Repeated requestIfNeeded(advance=false) with unchanged state MUST NOT redundantly rebake!
+            ctrl.requestIfNeeded(advance = false, persistImmediately = false)
+            checkEq("[BUG-008] unchanged fallback state skips redundant 1920x1080 rebake", 1, bakedResIds.size)
+
+            // Stepping +1 five times in fallback mode MUST visit all 5 distinct built-in fallback drawables!
+            bakedResIds.clear()
+            repeat(5) { ctrl.requestStep(delta = 1, persistImmediately = false, forceReload = false) }
+            checkEq("[BUG-008] 5 forward steps in fallback mode visit 5 distinct built-in wallpapers", 5, bakedResIds.distinct().size)
+
+            // Stepping -1 twice moves backwards cleanly
+            val after5 = bakedResIds.last()
+            ctrl.requestStep(delta = -1, persistImmediately = false, forceReload = false)
+            check("[BUG-008] backward step -1 in fallback mode changes drawable", bakedResIds.last() != after5)
+
+            // Persisted user index in LauncherStore MUST remain untouched at 3!
+            checkEq("[BUG-008] persisted ONLINE_DAILY index in LauncherStore preserved at 3", 3, store.wallpaperIndexFor(WallpaperSource.ONLINE_DAILY))
+        } finally {
+            bakeHookF.set(WallpaperRepository, origHook)
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug016NightLatchAdvancesOnlyOnBakeSuccess() {
+        val tmp = Files.createTempDirectory("cc7_bug016_").toFile()
+        val bakeHookF = WallpaperRepository::class.java.declaredFields.firstOrNull { it.name == "bakeItemHook" }?.apply { isAccessible = true }
+        val posterF = WallpaperController::class.java.declaredFields.firstOrNull { it.name == "mainPoster" }?.apply { isAccessible = true }
+        check("[BUG-016] hooks accessible", bakeHookF != null && posterF != null)
+        if (bakeHookF == null || posterF == null) { tmp.deleteRecursively(); return }
+        val origHook = bakeHookF.get(WallpaperRepository)
+        try {
+            val bakedNights = ArrayList<Boolean>()
+            bakeHookF.set(WallpaperRepository, { _: android.content.Context, _: Int?, _: File?, _: Int, _: Int, night: Boolean, _: Int, _: Int ->
+                bakedNights.add(night)
+                unsafeAlloc(android.graphics.Bitmap::class.java) to false
+            })
+            var acceptIo = true
+            val store = LauncherStore(InMemoryPrefs(), legacySp = null)
+            val ctrl = WallpaperController(
+                appContext = newStubContext(tmp),
+                store = store,
+                mainHandler = unsafeAlloc(Handler::class.java),
+                ioRunner = { task -> if (acceptIo) { task(); true } else false },
+                netRunner = { true },
+                onWallpaperReady = { _, _ -> }
+            )
+            posterF.set(ctrl, { r: Runnable -> r.run(); true })
+
+            // 1. Start in forced daytime (NightMode.OFF) -> bake succeeds with night=false
+            val dayState = LauncherState(features = FeatureState(night = NightConfig(mode = NightMode.OFF)))
+            ctrl.syncState(dayState, 1920, 1080)
+            ctrl.onResume(dayState)
+            checkEq("[BUG-016] daytime bake applied (night=false)", listOf(false), bakedNights)
+
+            // 2. Pause, transition config to forced night (NightMode.ON), reject ioRunner during onResume()!
+            ctrl.onPause()
+            val nightState = LauncherState(features = FeatureState(night = NightConfig(mode = NightMode.ON)))
+            ctrl.syncState(nightState, 1920, 1080)
+            acceptIo = false
+            ctrl.onResume(nightState) // bake rejected! lastNightActive MUST NOT eagerly latch to true!
+
+            // 3. Restore ioRunner: checkNightTransition() MUST detect mismatch, return true, and bake night=true!
+            acceptIo = true
+            val transitioned = ctrl.checkNightTransition()
+            checkEq("[BUG-016] checkNightTransition() retries after rejected onResume bake -> true", true, transitioned)
+            checkEq("[BUG-016] retry baked night=true wallpaper", listOf(false, true), bakedNights)
+            checkEq("[BUG-016] subsequent checkNightTransition() is false once applied matches", false, ctrl.checkNightTransition())
+        } finally {
+            bakeHookF.set(WallpaperRepository, origHook)
+            tmp.deleteRecursively()
         }
     }
 }

@@ -20,10 +20,10 @@ export async function runFeaturesV32Suite({ html, scriptSrc, check, checkEq }) {
         fetchHandler: async () => makeJsonResponse(200, curStatus)
       });
       await h.flushMicrotasks();
-      check('health: telNet includes 433 Mbps', h.$('telNet').textContent.includes('433 Mbps'), h.$('telNet').textContent);
+      check('health: telNet includes 433 Мбит/с', h.$('telNet').textContent.includes('433 Мбит/с'), h.$('telNet').textContent);
       check('health: telHw includes interactive · 1416 МГц', h.$('telHw').textContent.includes('interactive · 1416 МГц'), h.$('telHw').textContent);
       check('health: telHw includes storage GB (19.0/23.0 ГБ)', h.$('telHw').textContent.includes('19.0/23.0 ГБ'), h.$('telHw').textContent);
-      check('health: telHw shows TorrServe: ON pill', h.$('telHw').textContent.includes('TorrServe: ON'), h.$('telHw').textContent);
+      check('health: telHw shows TorrServe: ВКЛ pill', h.$('telHw').textContent.includes('TorrServe: ВКЛ'), h.$('telHw').textContent);
       const findPill = substr => {
         let hit = null;
         walkTree(h.$('telHw'), c => { if (!hit && c.classList.contains('pill') && c.textContent.includes(substr)) hit = c; });
@@ -31,14 +31,14 @@ export async function runFeaturesV32Suite({ html, scriptSrc, check, checkEq }) {
       };
       const findDirectPill = substr => Array.from(h.$('telHw').children).find(c => c.textContent.includes(substr));
       check('health: SoC 54.3°C gets direct pill ok class + OK label', !!(findDirectPill('SoC 54.3') && findDirectPill('SoC 54.3').classList.contains('ok') && findDirectPill('SoC 54.3').textContent.includes('OK')));
-      check('health: TorrServe: ON gets pill ok class', !!(findPill('TorrServe: ON') && findPill('TorrServe: ON').classList.contains('ok')));
+      check('health: TorrServe: ВКЛ gets pill ok class', !!(findPill('TorrServe: ВКЛ') && findPill('TorrServe: ВКЛ').classList.contains('ok')));
 
       curStatus = sampleValidStatus({ telemetry: Object.assign({}, curStatus.telemetry, { socTempC: 66.5, torrServeUp: false }) });
       await h.$('refreshBtn').click();
       await h.flushMicrotasks();
       check('health: SoC 66.5°C gets direct pill warm class + Тёплый', !!(findDirectPill('SoC 66.5') && findDirectPill('SoC 66.5').classList.contains('warm') && findDirectPill('SoC 66.5').textContent.includes('Тёплый')));
-      check('health: TorrServe: OFF rendered', h.$('telHw').textContent.includes('TorrServe: OFF'));
-      check('health: TorrServe: OFF gets styled pill warn class', !!(findPill('TorrServe: OFF') && findPill('TorrServe: OFF').classList.contains('warn')));
+      check('health: TorrServe: ВЫКЛ rendered', h.$('telHw').textContent.includes('TorrServe: ВЫКЛ'));
+      check('health: TorrServe: ВЫКЛ gets styled pill warn class', !!(findPill('TorrServe: ВЫКЛ') && findPill('TorrServe: ВЫКЛ').classList.contains('warn')));
       check('CSS defines .pill.warn rule', /\.pill\.warn\b[^{]*\{[^}]*color:var\(--warn\)/.test(html));
 
       curStatus = sampleValidStatus({ telemetry: Object.assign({}, curStatus.telemetry, { socTempC: 73.0, torrServeUp: null }) });
@@ -330,17 +330,19 @@ export async function runFeaturesV32Suite({ html, scriptSrc, check, checkEq }) {
       }
       checkEq('invalid backup files sent 0 fetches', 0, h.fetchCalls.length);
 
-      // Valid import <= 256KB opens preview confirm modal -> confirm sends POST /api/backup
+      // Valid import <= 256KB runs read-only dryRun=1 preview (0 mutating POSTs) -> confirm sends POST /api/backup
       h.fetchCalls.length = 0;
       h.$('backupFile').files = [{ name: 'ambient_home_backup.json', size: sampleBackupJson.length, async text() { return sampleBackupJson; } }];
       h.$('backupFile').dispatchEvent({ type: 'change', target: h.$('backupFile') });
       await h.flushMicrotasks();
-      check('valid backup opens preview confirm modal (0 immediate POSTs)', !h.$('modalBg').classList.contains('hidden') && h.fetchCalls.length === 0 && h.$('modalBody').textContent.includes('ambient_home_backup.json'));
+      check('valid backup opens preview confirm modal (0 immediate mutating POSTs)',
+        !h.$('modalBg').classList.contains('hidden') && h.fetchCalls.filter(c => c.url === '/api/backup').length === 0 && h.$('modalBody').textContent.includes('ambient_home_backup.json'));
       const bConfirm = h.createdElements.filter(e => e.id === 'backupConfirmBtn').pop();
       await bConfirm.click();
       await h.flushMicrotasks();
-      checkEq('import POST /api/backup', 'POST /api/backup', `${h.fetchCalls[0].method} ${h.fetchCalls[0].url}`);
-      checkEq('import sent exact JSON body', sampleBackupJson, h.fetchCalls[0].body);
+      const impCall = h.fetchCalls.find(c => c.url === '/api/backup');
+      checkEq('import POST /api/backup', 'POST /api/backup', impCall ? `${impCall.method} ${impCall.url}` : '');
+      checkEq('import sent exact JSON body', sampleBackupJson, impCall && impCall.body);
       check('import toast localized', h.$('toast').textContent.includes('Настройки восстановлены из бэкапа'), h.$('toast').textContent);
     }
 
@@ -836,7 +838,7 @@ export async function runFeaturesV32Suite({ html, scriptSrc, check, checkEq }) {
       h.document.visibilityState = 'visible';
       h.document.dispatchEvent({ type: 'visibilitychange' });
       await h.flushMicrotasks();
-      checkEq('returning to visible immediately triggers /api/status?scope=lite', '/api/status?scope=lite', h.fetchCalls[0] && h.fetchCalls[0].url);
+      checkEq('returning to visible immediately triggers full /api/status (CONCURRENCY-018)', '/api/status', h.fetchCalls[0] && h.fetchCalls[0].url);
       checkEq('entire Suite 9 used 0 window.confirm() calls', 0, h.confirmCalls.length);
     }
 
@@ -868,7 +870,7 @@ export async function runFeaturesV32Suite({ html, scriptSrc, check, checkEq }) {
       check('lite poll merges root socTempC/wifiRssi/ram while keeping SSID/IP/Disk/CPU',
         h.$('telNet').textContent.includes('Home5G') && h.$('telNet').textContent.includes('-52 dBm') &&
         h.$('telHw').textContent.includes('SoC 64.5°C') && h.$('telHw').textContent.includes('RAM 1.17/2.00 ГБ') &&
-        h.$('telHw').textContent.includes('Disk ') && h.$('telHw').textContent.includes('CPU '),
+        h.$('telHw').textContent.includes('Диск ') && h.$('telHw').textContent.includes('CPU '),
         h.$('telNet').textContent + ' | ' + h.$('telHw').textContent);
       const telDetAfter = Array.from(h.$('telHw').children).find(c => c.tagName === 'DETAILS');
       checkEq('lite poll preserves expanded tel-more details', true, !!(telDetAfter && telDetAfter.open));
@@ -881,7 +883,7 @@ export async function runFeaturesV32Suite({ html, scriptSrc, check, checkEq }) {
       h.timers.fireAll(t => t.ms === 25000);
       await h.flushMicrotasks();
       check('partial s.telemetry merges socTempC=71.2 without wiping SSID/Disk',
-        h.$('telNet').textContent.includes('Home5G') && h.$('telHw').textContent.includes('SoC 71.2°C') && h.$('telHw').textContent.includes('Disk '));
+        h.$('telNet').textContent.includes('Home5G') && h.$('telHw').textContent.includes('SoC 71.2°C') && h.$('telHw').textContent.includes('Диск '));
     }
 
     // 9e-2. QA P1 #2 + P3: ARIA 1.2 roles, aria-hidden icon spans preserved on updates, dead CSS/ERR_MAP removed
@@ -1279,8 +1281,8 @@ export async function runFeaturesV32Suite({ html, scriptSrc, check, checkEq }) {
       h.$('backupFile').dispatchEvent({ type: 'change', target: h.$('backupFile') });
       await h.flushMicrotasks();
       const disTxt = h.$('modalBody').textContent;
-      check('W5 backup preview lists sleep/bootAutoLaunch/webRemote & warns on enabled:false',
-        disTxt.includes('sleep') && disTxt.includes('bootAutoLaunch') && disTxt.includes('webRemote') && disTxt.includes('отключит Web-пульт'), disTxt);
+      check('W5 backup preview lists localized Russian sections & warns on enabled:false',
+        disTxt.includes('Таймер сна') && disTxt.includes('Автозапуск') && disTxt.includes('LAN Web-пульт') && disTxt.includes('отключит Web-пульт'), disTxt);
       await h.createdElements.filter(e => e.id === 'backupCancelBtn').pop().click();
 
       const bkPort = JSON.stringify({ schemaVersion: 3, webRemote: { enabled: true, port: 9090 } });

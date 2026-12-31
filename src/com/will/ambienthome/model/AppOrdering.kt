@@ -97,6 +97,27 @@ object AppOrdering {
         }
     }
 
+    /** Мгновенное перемещение плитки в начало её зоны (index 0 для pinned, index pinnedCount для unpinned). */
+    fun moveToStart(
+        visiblePkgs: List<String>,
+        pkg: String,
+        allPinned: List<String>
+    ): ShiftResult? {
+        if (visiblePkgs.isEmpty()) return null
+        val seen = HashSet<String>(visiblePkgs.size)
+        for (p in visiblePkgs) if (!seen.add(p)) return null
+        val idx = visiblePkgs.indexOf(pkg)
+        if (idx < 0) return null
+        val pinnedSet = allPinned.toSet()
+        val pinnedCount = visiblePkgs.count { it in pinnedSet }
+        if (!(0 until pinnedCount).all { visiblePkgs[it] in pinnedSet }) return null
+        return if (pkg in pinnedSet) {
+            if (idx <= 0) null else shiftPinned(visiblePkgs, allPinned, idx, 0, pinnedCount)
+        } else {
+            if (idx <= pinnedCount) null else ShiftResult(newDockOrder = moveElement(visiblePkgs, idx, pinnedCount), newPinnedOrder = null)
+        }
+    }
+
     private fun sanitizeValidPackage(raw: String): String? {
         val clean = BackupSchemaCodec.sanitizePackageName(raw) ?: return null
         return if (clean.equals(SELF_PACKAGE, ignoreCase = true)) null else clean

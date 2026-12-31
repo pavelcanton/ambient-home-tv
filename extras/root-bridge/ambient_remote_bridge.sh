@@ -11,6 +11,7 @@ if [ "${REMOTE_BRIDGE_TEST_MODE:-0}" = "1" ]; then
   FIFO="${REMOTE_BRIDGE_FIFO:-$APP_DIR/files/remote.fifo}"
   LOG="${REMOTE_BRIDGE_LOG:-/data/adb/ambient-remote-bridge.log}"
   STAGE_DIR="${BRIDGE_STAGE_DIR:-/data/adb/.bridge_stage}"
+  VOLATILE_STAGE_DIR="${BRIDGE_VOLATILE_STAGE_DIR:-$STAGE_DIR}"
   BOOT_ID_FILE="${REMOTE_BRIDGE_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
   PACKAGES_LIST="${REMOTE_BRIDGE_PACKAGES_LIST:-/data/system/packages.list}"
   IDLE_CHECK_SEC="${REMOTE_BRIDGE_IDLE_CHECK_SEC:-30}"
@@ -25,6 +26,7 @@ else
   FIFO="/data/data/com.will.ambienthome/files/remote.fifo"
   LOG="/data/adb/ambient-remote-bridge.log"
   STAGE_DIR="/data/adb/.bridge_stage"
+  VOLATILE_STAGE_DIR="/dev/.bridge_stage"
   BOOT_ID_FILE="/proc/sys/kernel/random/boot_id"
   PACKAGES_LIST="/data/system/packages.list"
   IDLE_CHECK_SEC=30
@@ -79,8 +81,12 @@ ACTIVE_BRIDGE_TRASH=""
 ACTIVE_SLEEP_PID=""
 ACTIVE_READ_PID=""
 ACTIVE_CMD_PID=""
+ACTIVE_PROBE_PID=""
+ACTIVE_VOL_STAGE=""
 BRIDGE_LOCK_HELD=0
 _BRIDGE_UMASK_077=0
+_BRIDGE_SDK_CACHE=""
+_HAS_READ_D_NUL=0
 _FD3_OPEN_ID=""
 _FD3_OPEN_META=""
 _MV_PROBED_PATH=""
@@ -105,6 +111,7 @@ _rev_out=""
 
 CR=$(printf '\r')
 TAB=$(printf '\t')
+SOH=$(printf '\001')
 NL='
 '
 
@@ -135,8 +142,8 @@ _split_parent_dir() {
   esac
 }
 
-ensure_stage_dir() {
-  _es_dir="$STAGE_DIR"
+_ensure_private_root_dir() {
+  _es_dir="$1"
   while [ "${#_es_dir}" -gt 1 ]; do
     case "$_es_dir" in
       */) _es_dir=${_es_dir%/} ;;
@@ -182,6 +189,44 @@ ensure_stage_dir() {
   if is_dir_world_writable "$_es_dir"; then
     return 1
   fi
+  return 0
+}
+
+ensure_stage_dir() {
+  _ensure_private_root_dir "$STAGE_DIR"
+}
+
+ensure_volatile_stage_dir() {
+  _evs_cand="${VOLATILE_STAGE_DIR:-}"
+  if [ "${REMOTE_BRIDGE_TEST_MODE:-0}" = "1" ] && [ -z "${BRIDGE_VOLATILE_STAGE_DIR:-}" ]; then
+    _evs_cand="$STAGE_DIR"
+  fi
+  if [ -n "$_evs_cand" ] && [ "$_evs_cand" != "$STAGE_DIR" ] && _ensure_private_root_dir "$_evs_cand"; then
+    ACTIVE_VOL_STAGE="$_evs_cand"
+    return 0
+  fi
+  ensure_stage_dir || return 1
+  ACTIVE_VOL_STAGE="$STAGE_DIR"
+  return 0
+}
+
+_no_symlink_ancestors() {
+  _nsa_p="$1"
+  while [ "${#_nsa_p}" -gt 1 ]; do
+    case "$_nsa_p" in
+      */) _nsa_p=${_nsa_p%/} ;;
+      *) break ;;
+    esac
+  done
+  while [ -n "$_nsa_p" ] && [ "$_nsa_p" != "/" ] && [ "$_nsa_p" != "." ]; do
+    [ -L "$_nsa_p" ] && return 1
+    case "$_nsa_p" in
+      */*) _nsa_next=${_nsa_p%/*}; [ -n "$_nsa_next" ] || _nsa_next="/" ;;
+      *) break ;;
+    esac
+    [ "$_nsa_next" = "$_nsa_p" ] && break
+    _nsa_p="$_nsa_next"
+  done
   return 0
 }
 
@@ -237,6 +282,10 @@ check_bridge_cooldown() {
   _read_uptime_var
   _cb_now="$_bu"
   if [ "${_cb_now:-0}" -le 0 ]; then
+    if [ "$_cb_last" -ge 0 ]; then
+      log_bridge "DEBOUNCE $_cb_name (clock unavailable)"
+      return 1
+    fi
     return 0
   fi
   if [ "$_cb_last" -ge 0 ]; then
@@ -294,13 +343,32 @@ log_bridge() {
     (umask 077; mkdir -p "$_lb_dir") 3<&- 3>&- </dev/null 2>/dev/null || return 1
   fi
   [ -d "$_lb_dir" ] && [ ! -L "$_lb_dir" ] || return 1
+  if [ "${BRIDGE_LOCK_HELD:-0}" -ne 1 ] && [ -f "$LOG" ]; then
+    _lb_pre=0
+    while IFS= read -r _; do
+      _lb_pre=$((_lb_pre + 1))
+      [ "$_lb_pre" -ge 200 ] && break
+    done < "$LOG" 2>/dev/null || _lb_pre=0
+    [ "$_lb_pre" -ge 200 ] && return 0
+  fi
   _lb_ts=$(now_ts)
   if [ "${_BRIDGE_UMASK_077:-0}" -eq 1 ]; then
     printf '%s %s\n' "$_lb_ts" "$1" >> "$LOG" 3<&- 3>&- 2>/dev/null || return 1
   else
     (umask 077; printf '%s %s\n' "$_lb_ts" "$1" >> "$LOG") 3<&- 3>&- </dev/null 2>/dev/null || return 1
   fi
-  rotate_bridge_log 3<&- 3>&- </dev/null || true
+  if [ "${BRIDGE_LOCK_HELD:-0}" -eq 1 ]; then
+    rotate_bridge_log 3<&- 3>&- </dev/null || true
+  fi
+}
+
+_is_proc_zombie() {
+  [ -r "/proc/$1/stat" ] || return 1
+  _pz_st=""
+  IFS= read -r _pz_st < "/proc/$1/stat" 2>/dev/null || return 1
+  _pz_after=${_pz_st##*') '}
+  case "$_pz_after" in Z*) return 0 ;; esac
+  return 1
 }
 
 _proc_pid_ppid_start() {
@@ -384,13 +452,13 @@ _kill_pid_with_escalation() {
   _kp_i=0
   while [ "$_kp_i" -lt 6 ]; do
     _kp_any=0
-    if kill -0 "$_kp_pid" 2>/dev/null; then
+    if kill -0 "$_kp_pid" 2>/dev/null && ! _is_proc_zombie "$_kp_pid"; then
       _kp_any=1
     else
       for _kp_ent in $_kp_pre; do
         _kp_cp=${_kp_ent%%:*}
         _kp_cs=${_kp_ent#*:}
-        if kill -0 "$_kp_cp" 2>/dev/null && [ -n "$_kp_cs" ] && _proc_pid_ppid_start "$_kp_cp" && [ "$_pps_start" = "$_kp_cs" ]; then
+        if kill -0 "$_kp_cp" 2>/dev/null && ! _is_proc_zombie "$_kp_cp" && [ -n "$_kp_cs" ] && _proc_pid_ppid_start "$_kp_cp" && [ "$_pps_start" = "$_kp_cs" ]; then
           _kp_any=1
           break
         fi
@@ -462,7 +530,7 @@ run_with_timeout() {
 
 _rb_cap_to_file() {
   _rcf_dst="$1"; shift
-  ensure_stage_dir || return 1
+  ensure_volatile_stage_dir || return 1
   if [ -L "$_rcf_dst" ] || [ -d "$_rcf_dst" ]; then
     return 1
   fi
@@ -753,6 +821,37 @@ is_dir_world_writable() {
   esac
 }
 
+_is_app_files_mode_safe() {
+  _afm="$1"
+  _afu="$2"
+  _afg="$3"
+  case "$_afm" in
+    ''|*[!0-7]*|????*|*[2367]) return 1 ;;
+    *[2367]?)
+      [ -n "$_afu" ] && [ "$_afu" = "$_afg" ] && [ "$_afu" = "${_ef_uid:-}" ] && [ "$_afg" = "${_ef_gid:-}" ] || return 1
+      return 0
+      ;;
+    *) return 0 ;;
+  esac
+}
+
+_verify_existing_app_files_dir() {
+  _vaf_dir="$1"
+  [ -d "$_vaf_dir" ] && [ ! -L "$_vaf_dir" ] || return 1
+  _no_symlink_ancestors "$_vaf_dir" || return 1
+  _vaf_own=$(stat -c '%u:%g' "$_vaf_dir" 3<&- 3>&- </dev/null 2>/dev/null)
+  if [ "$_vaf_own" != "$_ef_owner" ]; then
+    return 2
+  fi
+  _vaf_mode=$(stat -c '%a' "$_vaf_dir" 3<&- 3>&- </dev/null 2>/dev/null)
+  _vaf_u=${_vaf_own%%:*}
+  _vaf_g=${_vaf_own#*:}
+  if ! _is_app_files_mode_safe "$_vaf_mode" "$_vaf_u" "$_vaf_g"; then
+    return 3
+  fi
+  return 0
+}
+
 _stage_fifo_tmp() {
   _sf_tmp="$1"
   _sf_ctx="$2"
@@ -789,11 +888,14 @@ ensure_fifo() {
   if [ ! -d "$_ef_files" ]; then
     stage_app_files_dir "$_ef_files" "$_ef_ctx" || return 1
   else
-    [ -d "$_ef_files" ] && [ ! -L "$_ef_files" ] || return 1
-    if is_dir_world_writable "$_ef_files"; then log_bridge "ERR refusing world-writable files dir"; return 1; fi
-    _ef_dir_own=$(stat -c '%u:%g' "$_ef_files" 3<&- 3>&- </dev/null 2>/dev/null)
-    if [ "$_ef_dir_own" != "$_ef_owner" ]; then
-      log_bridge "ERR files dir owner mismatch"
+    _verify_existing_app_files_dir "$_ef_files"
+    _ef_vrc=$?
+    if [ "$_ef_vrc" -ne 0 ]; then
+      if [ "$_ef_vrc" -eq 2 ]; then
+        log_bridge "ERR files dir owner mismatch"
+      else
+        log_bridge "ERR refusing world-writable files dir"
+      fi
       return 1
     fi
   fi
@@ -828,7 +930,7 @@ ensure_fifo() {
   if [ "$_ef_need_stage" -eq 1 ]; then
     _ef_st="$STAGE_DIR/.remote.fifo.$$.tmp"
     _stage_fifo_tmp "$_ef_st" "$_ef_ctx" || return 1
-    if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || [ ! -d "$_ef_files" ] || [ -L "$_ef_files" ] || [ -L "$FIFO" ] || [ -d "$FIFO" ]; then
+    if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || ! _no_symlink_ancestors "$_ef_files" || [ ! -d "$_ef_files" ] || [ -L "$_ef_files" ] || [ -L "$FIFO" ] || [ -d "$FIFO" ]; then
       rm -f "$_ef_st" 3<&- 3>&- 2>/dev/null; log_bridge "ERR ensure_fifo destination changed"; return 1
     fi
     if [ "${REMOTE_BRIDGE_TEST_MODE:-0}" = "1" ] && [ -p "$FIFO" ] && [ ! -L "$FIFO" ]; then
@@ -846,7 +948,7 @@ ensure_fifo() {
 }
 
 ensure_shot_files_dir() {
-  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || is_dir_world_writable "$APP_DIR"; then
+  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || ! _no_symlink_ancestors "$APP_DIR" || is_dir_world_writable "$APP_DIR"; then
     log_bridge "ERR screenshot unsafe app dir"
     return 1
   fi
@@ -861,9 +963,17 @@ ensure_shot_files_dir() {
   [ -n "$_hs_ctx" ] || _hs_ctx=$(get_selinux_context "$APP_DIR")
   if [ ! -d "$_hs_files" ]; then
     stage_app_files_dir "$_hs_files" "$_hs_ctx" || return 1
-  elif is_dir_world_writable "$_hs_files"; then
-    log_bridge "ERR refusing world-writable files dir"
-    return 1
+  else
+    _verify_existing_app_files_dir "$_hs_files"
+    _hs_vrc=$?
+    if [ "$_hs_vrc" -ne 0 ]; then
+      if [ "$_hs_vrc" -eq 2 ]; then
+        log_bridge "ERR files dir owner mismatch"
+      else
+        log_bridge "ERR refusing world-writable files dir"
+      fi
+      return 1
+    fi
   fi
   return 0
 }
@@ -909,7 +1019,7 @@ write_app_status_atomic() {
   fi
   _was_ino=$(stat -c '%d:%i' "$_was_tmp" 3<&- 3>&- </dev/null 2>/dev/null)
   if [ -z "$_was_ino" ]; then rm -f "$_was_tmp" 3<&- 3>&- 2>/dev/null; return 1; fi
-  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || [ ! -d "$_hs_files" ] || [ -L "$_hs_files" ] || \
+  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || ! _no_symlink_ancestors "$_hs_files" || [ ! -d "$_hs_files" ] || [ -L "$_hs_files" ] || \
      [ -L "$_was_dst" ] || [ -d "$_was_dst" ] || ! move_staged_atomic "$_was_op" 1 "$_was_tmp" "$_was_dst" "$_was_quiet"; then
     rm -f "$_was_tmp" 3<&- 3>&- 2>/dev/null; return 1
   fi
@@ -1021,7 +1131,7 @@ handle_screenshot() {
     write_screenshot_err "bridge_stat_failed" 1
     return 1
   fi
-  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || [ ! -d "$_hs_files" ] || [ -L "$_hs_files" ] || \
+  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || ! _no_symlink_ancestors "$_hs_files" || [ ! -d "$_hs_files" ] || [ -L "$_hs_files" ] || \
      [ -L "$_hs_dst" ] || [ -d "$_hs_dst" ] || ! move_staged_atomic "SCREENSHOT" 0 "$_hs_tmp" "$_hs_dst"; then
     rm -f "$_hs_tmp" 3<&- 3>&- 2>/dev/null
     write_screenshot_err "bridge_move_failed" 1
@@ -1033,7 +1143,7 @@ handle_screenshot() {
     write_screenshot_err "bridge_inode_mismatch" 1
     return 1
   fi
-  if [ -f "$_hs_err" ] && [ ! -L "$_hs_err" ]; then
+  if [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] && _no_symlink_ancestors "$_hs_files" && [ -d "$_hs_files" ] && [ ! -L "$_hs_files" ] && [ -f "$_hs_err" ] && [ ! -L "$_hs_err" ]; then
     rm -f "$_hs_err" 3<&- 3>&- 2>/dev/null || true
   fi
   return 0
@@ -1050,7 +1160,7 @@ handle_health() {
   if [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] && ! is_dir_world_writable "$APP_DIR" && \
      [ -p "$FIFO" ] && [ ! -L "$FIFO" ]; then
     _split_parent_dir "$FIFO"; _hh_fdir="$_spd_out"
-    if [ -d "$_hh_fdir" ] && [ ! -L "$_hh_fdir" ] && ! is_dir_world_writable "$_hh_fdir" && resolve_app_owner; then
+    if resolve_app_owner && _verify_existing_app_files_dir "$_hh_fdir"; then
       _hh_fm=$(stat -c '%d:%i:%a:%u:%g' "$FIFO" 3<&- 3>&- </dev/null 2>/dev/null)
       if _parse_fifo_stat "$_hh_fm" && [ "$_pfs_mode" = "600" ] && [ "${_pfs_uid}:${_pfs_gid}" = "${_ef_uid}:${_ef_gid}" ]; then
         if [ -z "${_FD3_OPEN_ID:-}" ] || [ "${_pfs_dev}:${_pfs_ino}" = "$_FD3_OPEN_ID" ]; then
@@ -1210,7 +1320,8 @@ _resolve_eject_volume_var() {
   case "$_ev_want" in
     ''|[Nn][Uu][Ll][Ll]) log_bridge "REJECT EJECT invalid uuid"; return 1 ;;
   esac
-  _ev_tmp="$STAGE_DIR/.cmd_cap.$$.tmp"
+  ensure_volatile_stage_dir || return 1
+  _ev_tmp="${ACTIVE_VOL_STAGE:-$STAGE_DIR}/.cmd_cap.$$.tmp"
   _rb_cap_to_file "$_ev_tmp" run_sm list-volumes public
   _ev_lrc=$?
   if [ "$_ev_lrc" -ne 0 ]; then
@@ -1240,16 +1351,28 @@ resolve_eject_volume() {
   printf '%s\n' "$_rev_out"
 }
 
-verify_afr_supported_mode() {
-  _am_w="$1"; _am_h="$2"; _am_fps="$3"
-  _am_tmp="$STAGE_DIR/.cmd_cap.$$.tmp"
-  _rb_cap_to_file "$_am_tmp" run_dumpsys_display
-  _am_rc=$?
-  if [ "$_am_rc" -ne 0 ] || [ ! -s "$_am_tmp" ]; then
-    rm -f "$_am_tmp" 3<&- 3>&- 2>/dev/null
-    return 1
+_check_bridge_sdk_afr() {
+  _cbs_sdk=""
+  if [ "${REMOTE_BRIDGE_TEST_MODE:-0}" = "1" ] && [ -n "${REMOTE_BRIDGE_SDK_INT:-}" ]; then
+    _cbs_sdk="$REMOTE_BRIDGE_SDK_INT"
+  elif [ -n "${_BRIDGE_SDK_CACHE:-}" ]; then
+    _cbs_sdk="$_BRIDGE_SDK_CACHE"
+  elif command -v getprop >/dev/null 2>&1; then
+    _cbs_sdk=$(getprop ro.build.version.sdk 3<&- 3>&- </dev/null 2>/dev/null)
+    _cbs_sdk=${_cbs_sdk%"$CR"}
+    case "$_cbs_sdk" in ''|*[!0-9]*) _cbs_sdk="" ;; *) _BRIDGE_SDK_CACHE="$_cbs_sdk" ;; esac
   fi
-  RB_W="$_am_w" RB_H="$_am_h" RB_FPS="$_am_fps" awk '
+  if [ -n "$_cbs_sdk" ]; then
+    case "$_cbs_sdk" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_cbs_sdk" -ge 33 ] || return 1
+  fi
+  return 0
+}
+
+_awk_match_afr_mode_in_file() {
+  _amf_file="$1"; _amf_w="$2"; _amf_h="$3"; _amf_fps="$4"
+  [ -s "$_amf_file" ] || return 1
+  RB_W="$_amf_w" RB_H="$_amf_h" RB_FPS="$_amf_fps" awk '
     BEGIN {
       want_w = ENVIRON["RB_W"] + 0; want_h = ENVIRON["RB_H"] + 0; want_fps = ENVIRON["RB_FPS"] + 0
       found = 0; skip_disp = 0; bad_adapter = 0; seen_primary_ddi = 0; primary_done = 0; in_dmd = 0
@@ -1344,37 +1467,59 @@ verify_afr_supported_mode() {
       }
     }
     END { exit(found ? 0 : 1) }
-  ' "$_am_tmp" 3<&- 3>&- </dev/null
-  _am_awk_rc=$?
+  ' "$_amf_file" 3<&- 3>&- </dev/null
+}
+
+verify_afr_supported_mode() {
+  _am_w="$1"; _am_h="$2"; _am_fps="$3"; _am_alt="${4:-}"
+  _VASM_SELECTED_FPS=""
+  ensure_volatile_stage_dir || return 1
+  _am_tmp="${ACTIVE_VOL_STAGE:-$STAGE_DIR}/.cmd_cap.$$.tmp"
+  _rb_cap_to_file "$_am_tmp" run_dumpsys_display
+  _am_rc=$?
+  if [ "$_am_rc" -ne 0 ] || [ ! -s "$_am_tmp" ]; then
+    rm -f "$_am_tmp" 3<&- 3>&- 2>/dev/null
+    return 1
+  fi
+  if _awk_match_afr_mode_in_file "$_am_tmp" "$_am_w" "$_am_h" "$_am_fps"; then
+    rm -f "$_am_tmp" 3<&- 3>&- 2>/dev/null
+    _VASM_SELECTED_FPS="$_am_fps"
+    return 0
+  fi
+  if [ -n "$_am_alt" ] && _awk_match_afr_mode_in_file "$_am_tmp" "$_am_w" "$_am_h" "$_am_alt"; then
+    rm -f "$_am_tmp" 3<&- 3>&- 2>/dev/null
+    _VASM_SELECTED_FPS="$_am_alt"
+    return 0
+  fi
   rm -f "$_am_tmp" 3<&- 3>&- 2>/dev/null
-  return "$_am_awk_rc"
+  return 1
 }
 
 handle_afr_arg() {
   _ha_arg="$1"
   _ha_invalid=0
   _ha_unsupported=0
+  if ! _check_bridge_sdk_afr; then
+    _ha_unsupported=1
+    return 1
+  fi
   case "$_ha_arg" in
     0|auto)
       run_cmd_display clear-user-preferred-display-mode >/dev/null 2>&1
       return $?
       ;;
     24|25|30|50|60)
-      _ha_use_fps="$_ha_arg"
-      if ! verify_afr_supported_mode 1920 1080 "$_ha_use_fps"; then
-        _ha_ntsc=""
-        case "$_ha_arg" in
-          24) _ha_ntsc="23.976" ;;
-          30) _ha_ntsc="29.97" ;;
-          60) _ha_ntsc="59.94" ;;
-        esac
-        if [ -n "$_ha_ntsc" ] && verify_afr_supported_mode 1920 1080 "$_ha_ntsc"; then
-          _ha_use_fps="$_ha_ntsc"
-        else
-          _ha_unsupported=1
-          return 1
-        fi
+      _ha_ntsc=""
+      case "$_ha_arg" in
+        24) _ha_ntsc="23.976" ;;
+        30) _ha_ntsc="29.97" ;;
+        60) _ha_ntsc="59.94" ;;
+      esac
+      if ! verify_afr_supported_mode 1920 1080 "$_ha_arg" "$_ha_ntsc"; then
+        _ha_unsupported=1
+        return 1
       fi
+      _ha_use_fps="${_VASM_SELECTED_FPS:-$_ha_arg}"
       run_cmd_display set-user-preferred-display-mode 1920 1080 "$_ha_use_fps" >/dev/null 2>&1
       return $?
       ;;
@@ -1449,7 +1594,9 @@ is_privileged_pkg_uid() {
   if [ "${REMOTE_BRIDGE_TEST_MODE:-0}" = "1" ] && [ -n "${REMOTE_BRIDGE_PACKAGES_LIST:-}" ]; then
     _ppu_file="$REMOTE_BRIDGE_PACKAGES_LIST"
   fi
-  [ -f "$_ppu_file" ] && [ ! -L "$_ppu_file" ] && [ -r "$_ppu_file" ] || return 1
+  _split_parent_dir "$_ppu_file"
+  [ ! -L "$_spd_out" ] || return 0
+  [ -f "$_ppu_file" ] && [ ! -L "$_ppu_file" ] && [ -r "$_ppu_file" ] || return 0
   _ppu_uid=$(RB_PKG="$_ppu_pkg" awk '
     BEGIN { want = ENVIRON["RB_PKG"] }
     {
@@ -1459,9 +1606,9 @@ is_privileged_pkg_uid() {
         exit
       }
     }
-  ' "$_ppu_file" 3<&- 3>&- 2>/dev/null)
+  ' "$_ppu_file" 3<&- 3>&- </dev/null 2>/dev/null) || return 0
   case "$_ppu_uid" in
-    ''|*[!0-9]*) return 1 ;;
+    ''|*[!0-9]*) return 0 ;;
   esac
   [ $((_ppu_uid % 100000)) -lt 10000 ]
 }
@@ -1856,7 +2003,9 @@ _cleanup_empty_lockdir_if_same_ino() {
 }
 
 release_bridge_lock() {
-  _release_lockdir_owned "${ACTIVE_BRIDGE_LOCK:-$STAGE_DIR/.bridge.lock}" "${ACTIVE_BRIDGE_LOCK_INO:-}"
+  _rbl_dir="${ACTIVE_BRIDGE_LOCK:-$STAGE_DIR/.bridge.lock}"
+  _release_lockdir_owned "$_rbl_dir" "${ACTIVE_BRIDGE_LOCK_INO:-}"
+  _cleanup_empty_lockdir_if_same_ino "$_rbl_dir" "${ACTIVE_BRIDGE_LOCK_INO:-}"
   ACTIVE_BRIDGE_LOCK=""
   ACTIVE_BRIDGE_LOCK_INO=""
   BRIDGE_LOCK_HELD=0
@@ -1864,6 +2013,7 @@ release_bridge_lock() {
 
 _release_bridge_reap() {
   _release_lockdir_owned "$1" "${ACTIVE_BRIDGE_REAP_INO:-}"
+  _cleanup_empty_lockdir_if_same_ino "$1" "${ACTIVE_BRIDGE_REAP_INO:-}"
   ACTIVE_BRIDGE_REAP=""
   ACTIVE_BRIDGE_REAP_INO=""
 }
@@ -2043,30 +2193,35 @@ acquire_bridge_lock() {
       ACTIVE_BRIDGE_LOCK=""; ACTIVE_BRIDGE_LOCK_INO=""; BRIDGE_LOCK_HELD=0
       log_bridge "ERR failed writing bridge lock owner"; return 1
     fi
-    _bl_ow=""; _bl_ob=""
+    _bl_ow=""; _bl_ob=""; _bl_bad_ow=0
     if _read_lock_owner "$_bl_lock/owner"; then
       _bl_ow="$_lo_pid"; _bl_ob="$_lo_boot"
+    elif [ -f "$_bl_lock/owner" ] || [ -L "$_bl_lock/owner" ]; then
+      _bl_bad_ow=1
     fi
-    if [ -n "$_bl_ow" ]; then
+    if [ -n "$_bl_ow" ] || [ "$_bl_bad_ow" -eq 1 ]; then
       _bl_empty=0; _bl_empty_ino=""
-      if [ "$_bl_ow" = "$$" ] && [ "${BRIDGE_LOCK_HELD:-0}" -eq 1 ]; then
+      if [ -n "$_bl_ow" ] && [ "$_bl_ow" = "$$" ] && [ "${BRIDGE_LOCK_HELD:-0}" -eq 1 ]; then
         _bl_self_ino=$(_lock_stat_ino "$_bl_lock") || return 1
         if [ -n "${ACTIVE_BRIDGE_LOCK_INO:-}" ] && [ "$_bl_self_ino" = "$ACTIVE_BRIDGE_LOCK_INO" ]; then
           ACTIVE_BRIDGE_LOCK="$_bl_lock"; ACTIVE_BRIDGE_LOCK_INO="$_bl_self_ino"; BRIDGE_LOCK_HELD=1; return 0
         fi
       fi
-      if _is_lock_owner_alive "$_bl_ow" "$_bl_ob"; then log_bridge "ERR bridge already running (pid=$_bl_ow)"; return 1; fi
-      _bl_ow_sig="${_bl_ow}:${_bl_ob}"
-      if [ "$_bl_ow_sig" = "$_bl_stale" ]; then
+      if [ -n "$_bl_ow" ] && _is_lock_owner_alive "$_bl_ow" "$_bl_ob"; then log_bridge "ERR bridge already running (pid=$_bl_ow)"; return 1; fi
+      _bl_cino0=$(_lock_stat_ino "$_bl_lock") || _bl_cino0=""
+      _bl_ow_sig="${_bl_ow:-corrupt}:${_bl_ob}:${_bl_cino0}"
+      if [ -n "$_bl_cino0" ] && [ "$_bl_ow_sig" = "$_bl_stale" ]; then
         _enter_bridge_reap "$_bl_reap"; _bl_rrc=$?
         [ "$_bl_rrc" -eq 2 ] && return 1
         if [ "$_bl_rrc" -eq 0 ]; then
-          _bl_chk=""; _bl_chkb=""
-          if [ -d "$_bl_lock" ] && [ ! -L "$_bl_lock" ] && _read_lock_owner "$_bl_lock/owner"; then
-            _bl_chk="$_lo_pid"; _bl_chkb="$_lo_boot"
+          _bl_chk=""; _bl_chkb=""; _bl_chk_bad=0; _bl_chk_ino=$(_lock_stat_ino "$_bl_lock") || _bl_chk_ino=""
+          if [ -d "$_bl_lock" ] && [ ! -L "$_bl_lock" ]; then
+            if _read_lock_owner "$_bl_lock/owner"; then _bl_chk="$_lo_pid"; _bl_chkb="$_lo_boot"
+            elif [ -f "$_bl_lock/owner" ] || [ -L "$_bl_lock/owner" ]; then _bl_chk_bad=1; fi
           fi
-          if [ "${_bl_chk}:${_bl_chkb}" = "$_bl_ow_sig" ] && ! _is_lock_owner_alive "$_bl_chk" "$_bl_chkb"; then
-            log_bridge "WARN recovering stale bridge lock (old_pid=$_bl_ow)"
+          if [ "${_bl_chk:-corrupt}:${_bl_chkb}:${_bl_chk_ino}" = "$_bl_ow_sig" ] && \
+             { [ "$_bl_chk_bad" -eq 1 ] || { [ -n "$_bl_chk" ] && ! _is_lock_owner_alive "$_bl_chk" "$_bl_chkb"; }; }; then
+            log_bridge "WARN recovering stale bridge lock (old_pid=${_bl_ow:-corrupt})"
             _trash_bridge_lockdir "$_bl_lock" || true
           fi
           _release_bridge_reap "$_bl_reap"
@@ -2086,13 +2241,9 @@ acquire_bridge_lock() {
         [ "$_bl_rrc" -eq 2 ] && return 1
         if [ "$_bl_rrc" -eq 0 ]; then
           _bl_cino=$(_lock_stat_ino "$_bl_lock") || _bl_cino=""
-          _bl_cow=""
-          if _read_lock_owner "$_bl_lock/owner"; then
-            _bl_cow="$_lo_pid"
-          fi
-          if [ -d "$_bl_lock" ] && [ ! -L "$_bl_lock" ] && [ -z "$_bl_cow" ] && \
+          if [ -d "$_bl_lock" ] && [ ! -L "$_bl_lock" ] && [ ! -e "$_bl_lock/owner" ] && [ ! -L "$_bl_lock/owner" ] && \
              [ -n "$_bl_cino" ] && [ "$_bl_cino" = "$_bl_empty_ino" ]; then
-            _trash_bridge_lockdir "$_bl_lock" || true
+            rmdir "$_bl_lock" 3<&- 3>&- 2>/dev/null || true
           fi
           _release_bridge_reap "$_bl_reap"
           _bl_reap_stale=0; _bl_reap_ino=""; _bl_gc_stale=0; _bl_gc_ino=""; _bl_empty=0; _bl_empty_ino=""; _bl_try=$((_bl_try + 1)); continue
@@ -2153,8 +2304,19 @@ _clean_own_trash_dir() {
 
 # shellcheck disable=SC2329
 cleanup_bridge_state() {
-  trap - EXIT INT TERM HUP
-  command exec 3<&- 3>&- 2>/dev/null || true
+  trap - EXIT
+  trap '' INT TERM HUP
+  command exec 3<&- 3>&- 4<&- 4>&- 2>/dev/null || true
+  if [ -n "${ACTIVE_PROBE_PID:-}" ]; then
+    _cbp_pf="$STAGE_DIR/.probe_rdr_p.$$.tmp"
+    if [ -f "$_cbp_pf" ] && [ ! -L "$_cbp_pf" ]; then
+      _cbp_ch=""
+      IFS= read -r _cbp_ch < "$_cbp_pf" 2>/dev/null || true
+      case "$_cbp_ch" in ''|0*|*[!0-9]*) ;; *) _kill_pid_with_escalation "$_cbp_ch" ;; esac
+    fi
+    _kill_pid_with_escalation "$ACTIVE_PROBE_PID"
+    ACTIVE_PROBE_PID=""
+  fi
   if [ -n "${ACTIVE_CMD_PID:-}" ]; then
     _kill_pid_with_escalation "$ACTIVE_CMD_PID"
     ACTIVE_CMD_PID=""
@@ -2172,7 +2334,11 @@ cleanup_bridge_state() {
         "$STAGE_DIR/.bridge_health.$$.tmp" "$STAGE_DIR/.bridge_paste_ack.$$.tmp" "$STAGE_DIR/.remote.fifo.$$.tmp" \
         "$STAGE_DIR/.rx.$$.tmp" "$STAGE_DIR/.cmd_cap.$$.tmp" "$STAGE_DIR/.mv_probe_a.$$.tmp" "$STAGE_DIR/.mv_probe_b.$$.tmp" \
         "$STAGE_DIR/.probe_fifo_a.$$.tmp" "$STAGE_DIR/.probe_fifo_b.$$.tmp" \
-        "$STAGE_DIR/.probe_rdr.$$.tmp" "$STAGE_DIR/.probe_rdr_o.$$.tmp" 3<&- 3>&- 2>/dev/null || true
+        "$STAGE_DIR/.probe_rdr.$$.tmp" "$STAGE_DIR/.probe_rdr_o.$$.tmp" \
+        "$STAGE_DIR/.probe_rdr_p.$$.tmp" "$STAGE_DIR/.probe_rdr_d.$$.tmp" 3<&- 3>&- 2>/dev/null || true
+  if [ -n "${ACTIVE_VOL_STAGE:-}" ] && [ "$ACTIVE_VOL_STAGE" != "$STAGE_DIR" ] && [ -d "$ACTIVE_VOL_STAGE" ] && [ ! -L "$ACTIVE_VOL_STAGE" ]; then
+    rm -f "$ACTIVE_VOL_STAGE/.rx.$$.tmp" "$ACTIVE_VOL_STAGE/.cmd_cap.$$.tmp" 3<&- 3>&- 2>/dev/null || true
+  fi
   if [ -d "$STAGE_DIR/.bridge.lock" ] && [ ! -L "$STAGE_DIR/.bridge.lock" ] && \
      [ -f "$STAGE_DIR/.bridge.lock/.owner.$$.tmp" ] && [ ! -L "$STAGE_DIR/.bridge.lock/.owner.$$.tmp" ]; then
     rm -f "$STAGE_DIR/.bridge.lock/.owner.$$.tmp" 3<&- 3>&- 2>/dev/null || true
@@ -2235,18 +2401,16 @@ verify_fd3_fifo() {
   _vf_canon="$1"
   _FD3_OPEN_ID=""
   _FD3_OPEN_META=""
-  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || is_dir_world_writable "$APP_DIR"; then
+  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || ! _no_symlink_ancestors "$APP_DIR" || is_dir_world_writable "$APP_DIR"; then
     return 1
   fi
   _split_parent_dir "$FIFO"
   _vf_parent="$_spd_out"
-  if [ ! -d "$_vf_parent" ] || [ -L "$_vf_parent" ] || is_dir_world_writable "$_vf_parent"; then
-    return 1
-  fi
   if [ ! -p "$FIFO" ] || [ -L "$FIFO" ]; then
     return 1
   fi
   resolve_app_owner || return 1
+  _verify_existing_app_files_dir "$_vf_parent" || return 1
   _vf_fd="/proc/$$/fd/3"
   if [ "${REMOTE_BRIDGE_TEST_MODE:-0}" = "1" ] && [ -p "/proc/self/fd/3" ]; then
     _vf_fd="/proc/self/fd/3"
@@ -2313,6 +2477,7 @@ _probe_stage_open_fifo() {
 
 _probe_fifo_reader() {
   _FIFO_READER="dd"
+  _HAS_READ_D_NUL=0
   ensure_stage_dir || return 1
   _pr_f="$STAGE_DIR/.probe_rdr.$$.tmp"
   _pr_o="$STAGE_DIR/.probe_rdr_o.$$.tmp"
@@ -2336,6 +2501,7 @@ _probe_fifo_reader() {
     printf '%d\n' "$?" > "$_pr_d"
   ) 3<&- 3>&- &
   _pr_dpid=$!
+  ACTIVE_PROBE_PID="$_pr_dpid"
   if sleep 0.1 2>/dev/null; then _pr_slp=0.1; _pr_max=10; else _pr_slp=1; _pr_max=1; fi
   _pr_i=0
   while [ ! -s "$_pr_d" ] && [ "$_pr_i" -lt "$_pr_max" ]; do
@@ -2348,14 +2514,16 @@ _probe_fifo_reader() {
     _pr_child=""
     [ -f "$_pr_p" ] && { IFS= read -r _pr_child < "$_pr_p" 2>/dev/null || true; }
     case "$_pr_child" in
-      ''|*[!0-9]*) ;;
-      *) kill -KILL "$_pr_child" 2>/dev/null || true ;;
+      ''|0*|*[!0-9]*) ;;
+      *) _kill_pid_with_escalation "$_pr_child" ;;
     esac
-    kill -KILL "$_pr_dpid" 2>/dev/null || true
+    _kill_pid_with_escalation "$_pr_dpid"
   fi
   wait "$_pr_dpid" 2>/dev/null || true
+  ACTIVE_PROBE_PID=""
   if [ "$_pr_timed_out" -eq 1 ]; then
     # Toybox dd blocks until full bs=256/EOF; probe bounded shell read (-t -n) for Android mksh.
+    _FIFO_READER=""
     command exec 4<&- 4>&- 2>/dev/null || true
     rm -f "$_pr_f" "$_pr_o" "$_pr_p" "$_pr_d" 3<&- 3>&- 2>/dev/null || true
     if (umask 077; mkfifo -m 0600 "$_pr_f") 3<&- 3>&- </dev/null 2>/dev/null && command exec 4<>"$_pr_f" 2>/dev/null; then
@@ -2369,6 +2537,20 @@ _probe_fifo_reader() {
           _FIFO_READER="read_n_line"
         fi
       fi
+      if [ -n "$_FIFO_READER" ]; then
+        printf '\000' >&4 2>/dev/null || true
+        _pr_nv="X"
+        # shellcheck disable=SC3045
+        if IFS= read -r -d '' -t 1 -n 1 _pr_nv <&4 2>/dev/null && [ -z "$_pr_nv" ]; then
+          _HAS_READ_D_NUL=1
+        fi
+      fi
+    fi
+    if [ -z "$_FIFO_READER" ]; then
+      command exec 4<&- 4>&- 2>/dev/null || true
+      rm -f "$_pr_f" "$_pr_o" "$_pr_p" "$_pr_d" 3<&- 3>&- 2>/dev/null || true
+      log_bridge "ERR _probe_fifo_reader both short-read dd and bounded read -t -n failed"
+      return 1
     fi
   fi
   command exec 4<&- 4>&- 2>/dev/null || true
@@ -2376,14 +2558,80 @@ _probe_fifo_reader() {
   return 0
 }
 
+_read_fifo_chunk_shell() {
+  _rfc_to="$1"; _rfc_max="$2"
+  [ "$_rfc_max" -gt "$FIFO_MAX_LINE_BYTES" ] && _rfc_max="$FIFO_MAX_LINE_BYTES"
+  _rx_chunk=""; _rx_had_data=0; _rd_rc=0
+  if [ "${_HAS_READ_D_NUL:-0}" -eq 1 ]; then
+    _rfc_c=""
+    # shellcheck disable=SC3045
+    IFS= read -r -d '' -t "$_rfc_to" -n 1 _rfc_c <&3 2>/dev/null || _rd_rc=$?
+    if [ "$_rd_rc" -eq 0 ]; then
+      _rx_had_data=1; _rd_err_streak=0
+      if [ -z "$_rfc_c" ]; then _rx_chunk="$SOH"; else _rx_chunk="$_rfc_c"; fi
+      while [ "${#_rx_chunk}" -lt "$_rfc_max" ] && [ "$_rfc_c" != "$NL" ]; do
+        if [ $(( ${#_rx_chunk} % 8 )) -eq 0 ] && [ "${_rd_t0:-0}" -gt 0 ]; then
+          _read_uptime_var
+          [ "${_bu:-0}" -ge $((_rd_t0 + 2)) ] && break
+        fi
+        _rfc_c=""; _rfc_src=0
+        # shellcheck disable=SC3045
+        IFS= read -r -d '' -t 1 -n 1 _rfc_c <&3 2>/dev/null || _rfc_src=$?
+        [ "$_rfc_src" -eq 0 ] || break
+        if [ -z "$_rfc_c" ]; then _rx_chunk="${_rx_chunk}${SOH}"; else _rx_chunk="${_rx_chunk}${_rfc_c}"; fi
+      done
+      return 0
+    fi
+  else
+    _rfc_c=""
+    # shellcheck disable=SC3045
+    IFS= read -r -t "$_rfc_to" -n 1 _rfc_c <&3 2>/dev/null || _rd_rc=$?
+    if [ "$_rd_rc" -eq 0 ]; then
+      _rx_had_data=1; _rd_err_streak=0
+      if [ -z "$_rfc_c" ]; then
+        if [ "${_FIFO_READER:-}" = "read_n_line" ]; then _rx_chunk="$NL"; else _rx_chunk="$SOH"; fi
+      elif [ "$_rfc_c" = "$NL" ]; then
+        _rx_chunk="$NL"
+      else
+        _rx_chunk="$_rfc_c"
+      fi
+      while [ "${#_rx_chunk}" -lt "$_rfc_max" ] && [ "$_rx_chunk" != "$NL" ]; do
+        case "$_rx_chunk" in *"$NL") break ;; esac
+        if [ $(( ${#_rx_chunk} % 8 )) -eq 0 ] && [ "${_rd_t0:-0}" -gt 0 ]; then
+          _read_uptime_var
+          [ "${_bu:-0}" -ge $((_rd_t0 + 2)) ] && break
+        fi
+        _rfc_c=""; _rfc_src=0
+        # shellcheck disable=SC3045
+        IFS= read -r -t 1 -n 1 _rfc_c <&3 2>/dev/null || _rfc_src=$?
+        [ "$_rfc_src" -eq 0 ] || break
+        if [ -z "$_rfc_c" ]; then
+          if [ "${_FIFO_READER:-}" = "read_n_line" ]; then _rx_chunk="${_rx_chunk}${NL}"; break; else _rx_chunk="${_rx_chunk}${SOH}"; fi
+        else
+          _rx_chunk="${_rx_chunk}${_rfc_c}"
+        fi
+      done
+      return 0
+    fi
+  fi
+  if [ "$_rd_rc" -gt 128 ]; then
+    _rd_rc=124
+  elif [ "$_rd_rc" -eq 1 ]; then
+    if { true <&3; } 2>/dev/null; then
+      _read_uptime_var
+      if [ "${_rd_t0:-0}" -gt 0 ] && [ "${_bu:-0}" -ge "$_rd_t0" ] && [ $((_bu - _rd_t0)) -ge 1 ]; then
+        _rd_rc=124
+      fi
+    fi
+  fi
+}
+
 open_fifo_fd3() {
   _of_canon="$1"
-  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || is_dir_world_writable "$APP_DIR"; then return 1; fi
+  if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || ! _no_symlink_ancestors "$APP_DIR" || is_dir_world_writable "$APP_DIR"; then return 1; fi
   _split_parent_dir "$FIFO"; _of_dir="$_spd_out"
-  if [ ! -d "$_of_dir" ] || [ -L "$_of_dir" ] || is_dir_world_writable "$_of_dir"; then return 1; fi
   resolve_app_owner || return 1
-  _of_down=$(stat -c '%u:%g' "$_of_dir" 3<&- 3>&- </dev/null 2>/dev/null)
-  [ "$_of_down" = "$_ef_owner" ] || return 1
+  _verify_existing_app_files_dir "$_of_dir" || return 1
   if [ "${_HAS_STAGE_OPEN_FIFO:-0}" -eq 1 ]; then
     _of_ctx=$(get_selinux_context "$_of_dir")
     [ -n "$_of_ctx" ] || _of_ctx=$(get_selinux_context "$APP_DIR")
@@ -2392,13 +2640,14 @@ open_fifo_fd3() {
     if ! command exec 3<>"$_of_st" 2>/dev/null; then
       rm -f "$_of_st" 3<&- 3>&- 2>/dev/null || true; return 1
     fi
-    if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || [ ! -d "$_of_dir" ] || [ -L "$_of_dir" ] || [ -d "$FIFO" ] || \
+    if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || ! _no_symlink_ancestors "$_of_dir" || [ ! -d "$_of_dir" ] || [ -L "$_of_dir" ] || [ -d "$FIFO" ] || \
        ! move_staged_atomic "open_fifo" 1 "$_of_st" "$FIFO"; then
       command exec 3<&- 3>&- 2>/dev/null || true
       rm -f "$_of_st" 3<&- 3>&- 2>/dev/null || true; return 1
     fi
     return 0
   fi
+  _no_symlink_ancestors "$FIFO" || return 1
   [ -p "$FIFO" ] && [ ! -L "$FIFO" ] || return 1
   _of_meta=$(stat -c '%a:%u:%g' "$FIFO" 3<&- 3>&- </dev/null 2>/dev/null)
   [ "$_of_meta" = "600:${_ef_uid}:${_ef_gid}" ] || return 1
@@ -2418,7 +2667,8 @@ main_loop() {
 
   _probe_timeout_k || true
   _probe_stage_open_fifo || true
-  _probe_fifo_reader || true
+  _probe_fifo_reader || return 1
+  ensure_volatile_stage_dir || true
 
   while : ; do
     if [ "${_HAS_STAGE_OPEN_FIFO:-0}" -eq 1 ]; then
@@ -2449,7 +2699,7 @@ main_loop() {
     _split_parent_dir "$FIFO"
     _fifo_dir="$_spd_out"
     _fifo_base=${FIFO##*/}
-    if [ ! -d "$_fifo_dir" ] || [ -L "$_fifo_dir" ] || is_dir_world_writable "$_fifo_dir"; then
+    if ! _verify_existing_app_files_dir "$_fifo_dir"; then
       bridge_sleep 2
       continue
     fi
@@ -2497,12 +2747,16 @@ main_loop() {
     fi
 
     log_bridge "READY fifo=$FIFO"
+    ensure_volatile_stage_dir || true
+    _rx_stage="${ACTIVE_VOL_STAGE:-$STAGE_DIR}"
     _rd_err_streak=0
     _rx_buf=""
     _rx_drop=0
-    _rx_tmp="$STAGE_DIR/.rx.$$.tmp"
+    _rx_tmp="$_rx_stage/.rx.$$.tmp"
+    _read_uptime_var
+    _last_stat_ts="$_bu"
     while : ; do
-      if [ ! -d "$STAGE_DIR" ] || [ -L "$STAGE_DIR" ] || is_dir_world_writable "$STAGE_DIR"; then
+      if [ ! -d "$STAGE_DIR" ] || [ -L "$STAGE_DIR" ] || [ ! -d "$_rx_stage" ] || [ -L "$_rx_stage" ]; then
         log_bridge "WARN stage dir missing, reopening"
         break
       fi
@@ -2517,21 +2771,13 @@ main_loop() {
       _rx_had_data=0
       _rx_chunk=""
       if [ "${_FIFO_READER:-dd}" = "read_n_raw" ] || [ "${_FIFO_READER:-dd}" = "read_n_line" ]; then
-        _rd_rc=0
-        # shellcheck disable=SC3045
-        IFS= read -r -t "$IDLE_CHECK_SEC" -n "$_rx_bs" _rx_chunk <&3 2>/dev/null || _rd_rc=$?
-        if [ "$_rd_rc" -eq 0 ]; then
-          if [ "$_FIFO_READER" = "read_n_line" ] && [ "${#_rx_chunk}" -lt "$_rx_bs" ]; then
-            _rx_chunk="${_rx_chunk}${NL}"
-          fi
-          if [ -n "$_rx_chunk" ]; then
-            _rx_had_data=1
-            _rd_err_streak=0
-          fi
-        elif [ "$_rd_rc" -gt 128 ]; then
-          _rd_rc=124
-        fi
+        _read_fifo_chunk_shell "$IDLE_CHECK_SEC" "$_rx_bs"
       else
+        rm -f "$_rx_tmp" 3<&- 3>&- 2>/dev/null || true
+        if [ -e "$_rx_tmp" ] || [ -L "$_rx_tmp" ]; then
+          log_bridge "WARN unsafe rx tmp, reopening"
+          break
+        fi
         if [ "${_TIMEOUT_HAS_K:-0}" -eq 1 ]; then
           timeout -k 2 "$IDLE_CHECK_SEC" dd bs="$_rx_bs" count=1 <&3 3<&- 3>&- > "$_rx_tmp" 2>/dev/null &
         elif [ -n "${_TIMEOUT_PROBED_BIN:-}" ]; then
@@ -2543,11 +2789,18 @@ main_loop() {
         wait "$ACTIVE_READ_PID" 2>/dev/null
         _rd_rc=$?
         ACTIVE_READ_PID=""
+        if [ "$_rd_rc" -eq 137 ] && [ "${_rd_t0:-0}" -gt 0 ]; then
+          _read_uptime_var
+          if [ "${_bu:-0}" -ge "$_rd_t0" ] && [ $((_bu - _rd_t0)) -ge 1 ]; then _rd_rc=124; fi
+        fi
         if [ -f "$_rx_tmp" ] && [ ! -L "$_rx_tmp" ] && [ -s "$_rx_tmp" ]; then
           _rx_had_data=1
           _rd_err_streak=0
           _rx_chunk=$(tr '\000' '\001' < "$_rx_tmp" 3<&- 3>&- 2>/dev/null; printf 'X')
+          rm -f "$_rx_tmp" 3<&- 3>&- 2>/dev/null || true
           _rx_chunk=${_rx_chunk%X}
+        else
+          rm -f "$_rx_tmp" 3<&- 3>&- 2>/dev/null || true
         fi
       fi
 
@@ -2626,28 +2879,57 @@ main_loop() {
         fi
       fi
 
-      if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || is_dir_world_writable "$APP_DIR" || \
+      if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || ! _no_symlink_ancestors "$_fifo_dir" || \
          [ ! -d "$_fifo_dir" ] || [ -L "$_fifo_dir" ] || \
          [ ! -p "$FIFO" ] || [ -L "$FIFO" ]; then
         log_bridge "WARN fifo or parent missing/unsafe, reopening"
         break
       fi
-      _cur_both=$(stat -c '%d:%i:%a:%u:%g' "$_fifo_dir" "$FIFO" 3<&- 3>&- </dev/null 2>/dev/null)
-      _cur_dir=${_cur_both%%"$NL"*}
-      _cur_meta=${_cur_both#*"$NL"}
-      if ! _parse_fifo_stat "$_cur_dir"; then
-        log_bridge "WARN fifo parent stat failed, reopening"
-        break
+      _need_stat=1
+      if [ "$_rx_had_data" -eq 1 ] && [ "$_rd_rc" -ne 124 ] && [ "$_rx_drop" -eq 0 ] && [ "${_rd_err_streak:-0}" -eq 0 ]; then
+        _read_uptime_var
+        if [ "${_bu:-0}" -gt 0 ] && [ "${_last_stat_ts:-0}" -gt 0 ] && [ "$_bu" -ge "$_last_stat_ts" ] && \
+           [ $((_bu - _last_stat_ts)) -lt "$IDLE_CHECK_SEC" ]; then
+          _need_stat=0
+        fi
       fi
-      case "$_pfs_mode" in
-        ''|*[!0-7]*|*[2367]?|*[2367])
-          log_bridge "WARN fifo parent world-writable, reopening"
+      if [ "$_need_stat" -eq 1 ]; then
+        _cur_all=$(stat -c '%d:%i:%a:%u:%g' "$STAGE_DIR" "$APP_DIR" "$_fifo_dir" "$FIFO" 3<&- 3>&- </dev/null 2>/dev/null)
+        _ca_stg=${_cur_all%%"$NL"*}; _ca_r1=${_cur_all#*"$NL"}
+        _ca_app=${_ca_r1%%"$NL"*}; _ca_r2=${_ca_r1#*"$NL"}
+        _cur_dir=${_ca_r2%%"$NL"*}; _cur_meta=${_ca_r2#*"$NL"}
+        if [ "$_ca_r1" = "$_cur_all" ] || [ "$_ca_r2" = "$_ca_r1" ] || [ "$_cur_meta" = "$_ca_r2" ]; then
+          if [ ! -d "$APP_DIR" ] || [ -L "$APP_DIR" ] || [ ! -d "$_fifo_dir" ] || [ -L "$_fifo_dir" ] || [ ! -p "$FIFO" ] || [ -L "$FIFO" ]; then
+            log_bridge "WARN fifo or parent missing/unsafe, reopening"
+          else
+            log_bridge "WARN coalesced stat failed, reopening"
+          fi
           break
-          ;;
-      esac
-      if [ -z "$_cur_meta" ] || [ "$_cur_meta" = "$_cur_both" ] || [ "$_cur_meta" != "$_open_meta" ]; then
-        log_bridge "WARN fifo metadata or inode drifted, reopening"
-        break
+        fi
+        if ! _parse_fifo_stat "$_ca_stg"; then
+          log_bridge "WARN stage dir stat failed, reopening"
+          break
+        fi
+        case "$_pfs_mode" in ''|*[!0-7]*|*[2367]?|*[2367]) log_bridge "WARN stage dir world-writable, reopening"; break ;; esac
+        if ! _parse_fifo_stat "$_ca_app"; then
+          log_bridge "WARN app dir stat failed, reopening"
+          break
+        fi
+        case "$_pfs_mode" in ''|*[!0-7]*|*[2367]?|*[2367]) log_bridge "WARN app dir world-writable, reopening"; break ;; esac
+        if ! _parse_fifo_stat "$_cur_dir"; then
+          log_bridge "WARN fifo parent stat failed, reopening"
+          break
+        fi
+        if [ "${_pfs_uid}:${_pfs_gid}" != "${_ef_uid}:${_ef_gid}" ] || ! _is_app_files_mode_safe "$_pfs_mode" "$_pfs_uid" "$_pfs_gid"; then
+          log_bridge "WARN fifo parent world-writable or owner drifted, reopening"
+          break
+        fi
+        if [ -z "$_cur_meta" ] || [ "$_cur_meta" != "$_open_meta" ]; then
+          log_bridge "WARN fifo metadata or inode drifted, reopening"
+          break
+        fi
+        _read_uptime_var
+        _last_stat_ts="$_bu"
       fi
     done
 

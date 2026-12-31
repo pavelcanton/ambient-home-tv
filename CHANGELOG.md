@@ -4,6 +4,28 @@ All notable changes to **Ambient Home** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.2] - 2026-12-31
+
+Major UX/feature polish and deep security, concurrency, protocol, and legal hardening release (`versionCode=322`) closing **219 Crystal Clean v7 items** (`5 P0`, `154 P1`, `6 UX-QW`, `4 FEAT-QW`, `45 P2`, `5 W5`, blind `4/4` Supreme Court `RELEASE_APPROVED`).
+
+### Added
+- **Inline TV Dock & Grid Reorder (`UX-QW-01`):** Added Grab-and-Slide inline reorder mode (`←`/`→` arrows, `OK`/`Back` confirm) and **Move to Start** directly from the TV app context menu (`HomeCanvasView.kt`, `MainActivity.kt`).
+- **Sunset/Sunrise Auto-Night Cinema Mode (`FEAT-QW-04`) & Appearance Parity (`FEAT-QW-02`):** Added automatic solar twilight scheduling (`useSunSchedule`) reusing Open-Meteo sunrise/sunset data (`0` extra network calls), unlocked editable `nightDimPercent` (`30–82%`), added 1-press **True OLED Audio Blackout** (`↓` in Ambient with brightness presets), on-TV specific wallpaper picker, Force-Refresh Photo of the Day (`refresh_daily_wallpaper`), and extended wallpaper rotation (`1m–24h` / `1440m`) and Ambient timeout (`1–60m`) schedules.
+- **Web Remote Quick Favorites, Compact Mobile Header & Normalized Volume (`FEAT-QW-01`, `UX-QW-02`, `FEAT-QW-03`):** Added above-the-fold `#favStrip` Quick Favorites bar, collapsible mobile telemetry strip (`-75%` header height putting Volume/Media within thumb reach), normalized `volume_set` `percent` (`0..100`), complete Home Assistant `media_player` package (`extras/home-assistant/ambient_home_package.yaml`), and copy-paste live-IP snippets.
+- **Smart Field-Level Backup & Rollback Diff Preview (`UX-QW-03`, `UX-QW-04`):** Added read-only `POST /api/backup?dryRun=1` and on-TV **"Было → Станет"** before/after diff previews with Web Remote port/disable warnings, surfaced TV disk-backup write failures, and localized 22 raw Java/schema error messages.
+
+### Changed
+- **Unified *Obsidian Glass* Settings & Zero-Bitmap 4K Dock (`UX-QW-05`, `UX-QW-06`):** Aligned `SettingsActivity` with `UiDesignSpec` Obsidian Glass tokens, Night Cinema warm tint, ultrawide `<= 1480u` cap, and D-pad footer hints; replaced the 4K Dock `ARGB_8888` backdrop bitmap (`4.38 MB`) with a zero-bitmap vector shader and tightened 4K focus-halo memory (`-11+ MB` peak RAM).
+- **R8 DEX Budget Optimization:** Stripped dead data-class boilerplate on pure value carriers, adopted platform `ArrayDeque`, and tightened R8 Intrinsics shrinking to stay under the `700 KiB` CI DEX ceiling.
+
+### Fixed & Hardened
+- **Concurrency, Lifecycle & Network (`CONCURRENCY`, `SEC`, `BUG`):** Fixed `SleepTimerController.onUserWake()` mid-volume-fade wake handling and `AudioFocusRequest` publish race; removed `fsync`/`commit()` stalls under `LauncherStore.MUTATION_LOCK`; fixed `HttpDeadlineSupport` semaphore permit leaks and added `LanWebRemoteServer` Slow-Read response write deadlines; serialized Web Remote `/api/config` & `/api/dock` updates; cleared stored PIN on unchecked `#rememberPin`; fixed `#pinBtn` stuck `aria-disabled` after 429 lockout; and upgraded WCAG 2.2 AA 200%-zoom & `Alt+Z` toast keyboard reachability.
+- **Protocols, Hardware & Legal Compliance (`PROTO`, `HW`, `LEGAL`):** Hardened RFC 9649 WebP & ITU-T T.81 JPEG validators; fixed `WallpaperSurfaceView` HWUI safety; aligned 27-package `FORCESTOP` denylist between `RootBridgeClient` and root-bridge daemon and allowed Android 13 `0771` `files/` directory permissions; completed full Wikimedia Commons `CC BY 4.0` / `CC BY-SA 4.0` attribution (Home screen + saved custom sidecars + exact license URIs) and Open-Meteo `CC BY 4.0` non-commercial attribution across TV, Web Remote, and `META-INF/THIRD_PARTY_NOTICES.txt`.
+- **Build, Packaging & HK1 Toolkit (`P0` Fixes & `PackDex`):** Closed all 5 `P0` defects (PII redaction bypasses in `TvCheckRuntime.ps1`, non-atomic `Move-Item -Force` in build/toolchain/export scripts, export promotion mutex & `emptyBak` guards, split-brain POSIX lockdir takeovers across all 4 HK1 daemons, and cold-start `adb.exe` Job-Object termination); enforced full `PackDex --verify` CRC-32 payload verification on `STORED` `classes.dex` and `resources.arsc`; and cut healthy-idle eMMC writes in `tv_wifi_guard.sh`.
+
+### Verification
+- **34,907 / 34,907 automated checks PASS** across 14 launcher suites (`12` Kotlin pure-JVM suites = `32,996` + `PackDexTest` = `343` + `web_remote_test.mjs` = `1,568/1,568`), `52` Kotlin files (max `598` LOC), deterministic unsigned CI APK (`3,547,332` bytes / `3.38 MB`, `SOURCE_DATE_EPOCH=1704067200`, SHA-256 `e3ef4e84aa6f43119e133e8a4b7e0385f6c9775121053e2d98ca534c2d354898`), official signed release `AmbientHome-3.2.2.apk` (`3,556,428` bytes / `3.39 MB`, SHA-256 `77422a01776cf453f41149a45083eb3a5436899ba4c15899416ba19db80d24a7`, cert `0011e394...`), R8 `classes.dex` (`715,436` bytes / `698.7 KB`, `STORED mod4=0`), `shellcheck -s sh` (`0` warnings), `export-github-repo.ps1` (`0` leaks), live HK1 RBOX K8 Android 13 check (`22–24 MB PSS`, `0` crashes, `0` AVC, live `/api/screenshot` `200 OK` in `3.42s`), and Crystal Clean v7 `4/4` blind Supreme Court `RELEASE_APPROVED` (`97.89%` overall / `98.68%` critical mutation score, `100%` sabotage catch rate).
+
 ## [3.2.1] - 2026-12-24
 
 Major security, concurrency, reliability, and live-hardware hardening release (`versionCode=321`) backed by full Crystal Clean v7 audit (262 closed defects, 4/4 blind court approval).
@@ -20,7 +42,7 @@ Major security, concurrency, reliability, and live-hardware hardening release (`
 - **Docs & Visuals:** Updated `README.md` / `README.en.md` with user-friendly feature comparison, GitHub Downloads badge, full `POST /api/config` & AFR API parameters, and refreshed privacy-clean `v3.2.1` screenshots (live logged-in Web Remote PWA, TV QR pairing dialog, and Settings).
 
 ### Verification
-- **32,086 / 32,086 automated checks PASS** across 14 suites (`12` Kotlin pure-JVM suites = `30,441` + `PackDexTest` = `299` + `web_remote_test.mjs` = `1,346/1,346`), `52` Kotlin files (max `595` LOC), deterministic unsigned CI APK (`3,485,288` bytes / `3.32 MB`, `SOURCE_DATE_EPOCH=1704067200`, SHA-256 `4eb1cdb298b37a2b68a755fdb7227fa982d6d364ac314e69413ba59788f87d67`; official signed release `AmbientHome-3.2.1.apk` SHA-256 `969d7149daf7ae6fcdae458998c582ff2cfa9afa0d35bf868f174f64264cfdbc`, cert `0011e394...`), R8 `classes.dex` (`665,404` bytes / `649.8 KB`, `STORED mod4=0`), `shellcheck -s sh` (`0` warnings), `export-github-repo.ps1` (`0` leaks), and live Android 13 HK1 verification (`26 MB PSS`, `0` crashes, live `/api/screenshot` `200 OK`).
+- **32,086 / 32,086 automated checks PASS** across 14 suites (`12` Kotlin pure-JVM suites = `30,441` + `PackDexTest` = `299` + `web_remote_test.mjs` = `1,346/1,346`), `52` Kotlin files (max `595` LOC), deterministic unsigned CI APK (`3,485,288` bytes / `3.32 MB`, historical v3.2.1 baseline, SHA-256 `4eb1cdb298b37a2b68a755fdb7227fa982d6d364ac314e69413ba59788f87d67`; official signed release `AmbientHome-3.2.1.apk` `3,494,988` bytes / `3.33 MB`, SHA-256 `969d7149daf7ae6fcdae458998c582ff2cfa9afa0d35bf868f174f64264cfdbc`, cert `0011e394...`), R8 `classes.dex` (`665,404` bytes / `649.8 KB`, `STORED mod4=0`), `shellcheck -s sh` (`0` warnings), `export-github-repo.ps1` (`0` leaks), and live Android 13 HK1 verification (`26 MB PSS`, `0` crashes, live `/api/screenshot` `200 OK`).
 
 ## [3.2.0] - 2026-12-01
 

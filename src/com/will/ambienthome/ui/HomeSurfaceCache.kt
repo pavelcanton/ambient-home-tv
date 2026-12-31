@@ -22,94 +22,96 @@ import kotlin.math.roundToInt
  */
 internal class HomeSurfaceCache(private val tfMedium: Typeface) {
 
-    private companion object {
+    internal companion object {
         const val MAX_TITLE_PILLS = 16
         const val MAX_HALOS = 16
+        const val MAX_HALO_BMP_SIDE = 197
         val RIM_COLORS = intArrayOf(UiDesignSpec.RIM_SPECULAR_TOP, UiDesignSpec.RIM_SPECULAR_MID, UiDesignSpec.RIM_SPECULAR_BOT)
         val RIM_STOPS = floatArrayOf(0f, 0.32f, 1f)
         val CLOCK_SCRIM_COLORS = intArrayOf(UiDesignSpec.CLOCK_SCRIM_PEAK, UiDesignSpec.CLOCK_SCRIM_MID, 0x5806090F, 0x0006090F)
         val CLOCK_SCRIM_STOPS = floatArrayOf(0f, UiDesignSpec.CLOCK_SCRIM_STOP_MID, 0.88f, 1f)
+
+        internal fun computeHaloBitmapSidePx(fullSidePx: Int, u: Float): Int {
+            val full = fullSidePx.coerceAtLeast(24)
+            val scaled = if (u >= 1.5f) (full * 0.5f).roundToInt() else full
+            return scaled.coerceIn(24, MAX_HALO_BMP_SIDE).coerceAtMost(full)
+        }
+
+        internal fun computeTitlePillLayout(title: String, paint: Paint, hPx: Int, u: Float, maxWPx: Int = MAX_MICRO_PILL_W): MicroPillLayout {
+            val safeU = if (u.isFinite() && u > 0f) u else 1f
+            val safeH = hPx.coerceIn(1, MAX_MICRO_PILL_W)
+            val capW = maxWPx.coerceIn(safeH, MAX_MICRO_PILL_W)
+            val chromeW = 62f * safeU
+            val availTextW = (capW.toFloat() - chromeW).coerceAtLeast(0f)
+            val rawTextW = paint.measureText(title)
+            val drawTitle = when {
+                availTextW <= 0f -> ""
+                rawTextW <= availTextW -> title
+                else -> {
+                    val fit = UiVectorIcons.ellipsize(title, paint, availTextW)
+                    if (paint.measureText(fit) <= availTextW + 0.01f) fit else ""
+                }
+            }
+            val textW = if (drawTitle.isEmpty()) 0f else paint.measureText(drawTitle)
+            return MicroPillLayout(drawTitle, (chromeW + textW).roundToInt().coerceIn(safeH, capW))
+        }
     }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
-    private val tmpRect = RectF()
-    private val tmpFm = Paint.FontMetrics()
-    private val tmpPath = Path()
-    private val tmpPath2 = Path()
+    private val tmpRect = RectF(); private val tmpFm = Paint.FontMetrics()
+    private val tmpPath = Path(); private val tmpPath2 = Path()
 
-    private val dockSlot = SurfaceSlot()
-    private val haloSlot = SurfaceSlot()
-    private val haloCache = BoundedBitmapLru<Long>(MAX_HALOS)
-    private var haloCacheU: Float = 0f
-    private var gridShaderL: Float = Float.NaN
-    private var gridShaderT: Float = Float.NaN
-    private var gridShaderR: Float = Float.NaN
-    private var gridShaderB: Float = Float.NaN
-    private var gridShaderU: Float = 0f
-    private var gridFillShader: LinearGradient? = null
-    private var gridGlintShader: LinearGradient? = null
-    private var gridRimShader: LinearGradient? = null
-    private val clockScrimSlot = SurfaceSlot()
-    private val topHaloSlot = SurfaceSlot()
-    private val wifiSlot = SurfaceSlot()
-    private val weatherSlot = SurfaceSlot()
-    private val sleepSlot = SurfaceSlot()
-    private val tooltipSlot = SurfaceSlot()
-    private val hintSlot = SurfaceSlot()
-    private val lastTitleSlot = SurfaceSlot()
-    private val npCardSlot = SurfaceSlot()
-    private val bannerSlot = SurfaceSlot()
+    private val haloSlot = SurfaceSlot(); private val haloCache = BoundedBitmapLru<Long>(MAX_HALOS); private var haloCacheU: Float = 0f
+    private var dockShaderL: Float = Float.NaN; private var dockShaderT: Float = Float.NaN
+    private var dockShaderR: Float = Float.NaN; private var dockShaderB: Float = Float.NaN; private var dockShaderU: Float = 0f
+    private var dockFillShader: LinearGradient? = null; private var dockGlintShader: LinearGradient? = null; private var dockRimShader: LinearGradient? = null
+    private var gridShaderL: Float = Float.NaN; private var gridShaderT: Float = Float.NaN
+    private var gridShaderR: Float = Float.NaN; private var gridShaderB: Float = Float.NaN; private var gridShaderU: Float = 0f
+    private var gridFillShader: LinearGradient? = null; private var gridGlintShader: LinearGradient? = null; private var gridRimShader: LinearGradient? = null
+    private val clockScrimSlot = SurfaceSlot(); private val topHaloSlot = SurfaceSlot()
+    private val wifiSlot = SurfaceSlot(); private val weatherSlot = SurfaceSlot(); private val sleepSlot = SurfaceSlot()
+    private val tooltipSlot = SurfaceSlot(); private val hintSlot = SurfaceSlot(); private val lastTitleSlot = SurfaceSlot()
+    private val npCardSlot = SurfaceSlot(); private val bannerSlot = SurfaceSlot()
 
-    private var allAppsIdleBmp: Bitmap? = null
-    private var allAppsFocusBmp: Bitmap? = null
-    private var chevronLeftBmp: Bitmap? = null
-    private var chevronRightBmp: Bitmap? = null
-    private var chevronU: Float = 0f
-    private var topIconU: Float = 0f
-    private val topIconBitmaps = arrayOfNulls<Bitmap>(8)
-    private val topIconW = IntArray(8)
-    private val topIconH = IntArray(8)
-    private var mediaBtnSize: Int = 0
-    private var mediaBtnU: Float = 0f
-    private val mediaBtnBitmaps = arrayOfNulls<Bitmap>(6)
-    private var wifiStatusRef: SystemStatus? = null
-    private var wifiVisualKey: SystemStatus.WifiPillVisualKey? = null
+    private var allAppsIdleBmp: Bitmap? = null; private var allAppsFocusBmp: Bitmap? = null
+    private var chevronLeftBmp: Bitmap? = null; private var chevronRightBmp: Bitmap? = null; private var chevronU: Float = 0f
+    private var topIconU: Float = 0f; private val topIconBitmaps = arrayOfNulls<Bitmap>(8)
+    private val topIconW = IntArray(8); private val topIconH = IntArray(8)
+    private var mediaBtnSize: Int = 0; private var mediaBtnU: Float = 0f; private val mediaBtnBitmaps = arrayOfNulls<Bitmap>(6)
+    private var wifiStatusRef: SystemStatus? = null; private var wifiVisualKey: SystemStatus.WifiPillVisualKey? = null
 
     private val titlePills = BoundedBitmapLru<String>(MAX_TITLE_PILLS)
-    private var titlePillH: Int = 0
-    private var titlePillU: Float = 0f
-    private var titlePillMaxW: Int = 0
+    private var titlePillH: Int = 0; private var titlePillU: Float = 0f; private var titlePillMaxW: Int = 0
 
-    var haloPadPx: Float = 0f
-        private set
-    var topHaloPadPx: Float = 0f
-        private set
+    var haloPadPx: Float = 0f; private set
+    var topHaloPadPx: Float = 0f; private set
 
-    fun dockPanel(wPx: Int, hPx: Int, u: Float): Bitmap {
-        val w = wPx.coerceAtLeast(1)
-        val h = hPx.coerceAtLeast(1)
-        dockSlot.get(w, h, 1, u)?.let { return it }
-        val rad = 38f * u
-        val sw = 1.6f * u
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        drawObsidianRect(c, sw * 0.5f, sw * 0.5f, w - sw * 0.5f, h - sw * 0.5f, rad, UiDesignSpec.DOCK_GLASS_TOP, UiDesignSpec.DOCK_GLASS_BOT, sw, u, focused = false)
-        bmp.prepareToDraw()
-        return dockSlot.put(bmp, w, h, 1, u)
+    /** Vector Dock panel with cached LinearGradient shaders (0 offscreen 4K bitmap RAM, 0 per-frame allocs). */
+    fun drawDockPanel(c: Canvas, rect: UiDesignSpec.RectSpec, u: Float, alpha: Int) {
+        if (rect.isEmpty || alpha <= 0 || !u.isFinite() || u <= 0f) return
+        val sw = 1.6f * u; val inset = sw * 0.5f
+        val l = rect.left + inset; val t = rect.top + inset; val r = rect.right - inset; val b = rect.bottom - inset
+        if (r <= l || b <= t) return
+        val rad = 38f * u; val gi = sw + 0.6f * u
+        if (dockFillShader == null || dockShaderL != l || dockShaderT != t || dockShaderR != r || dockShaderB != b || dockShaderU != u) {
+            val glintEnd = maxOf(t + gi + 1f, t + (b - t).coerceAtLeast(1f) * 0.18f)
+            dockFillShader = LinearGradient(0f, t, 0f, b, UiDesignSpec.DOCK_GLASS_TOP, UiDesignSpec.DOCK_GLASS_BOT, Shader.TileMode.CLAMP)
+            dockGlintShader = LinearGradient(0f, t + gi, 0f, glintEnd, UiDesignSpec.INNER_GLINT_TOP, UiDesignSpec.INNER_GLINT_BOT, Shader.TileMode.CLAMP)
+            dockRimShader = LinearGradient(0f, t, 0f, b, RIM_COLORS, RIM_STOPS, Shader.TileMode.CLAMP)
+            dockShaderL = l; dockShaderT = t; dockShaderR = r; dockShaderB = b; dockShaderU = u
+        }
+        drawVectorGlassShaders(c, l, t, r, b, rad, sw, gi, u, alpha.coerceIn(0, 255), dockFillShader, dockGlintShader, dockRimShader)
     }
 
     /** Vector Grid panel with cached LinearGradient shaders (0 offscreen bitmap RAM at 4K, 0 per-frame allocs). */
     fun drawGridPanel(c: Canvas, rect: UiDesignSpec.RectSpec, u: Float, alpha: Int) {
-        if (rect.isEmpty || alpha <= 0) return
-        val sw = 1.5f * u
-        val inset = sw * 0.5f
-        val l = rect.left + inset; val t = rect.top + inset
-        val r = rect.right - inset; val b = rect.bottom - inset
+        if (rect.isEmpty || alpha <= 0 || !u.isFinite() || u <= 0f) return
+        val sw = 1.5f * u; val inset = sw * 0.5f
+        val l = rect.left + inset; val t = rect.top + inset; val r = rect.right - inset; val b = rect.bottom - inset
         if (r <= l || b <= t) return
-        val rad = 30f * u
-        val gi = sw + 0.6f * u
+        val rad = 30f * u; val gi = sw + 0.6f * u
         if (gridFillShader == null || gridShaderL != l || gridShaderT != t || gridShaderR != r || gridShaderB != b || gridShaderU != u) {
             val glintEnd = maxOf(t + gi + 1f, t + (b - t).coerceAtLeast(1f) * 0.18f)
             gridFillShader = LinearGradient(0f, t, 0f, b, UiDesignSpec.GRID_GLASS_TOP, UiDesignSpec.GRID_GLASS_BOT, Shader.TileMode.CLAMP)
@@ -117,56 +119,68 @@ internal class HomeSurfaceCache(private val tfMedium: Typeface) {
             gridRimShader = LinearGradient(0f, t, 0f, b, RIM_COLORS, RIM_STOPS, Shader.TileMode.CLAMP)
             gridShaderL = l; gridShaderT = t; gridShaderR = r; gridShaderB = b; gridShaderU = u
         }
-        val a = alpha.coerceIn(0, 255)
+        drawVectorGlassShaders(c, l, t, r, b, rad, sw, gi, u, alpha.coerceIn(0, 255), gridFillShader, gridGlintShader, gridRimShader)
+    }
+
+    private fun drawVectorGlassShaders(
+        c: Canvas, l: Float, t: Float, r: Float, b: Float, rad: Float, sw: Float, gi: Float, u: Float, a: Int,
+        fillSh: LinearGradient?, glintSh: LinearGradient?, rimSh: LinearGradient?
+    ) {
         tmpRect.set(l, t, r, b)
-        fillPaint.alpha = a; fillPaint.shader = gridFillShader
-        c.drawRoundRect(tmpRect, rad, rad, fillPaint)
+        fillPaint.alpha = a; fillPaint.shader = fillSh; c.drawRoundRect(tmpRect, rad, rad, fillPaint)
         fillPaint.shader = null; fillPaint.alpha = 255
         if (b - t > 8f) {
             tmpRect.set(l + gi, t + gi, r - gi, b - gi)
-            strokePaint.strokeWidth = 1f * u; strokePaint.alpha = a; strokePaint.shader = gridGlintShader
+            strokePaint.strokeWidth = 1f * u; strokePaint.alpha = a; strokePaint.shader = glintSh
             val glintRad = (rad - gi).coerceAtLeast(1f)
             c.drawRoundRect(tmpRect, glintRad, glintRad, strokePaint)
         }
         tmpRect.set(l, t, r, b)
-        strokePaint.strokeWidth = sw; strokePaint.alpha = a; strokePaint.shader = gridRimShader
+        strokePaint.strokeWidth = sw; strokePaint.alpha = a; strokePaint.shader = rimSh
         c.drawRoundRect(tmpRect, rad, rad, strokePaint)
         strokePaint.shader = null; strokePaint.alpha = 255
     }
 
     fun focusHalo(accentRgb: Int, baseSizePx: Int, u: Float): Bitmap {
         val rgb = accentRgb and 0x00FFFFFF
-        val sz = baseSizePx.coerceAtLeast(8)
-        if (haloCacheU != u) { haloCache.clear(); haloSlot.clear(); haloCacheU = u }
-        haloSlot.get(rgb, sz, 0, u)?.let { return it }
-        val pad = ceil(26f * u).toInt().coerceAtLeast(8)
+        val safeU = if (u.isFinite() && u > 0f) u else 1f
+        val sz = baseSizePx.coerceIn(8, MAX_MICRO_PILL_W)
+        if (haloCacheU != safeU) { haloCache.clear(); haloSlot.clear(); haloCacheU = safeU }
+        haloSlot.get(rgb, sz, 0, safeU)?.let { return it }
+        val pad = ceil(26f * safeU).toInt().coerceAtLeast(8)
         val cacheKey = ((rgb.toLong() and 0xFFFFFFL) shl 32) or (sz.toLong() and 0xFFFFFFFFL)
         haloCache[cacheKey]?.takeIf { !it.isRecycled }?.let { cached ->
             haloPadPx = pad.toFloat()
-            return haloSlot.put(cached, rgb, sz, 0, u)
+            return haloSlot.put(cached, rgb, sz, 0, safeU)
         }
-        val bmp = Bitmap.createBitmap(sz + pad * 2, sz + pad * 2, Bitmap.Config.ARGB_8888)
+        val fullSide = (sz.toLong() + pad.toLong() * 2L).coerceIn(24L, 8192L).toInt()
+        val bmpSide = computeHaloBitmapSidePx(fullSide, safeU)
+        val bmp = Bitmap.createBitmap(bmpSide, bmpSide, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
+        if (bmpSide != fullSide) {
+            val s = bmpSide.toFloat() / fullSide.toFloat()
+            c.scale(s, s)
+        }
         val l = pad.toFloat()
         val fsz = sz.toFloat()
         val rad = fsz * 0.23f
 
-        val shadowY = 9f * u
+        val shadowY = 9f * safeU
         for (step in 5 downTo 0) {
-            val exp = 1.5f * u + step * 2.1f * u
+            val exp = 1.5f * safeU + step * 2.1f * safeU
             fillPaint.color = (6 + (5 - step) * 5) shl 24
             tmpRect.set(l - exp, l + shadowY - exp * 0.5f, l + fsz + exp, l + fsz + shadowY + exp * 0.75f)
             c.drawRoundRect(tmpRect, rad + exp * 0.6f, rad + exp * 0.6f, fillPaint)
         }
         fillPaint.alpha = 255
-        strokeRing(c, l, fsz, 9.5f * u, 10f * u, rad + 8f * u, rgb or 0x26000000)
-        strokeRing(c, l, fsz, 5.6f * u, 4.4f * u, rad + 4.8f * u, rgb or 0x59000000)
-        strokeRing(c, l, fsz, UiDesignSpec.FOCUS_KEYLINE_EXPAND_U * u, UiDesignSpec.FOCUS_KEYLINE_STROKE_U * u, rad + 1.0f * u, UiDesignSpec.FOCUS_INNER_KEYLINE)
-        strokeRing(c, l, fsz, UiDesignSpec.FOCUS_RING_EXPAND_U * u, UiDesignSpec.FOCUS_RING_STROKE_U * u, rad + 3.4f * u, UiDesignSpec.FOCUS_RING_WHITE)
+        strokeRing(c, l, fsz, 9.5f * safeU, 10f * safeU, rad + 8f * safeU, rgb or 0x26000000)
+        strokeRing(c, l, fsz, 5.6f * safeU, 4.4f * safeU, rad + 4.8f * safeU, rgb or 0x59000000)
+        strokeRing(c, l, fsz, UiDesignSpec.FOCUS_KEYLINE_EXPAND_U * safeU, UiDesignSpec.FOCUS_KEYLINE_STROKE_U * safeU, rad + 1.0f * safeU, UiDesignSpec.FOCUS_INNER_KEYLINE)
+        strokeRing(c, l, fsz, UiDesignSpec.FOCUS_RING_EXPAND_U * safeU, UiDesignSpec.FOCUS_RING_STROKE_U * safeU, rad + 3.4f * safeU, UiDesignSpec.FOCUS_RING_WHITE)
         bmp.prepareToDraw()
         haloPadPx = pad.toFloat()
         haloCache[cacheKey] = bmp
-        return haloSlot.put(bmp, rgb, sz, 0, u)
+        return haloSlot.put(bmp, rgb, sz, 0, safeU)
     }
 
     fun chevronBadge(isRight: Boolean, u: Float): Bitmap {
@@ -174,62 +188,43 @@ internal class HomeSurfaceCache(private val tfMedium: Typeface) {
         val existing = if (isRight) chevronRightBmp else chevronLeftBmp
         if (existing != null && !existing.isRecycled) return existing
         val sz = (36f * u).roundToInt().coerceAtLeast(16)
-        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val f = sz.toFloat()
+        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888); val c = Canvas(bmp); val f = sz.toFloat()
         drawGlassCapsule(c, 1f * u, 1f * u, f - 1f * u, f - 1f * u, 0xD4141D2C.toInt(), UiDesignSpec.CHEVRON_BADGE_BG, 1.2f * u, u, false)
-        strokePaint.strokeWidth = 2.8f * u
-        strokePaint.strokeCap = Paint.Cap.ROUND
-        strokePaint.strokeJoin = Paint.Join.ROUND
-        strokePaint.color = UiDesignSpec.CHEVRON_STROKE
+        strokePaint.strokeWidth = 2.8f * u; strokePaint.strokeCap = Paint.Cap.ROUND
+        strokePaint.strokeJoin = Paint.Join.ROUND; strokePaint.color = UiDesignSpec.CHEVRON_STROKE
         val dir = if (isRight) 1f else -1f
-        val cx = f * 0.5f + 0.8f * u * dir
-        val cy = f * 0.5f
-        val dx = 4.6f * u * dir
-        val dy = 7.4f * u
-        c.drawLine(cx - dx, cy - dy, cx + dx, cy, strokePaint)
-        c.drawLine(cx + dx, cy, cx - dx, cy + dy, strokePaint)
+        val cx = f * 0.5f + 0.8f * u * dir; val cy = f * 0.5f; val dx = 4.6f * u * dir; val dy = 7.4f * u
+        c.drawLine(cx - dx, cy - dy, cx + dx, cy, strokePaint); c.drawLine(cx + dx, cy, cx - dx, cy + dy, strokePaint)
         bmp.prepareToDraw()
         if (isRight) chevronRightBmp = bmp else chevronLeftBmp = bmp
         return bmp
     }
 
     fun clockScrim(spec: UiDesignSpec.ClockScrimSpec, u: Float): Bitmap {
-        val bw = (spec.width * 0.5f).roundToInt().coerceAtLeast(16)
-        val bh = (spec.height * 0.5f).roundToInt().coerceAtLeast(16)
+        val bw = (spec.width * 0.5f).roundToInt().coerceAtLeast(16); val bh = (spec.height * 0.5f).roundToInt().coerceAtLeast(16)
         val cxKey = (spec.cx * 0.5f).roundToInt()
         clockScrimSlot.get(bw, bh, cxKey, u)?.let { return it }
-        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val sx = bw / spec.width.coerceAtLeast(1f)
-        val sy = bh / spec.height.coerceAtLeast(1f)
-        c.save()
-        c.translate(spec.cx * sx, spec.cy * sy)
+        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888); val c = Canvas(bmp)
+        val sx = bw / spec.width.coerceAtLeast(1f); val sy = bh / spec.height.coerceAtLeast(1f)
+        c.save(); c.translate(spec.cx * sx, spec.cy * sy)
         c.scale(1f, ((spec.ry * sy) / (spec.rx * sx).coerceAtLeast(1f)).coerceAtLeast(0.1f))
         fillPaint.alpha = 255
         fillPaint.shader = RadialGradient(0f, 0f, (spec.rx * sx).coerceAtLeast(1f), CLOCK_SCRIM_COLORS, CLOCK_SCRIM_STOPS, Shader.TileMode.CLAMP)
         c.drawCircle(0f, 0f, (spec.rx * sx).coerceAtLeast(1f), fillPaint)
-        fillPaint.shader = null
-        c.restore()
-        bmp.prepareToDraw()
+        fillPaint.shader = null; c.restore(); bmp.prepareToDraw()
         return clockScrimSlot.put(bmp, bw, bh, cxKey, u)
     }
 
     fun allAppsTile(focused: Boolean): Bitmap {
         val existing = if (focused) allAppsFocusBmp else allAppsIdleBmp
         if (existing != null && !existing.isRecycled) return existing
-        val sz = 192
-        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val f = sz.toFloat()
+        val sz = 192; val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888); val c = Canvas(bmp); val f = sz.toFloat()
         drawObsidianRect(
             c, 1.5f, 1.5f, f - 1.5f, f - 1.5f, f * 0.23f,
             if (focused) 0xFF2B3C54.toInt() else 0xFF1D2838.toInt(),
             if (focused) 0xFF1A2535.toInt() else 0xFF111822.toInt(), 2.2f, 1f, focused = false
         )
-        val cell = f * 0.145f
-        val gap = f * 0.115f
-        val sx = (f - (cell * 3f + gap * 2f)) * 0.5f + cell * 0.5f
+        val cell = f * 0.145f; val gap = f * 0.115f; val sx = (f - (cell * 3f + gap * 2f)) * 0.5f + cell * 0.5f
         fillPaint.color = if (focused) 0xFFFFFFFF.toInt() else 0xE2FFFFFF.toInt()
         for (r in 0..2) for (col in 0..2) c.drawCircle(sx + col * (cell + gap), sx + r * (cell + gap), cell * 0.5f, fillPaint)
         bmp.prepareToDraw()
@@ -238,25 +233,16 @@ internal class HomeSurfaceCache(private val tfMedium: Typeface) {
     }
 
     fun topButtonFocusHalo(wPx: Int, hPx: Int, u: Float): Bitmap {
-        val w = wPx.coerceAtLeast(1)
-        val h = hPx.coerceAtLeast(1)
+        val w = wPx.coerceAtLeast(1); val h = hPx.coerceAtLeast(1)
         topHaloSlot.get(w, h, 0, u)?.let { return it }
         val pad = ceil(9f * u).toInt().coerceAtLeast(4)
-        val bmp = Bitmap.createBitmap(w + pad * 2, h + pad * 2, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val minHalf = minOf(w, h) * 0.5f
-        val rad = minHalf + 2.5f * u
-        strokePaint.strokeWidth = 6f * u
-        strokePaint.color = 0x42FFFFFF
-        tmpRect.set(pad - 2.6f * u, pad - 2.6f * u, pad + w + 2.6f * u, pad + h + 2.6f * u)
-        c.drawRoundRect(tmpRect, rad, rad, strokePaint)
-        strokePaint.strokeWidth = 2.4f * u
-        strokePaint.color = UiDesignSpec.FOCUS_INNER_KEYLINE
-        tmpRect.set(pad - 1.2f * u, pad - 1.2f * u, pad + w + 1.2f * u, pad + h + 1.2f * u)
-        c.drawRoundRect(tmpRect, minHalf + 1.2f * u, minHalf + 1.2f * u, strokePaint)
-        strokePaint.alpha = 255
-        bmp.prepareToDraw()
-        topHaloPadPx = pad.toFloat()
+        val bmp = Bitmap.createBitmap(w + pad * 2, h + pad * 2, Bitmap.Config.ARGB_8888); val c = Canvas(bmp)
+        val minHalf = minOf(w, h) * 0.5f; val rad = minHalf + 2.5f * u
+        strokePaint.strokeWidth = 6f * u; strokePaint.color = 0x42FFFFFF
+        tmpRect.set(pad - 2.6f * u, pad - 2.6f * u, pad + w + 2.6f * u, pad + h + 2.6f * u); c.drawRoundRect(tmpRect, rad, rad, strokePaint)
+        strokePaint.strokeWidth = 2.4f * u; strokePaint.color = UiDesignSpec.FOCUS_INNER_KEYLINE
+        tmpRect.set(pad - 1.2f * u, pad - 1.2f * u, pad + w + 1.2f * u, pad + h + 1.2f * u); c.drawRoundRect(tmpRect, minHalf + 1.2f * u, minHalf + 1.2f * u, strokePaint)
+        strokePaint.alpha = 255; bmp.prepareToDraw(); topHaloPadPx = pad.toFloat()
         return topHaloSlot.put(bmp, w, h, 0, u)
     }
 
@@ -277,18 +263,19 @@ internal class HomeSurfaceCache(private val tfMedium: Typeface) {
         }
     }
 
-    fun titlePill(title: String, accentRgb: Int, isPinned: Boolean, hPx: Int, u: Float, maxWPx: Int = Int.MAX_VALUE): Bitmap {
-        val h = hPx.coerceAtLeast(1)
-        val capW = maxWPx.coerceAtLeast(h)
+    fun titlePill(title: String, accentRgb: Int, isPinned: Boolean, hPx: Int, u: Float, maxWPx: Int = MAX_MICRO_PILL_W): Bitmap {
+        val safeU = if (u.isFinite() && u > 0f) u else 1f
+        val h = hPx.coerceIn(1, MAX_MICRO_PILL_W)
+        val capW = maxWPx.coerceIn(h, MAX_MICRO_PILL_W)
         val rgb = accentRgb and 0x00FFFFFF
         val pinFlag = if (isPinned) 1 else 0
-        if (titlePillH != h || titlePillU != u || titlePillMaxW != capW) {
-            titlePills.clear(); lastTitleSlot.clear(); titlePillH = h; titlePillU = u; titlePillMaxW = capW
+        if (titlePillH != h || titlePillU != safeU || titlePillMaxW != capW) {
+            titlePills.clear(); lastTitleSlot.clear(); titlePillH = h; titlePillU = safeU; titlePillMaxW = capW
         }
-        lastTitleSlot.get(rgb, h, pinFlag, u, title)?.let { return it }
+        lastTitleSlot.get(rgb, h, pinFlag, safeU, title)?.let { return it }
         val key = "$title|$rgb|$pinFlag"
-        val bmp = titlePills[key]?.takeIf { !it.isRecycled } ?: bakeTitlePill(title, rgb, isPinned, h, u, capW).also { titlePills[key] = it }
-        return lastTitleSlot.put(bmp, rgb, h, pinFlag, u, title)
+        val bmp = titlePills[key]?.takeIf { !it.isRecycled } ?: bakeTitlePill(title, rgb, isPinned, h, safeU, capW).also { titlePills[key] = it }
+        return lastTitleSlot.put(bmp, rgb, h, pinFlag, safeU, title)
     }
 
     fun tooltipPill(text: String, hPx: Int, u: Float, maxWPx: Int = MAX_MICRO_PILL_W): Bitmap =
@@ -368,11 +355,11 @@ internal class HomeSurfaceCache(private val tfMedium: Typeface) {
 
     fun evictPanels(keepDock: Boolean) {
         clearGridShaders()
-        if (!keepDock) dockSlot.clear()
+        if (!keepDock) clearDockShaders()
     }
 
     fun release() {
-        dockSlot.clear(); clearGridShaders(); haloSlot.clear(); haloCache.clear(); haloCacheU = 0f
+        clearDockShaders(); clearGridShaders(); haloSlot.clear(); haloCache.clear(); haloCacheU = 0f
         clockScrimSlot.clear(); topHaloSlot.clear()
         wifiSlot.clear(); weatherSlot.clear(); sleepSlot.clear(); tooltipSlot.clear(); hintSlot.clear()
         lastTitleSlot.clear(); npCardSlot.clear(); bannerSlot.clear()
@@ -382,6 +369,10 @@ internal class HomeSurfaceCache(private val tfMedium: Typeface) {
         mediaBtnBitmaps.fill(null); mediaBtnSize = 0; mediaBtnU = 0f
         wifiStatusRef = null; wifiVisualKey = null
         titlePills.clear(); titlePillH = 0; titlePillU = 0f; titlePillMaxW = 0
+    }
+
+    private fun clearDockShaders() {
+        dockFillShader = null; dockGlintShader = null; dockRimShader = null; dockShaderL = Float.NaN
     }
 
     private fun clearGridShaders() {
@@ -494,27 +485,23 @@ internal class HomeSurfaceCache(private val tfMedium: Typeface) {
     }
 
     private fun bakeTitlePill(title: String, accentRgb: Int, isPinned: Boolean, h: Int, u: Float, maxW: Int): Bitmap {
-        textPaint.typeface = tfMedium
-        textPaint.textSize = 24f * u
-        textPaint.fontFeatureSettings = null
-        textPaint.textAlign = Paint.Align.LEFT
-        val markerSpace = 18f * u
-        val padH = 22f * u
-        val chromeW = padH * 2f + markerSpace
-        val drawTitle = if (maxW < Int.MAX_VALUE && chromeW + textPaint.measureText(title) > maxW) {
-            UiVectorIcons.ellipsize(title, textPaint, (maxW - chromeW).coerceAtLeast(24f * u))
-        } else title
-        val w = (chromeW + textPaint.measureText(drawTitle)).roundToInt().coerceIn(h, maxW.coerceAtLeast(h))
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        drawGlassCapsule(c, 0.8f * u, 0.8f * u, w - 0.8f * u, h - 0.8f * u, UiDesignSpec.TITLE_PILL_TOP, UiDesignSpec.TITLE_PILL_BOT, 1.3f * u, u, false)
-        val cy = h * 0.5f
-        val mCx = padH + 5f * u
-        if (isPinned) UiVectorIcons.drawStar(c, mCx, cy, 6.2f * u, UiDesignSpec.AMBIENT_PIN_GOLD, fillPaint, tmpPath)
-        else { fillPaint.color = accentRgb or 0xFF000000.toInt(); c.drawCircle(mCx, cy, 4.2f * u, fillPaint) }
-        textPaint.color = UiDesignSpec.TITLE_PILL_TEXT
-        textPaint.getFontMetrics(tmpFm)
-        c.drawText(drawTitle, padH + markerSpace, cy - (tmpFm.ascent + tmpFm.descent) * 0.5f, textPaint)
+        val safeH = h.coerceIn(1, MAX_MICRO_PILL_W)
+        textPaint.typeface = tfMedium; textPaint.textSize = 24f * u
+        textPaint.fontFeatureSettings = null; textPaint.textAlign = Paint.Align.LEFT
+        val markerSpace = 18f * u; val padH = 22f * u; val chromeW = padH * 2f + markerSpace
+        val fitted = computeTitlePillLayout(title, textPaint, safeH, u, maxW)
+        val drawTitle = fitted.text; val w = fitted.widthPx
+        val bmp = Bitmap.createBitmap(w, safeH, Bitmap.Config.ARGB_8888); val c = Canvas(bmp)
+        drawGlassCapsule(c, 0.8f * u, 0.8f * u, w - 0.8f * u, safeH - 0.8f * u, UiDesignSpec.TITLE_PILL_TOP, UiDesignSpec.TITLE_PILL_BOT, 1.3f * u, u, false)
+        val cy = safeH * 0.5f
+        val mCx = if (drawTitle.isEmpty() && w < chromeW) w * 0.5f else (padH + 5f * u).coerceAtMost(w * 0.5f)
+        val mR = minOf(if (isPinned) 6.2f * u else 4.2f * u, minOf(w, safeH) * 0.32f)
+        if (isPinned) UiVectorIcons.drawStar(c, mCx, cy, mR, UiDesignSpec.AMBIENT_PIN_GOLD, fillPaint, tmpPath)
+        else { fillPaint.color = accentRgb or 0xFF000000.toInt(); c.drawCircle(mCx, cy, mR, fillPaint) }
+        if (drawTitle.isNotEmpty()) {
+            textPaint.color = UiDesignSpec.TITLE_PILL_TEXT; textPaint.getFontMetrics(tmpFm)
+            c.drawText(drawTitle, padH + markerSpace, cy - (tmpFm.ascent + tmpFm.descent) * 0.5f, textPaint)
+        }
         bmp.prepareToDraw()
         return bmp
     }

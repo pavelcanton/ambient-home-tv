@@ -50,6 +50,27 @@ object HomeLogicTest {
                 "BUG-074" -> testCc7Bug074TogglePinnedPackageSsot()
                 "SEC-037" -> testCc7Sec037UnicodeBidiSanitizationAndBootTrigger()
                 "SEC-039" -> testCc7Sec039CustomShortcutsLanOnlyBroadcast()
+                "BUG-052" -> testCc7R2Bug052DecodeBootNoBasePackageLeak()
+                "BUG-128" -> testCc7R2Bug128LayoutCapAfterSelfAndHiddenFilter()
+                "BUG-130" -> testCc7R2Bug130SanitizeTextUnicodeLeadingSpaces()
+                "BUG-131" -> testCc7R2Bug131BackupEncodeNormalizationRoundTrip()
+                "BUG-004" -> testCc7R2Bug004MergeRestoredStateStampsBootId()
+                "BUG-060" -> testCc7R2Bug060RemoteEventHdmiWakeSignal()
+                "UX-QW-03" -> testCc7R2UxQw03BackupDiffStatesAndWarnings()
+                "UX-QW-04" -> testCc7R2UxQw04LocalizedBackupLabels()
+                "PROTO-001" -> testCc7R2Proto001AndBug055ProtectedPackagesAndUid()
+                "BUG-055" -> testCc7R2Proto001AndBug055ProtectedPackagesAndUid()
+                "SEC-044" -> testCc7R2Sec044WallpaperFilenameRejectsKelvinSign()
+                "PROTO-014" -> testCc7R2Proto014HttpHostRejectsNonCanonicalIpv4AndNumericTld()
+                "MATH-008" -> testCc7R2Math008Rfc1123LongYearClamp()
+                "PROTO-017" -> testCc7R2Proto017TransferEncodingTokenGrammar()
+                "SEC-007" -> testCc7R2Sec007BridgeResolverAncestorSymlinkAndJunction()
+                "FEAT-QW-02" -> testCc7R2FeatQw02RemoteConfigAppearanceAndNightDim()
+                "BUG-062" -> testCc7R2Bug062ManifestLegacyExternalStorage()
+                "LEGAL-002" -> testCc7R2Legal002ThirdPartyNoticesWikimediaAndWallpapers()
+                "LEGAL-003" -> testCc7R2Legal003ThirdPartyNoticesOpenMeteo()
+                "CC7P42_UX_QW_01" -> testCc7P42UxQw01AppOrderingMoveToStart()
+                "CC7P42_PROTO_011" -> testCc7P42Proto011IcoFullPngValidationAndBitDepth()
                 else -> {
                     System.err.println("Unknown --only ID for HomeLogicTest: $onlyId")
                     System.exit(2)
@@ -87,6 +108,26 @@ object HomeLogicTest {
         testCc7Bug074TogglePinnedPackageSsot()
         testCc7Sec037UnicodeBidiSanitizationAndBootTrigger()
         testCc7Sec039CustomShortcutsLanOnlyBroadcast()
+        testCc7R2Bug052DecodeBootNoBasePackageLeak()
+        testCc7R2Bug128LayoutCapAfterSelfAndHiddenFilter()
+        testCc7R2Bug130SanitizeTextUnicodeLeadingSpaces()
+        testCc7R2Bug131BackupEncodeNormalizationRoundTrip()
+        testCc7R2Bug004MergeRestoredStateStampsBootId()
+        testCc7R2Bug060RemoteEventHdmiWakeSignal()
+        testCc7R2UxQw03BackupDiffStatesAndWarnings()
+        testCc7R2UxQw04LocalizedBackupLabels()
+        testCc7R2Proto001AndBug055ProtectedPackagesAndUid()
+        testCc7R2Sec044WallpaperFilenameRejectsKelvinSign()
+        testCc7R2Proto014HttpHostRejectsNonCanonicalIpv4AndNumericTld()
+        testCc7R2Math008Rfc1123LongYearClamp()
+        testCc7R2Proto017TransferEncodingTokenGrammar()
+        testCc7R2Sec007BridgeResolverAncestorSymlinkAndJunction()
+        testCc7R2FeatQw02RemoteConfigAppearanceAndNightDim()
+        testCc7R2Bug062ManifestLegacyExternalStorage()
+        testCc7R2Legal002ThirdPartyNoticesWikimediaAndWallpapers()
+        testCc7R2Legal003ThirdPartyNoticesOpenMeteo()
+        testCc7P42UxQw01AppOrderingMoveToStart()
+        testCc7P42Proto011IcoFullPngValidationAndBitDepth()
 
         println("HomeLogicTest: passed=$passed failed=$failed")
         if (failed > 0) {
@@ -1859,5 +1900,767 @@ object HomeLogicTest {
         checkEq("[SEC-039] deriveSubnetBroadcast 10.1.2.3 -> 10.1.2.255", "10.1.2.255", CustomShortcuts.deriveSubnetBroadcast("10.1.2.3"))
         checkEq("[SEC-039] deriveSubnetBroadcast 172.20.5.9 -> 172.20.5.255", "172.20.5.255", CustomShortcuts.deriveSubnetBroadcast("172.20.5.9"))
         checkEq("[SEC-039] deriveSubnetBroadcast 169.254.4.5 -> 169.254.4.255", "169.254.4.255", CustomShortcuts.deriveSubnetBroadcast("169.254.4.5"))
+    }
+
+    private fun resolveRepoFile(relFromLauncher: String, relFromRepo: String = "launcher/$relFromLauncher"): File? =
+        listOf(File(relFromLauncher), File(relFromRepo), File("../$relFromRepo")).firstOrNull { it.isFile }
+
+    private fun testCc7R2Bug052DecodeBootNoBasePackageLeak() {
+        val base = LauncherState(
+            features = FeatureState(
+                bootAutoLaunch = BootAutoLaunchConfig(
+                    enabled = false,
+                    packageName = "org.smarttube.stable",
+                    lastHandledBootId = "boot-1"
+                )
+            )
+        )
+        val badValues = listOf<Any?>(
+            null,
+            12345,
+            true,
+            listOf("org.smarttube.stable"),
+            mapOf("pkg" to "org.smarttube.stable"),
+            "",
+            "   ",
+            "not valid!!",
+            "../evil",
+            "COM.WILL.AMBIENTHOME"
+        )
+        for (bad in badValues) {
+            val root = mapOf(
+                "schemaVersion" to 3,
+                "bootAutoLaunch" to mapOf("enabled" to true, "packageName" to bad)
+            )
+            val dec = BackupSchemaCodec.decodeParsed(root, base)
+            check("[BUG-052] decodeParsed non-null for bad boot pkg=$bad", dec != null)
+            checkEq("[BUG-052] present bad boot pkg=$bad clears packageName", "", dec?.features?.bootAutoLaunch?.packageName)
+            checkEq("[BUG-052] present bad boot pkg=$bad forces enabled=false", false, dec?.features?.bootAutoLaunch?.enabled)
+        }
+
+        // Omitted packageName MUST re-validate dirty base.packageName
+        for (dirtyPkg in listOf("COM.WILL.AMBIENTHOME", "not valid!!", "", "  ")) {
+            val dirtyBase = LauncherState(
+                features = FeatureState(bootAutoLaunch = BootAutoLaunchConfig(false, dirtyPkg, "boot-1"))
+            )
+            val decDirty = BackupSchemaCodec.decodeParsed(
+                mapOf("schemaVersion" to 3, "bootAutoLaunch" to mapOf("enabled" to true)),
+                dirtyBase
+            )
+            checkEq("[BUG-052] omitted pkg with dirty base '$dirtyPkg' clears packageName", "", decDirty?.features?.bootAutoLaunch?.packageName)
+            checkEq("[BUG-052] omitted pkg with dirty base '$dirtyPkg' forces enabled=false", false, decDirty?.features?.bootAutoLaunch?.enabled)
+        }
+
+        // Valid omitted packageName with clean base still enables properly
+        val okOmitted = BackupSchemaCodec.decodeParsed(
+            mapOf("schemaVersion" to 3, "bootAutoLaunch" to mapOf("enabled" to true)),
+            base
+        )
+        checkEq("[BUG-052] omitted pkg with clean base preserves org.smarttube.stable", "org.smarttube.stable", okOmitted?.features?.bootAutoLaunch?.packageName)
+        checkEq("[BUG-052] omitted pkg with clean base enables cleanly", true, okOmitted?.features?.bootAutoLaunch?.enabled)
+    }
+
+    private fun testCc7R2Bug128LayoutCapAfterSelfAndHiddenFilter() {
+        val valid512 = (1..512).map { "com.app.p$it" }
+        val prefixed = listOf("com.will.ambienthome", "COM.WILL.AMBIENTHOME", "com.hidden.h1") + valid512
+        val hiddenRaw = listOf("com.will.ambienthome", "com.hidden.h1") + (1..511).map { "com.hidden.x$it" }
+        val root = mapOf(
+            "schemaVersion" to 3,
+            "layout" to mapOf(
+                "pinnedPackages" to prefixed,
+                "dockOrder" to prefixed,
+                "hiddenPackages" to hiddenRaw
+            )
+        )
+        val dec = BackupSchemaCodec.decodeParsed(root, LauncherState())
+        check("[BUG-128] decodeParsed succeeds on 512 valid packages preceded by SELF/hidden", dec != null)
+        checkEq("[BUG-128] decodeLayout retains all 512 valid pinned packages (including p512)", 512, dec?.layout?.pinnedPackages?.size)
+        checkEq("[BUG-128] decodeLayout retains com.app.p512 in pinnedPackages", "com.app.p512", dec?.layout?.pinnedPackages?.lastOrNull())
+        checkEq("[BUG-128] decodeLayout retains all 512 valid dockOrder packages", 512, dec?.layout?.dockOrder?.size)
+        checkEq("[BUG-128] decodeLayout retains com.app.p512 in dockOrder", "com.app.p512", dec?.layout?.dockOrder?.lastOrNull())
+        checkEq("[BUG-128] decodeLayout retains 512 valid hiddenPackages after SELF strip", 512, dec?.layout?.hiddenPackages?.size)
+
+        val unmerged = LauncherState(
+            layout = AppsLayoutState(
+                dockOrder = prefixed,
+                pinnedPackages = prefixed,
+                hiddenPackages = setOf("com.will.ambienthome", "com.hidden.h1")
+            )
+        )
+        val merged = BackupSchemaCodec.mergeRestoredState(unmerged, LauncherState())
+        checkEq("[BUG-128] mergeRestoredState retains all 512 valid pinnedPackages", 512, merged.layout.pinnedPackages.size)
+        checkEq("[BUG-128] mergeRestoredState retains all 512 valid dockOrder packages", 512, merged.layout.dockOrder.size)
+    }
+
+    private fun testCc7R2Bug130SanitizeTextUnicodeLeadingSpaces() {
+        checkEq("[BUG-130] 300 ideographic spaces + Moscow preserved", "Moscow", sanitizeAndTruncateText("\u3000".repeat(300) + "Moscow", 64))
+        checkEq("[BUG-130] 250 ideographic spaces + 60 As not truncated", "A".repeat(60), sanitizeAndTruncateText("\u3000".repeat(250) + "A".repeat(60), 64))
+        checkEq("[BUG-130] 160 EM spaces + DeskPC preserved", "DeskPC", sanitizeAndTruncateText("\u2003".repeat(160) + "DeskPC", 32))
+        checkEq("[BUG-130] mixed ASCII + NBSP + ideographic spaces trimmed symmetrically", "Кинозал", sanitizeAndTruncateText(" \u00A0\u2003\u3000".repeat(80) + "Кинозал\u3000", 32))
+        val t0 = System.nanoTime()
+        val hugePad = sanitizeAndTruncateText("\u3000".repeat(50_000) + "Tail", 32)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        check("[BUG-130] bounded scan ceiling on 50k Unicode spaces completes in <25ms (got ${elapsedMs}ms, len=${hugePad.length})", elapsedMs < 25L && hugePad.length <= 32)
+    }
+
+    private fun testCc7R2Bug131BackupEncodeNormalizationRoundTrip() {
+        val dirtySamples = listOf(
+            LauncherState(
+                appearance = AppearanceState(wallpaperIntervalMin = -99, dimPercent = 999, ambientTimeoutMin = 9999),
+                layout = AppsLayoutState(
+                    dockOrder = listOf("com.will.ambienthome", "bad pkg!", "com.good.one", "com.hidden.two"),
+                    pinnedPackages = listOf("COM.WILL.AMBIENTHOME", "com.good.one", "../evil"),
+                    hiddenPackages = setOf("com.will.ambienthome", "com.hidden.two", "123.bad")
+                ),
+                features = FeatureState(
+                    night = NightConfig(NightMode.ON, startHour = 99, endHour = -4, nightDimPercent = 5),
+                    weather = WeatherConfig("\u202E\u0007", 55.75, 37.61),
+                    bootAutoLaunch = BootAutoLaunchConfig(true, "COM.WILL.AMBIENTHOME", "boot-x"),
+                    wol = WolTarget("\u202E\u0000", "NOT-A-MAC", "8.8.8.8"),
+                    webRemote = WebRemoteConfig(true, 80, "123456")
+                )
+            ),
+            LauncherState(
+                features = FeatureState(
+                    bootAutoLaunch = BootAutoLaunchConfig(true, "invalid_no_dot", ""),
+                    wol = WolTarget("   ", "00:00:00:00:00:00", "127.0.0.1")
+                )
+            )
+        )
+        for ((idx, dirty) in dirtySamples.withIndex()) {
+            val encoded = BackupSchemaCodec.encode(dirty)
+            val parsed = MiniJson.parseObject(encoded)
+            check("[BUG-131] sample #$idx encode produces valid JSON object", parsed != null)
+            if (parsed != null) {
+                val dec = BackupSchemaCodec.decodeParsed(parsed, LauncherState())
+                val warns = BackupSchemaCodec.collectImportWarningsParsed(parsed)
+                check("[BUG-131] sample #$idx decodeParsed(encode(dirty)) != null", dec != null)
+                checkEq("[BUG-131] sample #$idx collectImportWarningsParsed(encode(dirty)) == empty", emptyList<String>(), warns)
+            }
+        }
+    }
+
+    private fun testCc7R2Bug004MergeRestoredStateStampsBootId() {
+        val merge3 = BackupSchemaCodec::class.java.declaredMethods.firstOrNull {
+            it.name == "mergeRestoredState" && it.parameterCount == 3
+        }?.apply { isAccessible = true }
+        check("[BUG-004] BackupSchemaCodec exposes 3-arg mergeRestoredState(restored, cur, currentBootId)", merge3 != null)
+        if (merge3 == null) return
+
+        val curDisabled = LauncherState(
+            features = FeatureState(bootAutoLaunch = BootAutoLaunchConfig(enabled = false, packageName = "", lastHandledBootId = ""))
+        )
+        val restoredEnabled = LauncherState(
+            features = FeatureState(bootAutoLaunch = BootAutoLaunchConfig(enabled = true, packageName = "org.smarttube.stable", lastHandledBootId = ""))
+        )
+        val merged1 = merge3.invoke(BackupSchemaCodec, restoredEnabled, curDisabled, "550e8400-e29b-41d4-a716-446655440000\n") as LauncherState
+        checkEq("[BUG-004] enabling bootAutoLaunch stamps sanitized current boot_id", "550e8400-e29b-41d4-a716-446655440000", merged1.features.bootAutoLaunch.lastHandledBootId)
+        checkEq("[BUG-004] stamped bootAutoLaunch does NOT hijack current boot", false,
+            BootAutoLaunch.shouldTrigger("550e8400-e29b-41d4-a716-446655440000", merged1.features.bootAutoLaunch))
+        checkEq("[BUG-004] stamped bootAutoLaunch DOES trigger on next actual reboot", true,
+            BootAutoLaunch.shouldTrigger("660e8400-e29b-41d4-a716-446655440001", merged1.features.bootAutoLaunch))
+
+        // Changing target package while already enabled ALSO stamps current boot_id
+        val curOtherPkg = LauncherState(
+            features = FeatureState(bootAutoLaunch = BootAutoLaunchConfig(enabled = true, packageName = "com.old.player", lastHandledBootId = "old-boot-0"))
+        )
+        val merged2 = merge3.invoke(BackupSchemaCodec, restoredEnabled, curOtherPkg, "boot-current-9") as LauncherState
+        checkEq("[BUG-004] changing target package stamps current boot_id", "boot-current-9", merged2.features.bootAutoLaunch.lastHandledBootId)
+
+        // Keeping bootAutoLaunch disabled preserves cur.lastHandledBootId
+        val restoredDisabled = LauncherState(
+            features = FeatureState(bootAutoLaunch = BootAutoLaunchConfig(enabled = false, packageName = "org.smarttube.stable"))
+        )
+        val curWithBoot = curDisabled.copy(features = curDisabled.features.copy(bootAutoLaunch = BootAutoLaunchConfig(false, "", "prev-boot-7")))
+        val merged3 = merge3.invoke(BackupSchemaCodec, restoredDisabled, curWithBoot, "boot-current-9") as LauncherState
+        checkEq("[BUG-004] disabled bootAutoLaunch preserves cur.lastHandledBootId", "prev-boot-7", merged3.features.bootAutoLaunch.lastHandledBootId)
+    }
+
+    private fun testCc7R2Bug060RemoteEventHdmiWakeSignal() {
+        checkEq("[BUG-060] RemoteEvent preserves exact 6 enum constants for exhaustive when compatibility", 6, RemoteEvent.entries.size)
+        val comp = RemoteEvent.Companion
+        val markM = comp::class.java.declaredMethods.firstOrNull { it.name == "markHdmiWakeEvent" && it.parameterCount == 0 }?.apply { isAccessible = true }
+        val consumeM = comp::class.java.declaredMethods.firstOrNull { it.name == "consumePendingHdmiWake" && it.parameterCount == 0 }?.apply { isAccessible = true }
+        val hasM = comp::class.java.declaredMethods.firstOrNull { it.name == "hasPendingHdmiWake" && it.parameterCount == 0 }?.apply { isAccessible = true }
+        check("[BUG-060] RemoteEvent.Companion exposes markHdmiWakeEvent/consumePendingHdmiWake/hasPendingHdmiWake",
+            markM != null && consumeM != null && hasM != null)
+        if (markM == null || consumeM == null || hasM == null) return
+
+        consumeM.invoke(comp) // reset
+        checkEq("[BUG-060] initially hasPendingHdmiWake == false", false, hasM.invoke(comp))
+        val ev = markM.invoke(comp)
+        checkEq("[BUG-060] markHdmiWakeEvent returns RemoteEvent.STATE_CHANGED", RemoteEvent.STATE_CHANGED, ev)
+        checkEq("[BUG-060] after markHdmiWakeEvent hasPendingHdmiWake == true", true, hasM.invoke(comp))
+        checkEq("[BUG-060] first consumePendingHdmiWake == true", true, consumeM.invoke(comp))
+        checkEq("[BUG-060] second consumePendingHdmiWake == false (single-consume atomic latch)", false, consumeM.invoke(comp))
+    }
+
+    private fun testCc7R2UxQw03BackupDiffStatesAndWarnings() {
+        val diffM = BackupSchemaCodec::class.java.declaredMethods.firstOrNull {
+            it.name == "diffStates" && it.parameterCount == 3
+        }?.apply { isAccessible = true }
+        check("[UX-QW-03] BackupSchemaCodec exposes diffStates(current, candidate, skippedWarnings)", diffM != null)
+        if (diffM == null) return
+
+        val secretPin = "739184"
+        val cur = LauncherState(
+            appearance = AppearanceState(homeMode = HomeMode.DOCK, dimPercent = 22),
+            features = FeatureState(webRemote = WebRemoteConfig(enabled = true, port = 8765, pin = secretPin))
+        )
+        val sameReport = diffM.invoke(BackupSchemaCodec, cur, cur, emptyList<String>())!!
+        val hasChangesProp = sameReport::class.java.getMethod("getHasChanges")
+        checkEq("[UX-QW-03] identical states report hasChanges == false", false, hasChangesProp.invoke(sameReport))
+
+        val cand = cur.copy(
+            appearance = cur.appearance.copy(homeMode = HomeMode.GRID, dimPercent = 50),
+            features = cur.features.copy(webRemote = WebRemoteConfig(enabled = false, port = 9100, pin = "111222"))
+        )
+        val rep = diffM.invoke(BackupSchemaCodec, cur, cand, listOf("wol.mac"))!!
+        val changes = rep::class.java.getMethod("getChanges").invoke(rep) as List<*>
+        val warnings = rep::class.java.getMethod("getWarnings").invoke(rep) as List<*>
+        val disablesWr = rep::class.java.getMethod("getDisablesWebRemote").invoke(rep) as Boolean
+        val portChanged = rep::class.java.getMethod("getWebRemotePortChanged").invoke(rep) as Boolean
+        val formattedLines = changes.map { ch ->
+            ch!!::class.java.getMethod("formatLine").invoke(ch) as String
+        }
+        val joined = (formattedLines + warnings.map { it.toString() }).joinToString("\n")
+        checkEq("[UX-QW-03] changed state reports hasChanges == true", true, hasChangesProp.invoke(rep))
+        check("[UX-QW-03] diff contains Док -> Сетка ($formattedLines)", formattedLines.any { it.contains("Док") && it.contains("Сетка") })
+        check("[UX-QW-03] diff contains 22% -> 50% ($formattedLines)", formattedLines.any { it.contains("22%") && it.contains("50%") })
+        checkEq("[UX-QW-03] disablesWebRemote == true", true, disablesWr)
+        checkEq("[UX-QW-03] webRemotePortChanged == true", true, portChanged)
+        check("[UX-QW-03] warnings mention Web Remote disable & port & skipped MAC ($warnings)",
+            warnings.size >= 3 && joined.contains("8765") && joined.contains("9100") && joined.contains("MAC"))
+        check("[UX-QW-03] diff report NEVER leaks Web Remote PIN", !joined.contains(secretPin) && !joined.contains("111222"))
+
+        // Same-count layout reorder, same-count package swap, and homonym city coordinate changes MUST report hasChanges == true
+        val curLayout = LauncherState(
+            layout = AppsLayoutState(
+                dockOrder = listOf("com.app.alpha", "com.app.beta"),
+                pinnedPackages = listOf("com.app.one", "com.app.two"),
+                hiddenPackages = setOf("com.hide.a", "com.hide.b")
+            ),
+            features = FeatureState(weather = WeatherConfig("Springfield", 39.7817, -89.6501))
+        )
+        val reorderedDock = curLayout.copy(layout = curLayout.layout.copy(dockOrder = listOf("com.app.beta", "com.app.alpha")))
+        val repReorder = diffM.invoke(BackupSchemaCodec, curLayout, reorderedDock, emptyList<String>())!!
+        checkEq("[UX-QW-03] same-count dockOrder reorder reports hasChanges == true", true, hasChangesProp.invoke(repReorder))
+
+        val swappedSameCount = curLayout.copy(
+            layout = curLayout.layout.copy(
+                pinnedPackages = listOf("com.app.one", "com.app.three"),
+                hiddenPackages = setOf("com.hide.a", "com.hide.c")
+            )
+        )
+        val repSwap = diffM.invoke(BackupSchemaCodec, curLayout, swappedSameCount, emptyList<String>())!!
+        val swapChanges = repSwap::class.java.getMethod("getChanges").invoke(repSwap) as List<*>
+        checkEq("[UX-QW-03] same-count pinned/hidden swap reports 2 changes", 2, swapChanges.size)
+
+        val homonymCoords = curLayout.copy(features = curLayout.features.copy(weather = WeatherConfig("Springfield", 37.2090, -93.2923)))
+        val repCoords = diffM.invoke(BackupSchemaCodec, curLayout, homonymCoords, emptyList<String>())!!
+        checkEq("[UX-QW-03] homonym city coordinate change reports hasChanges == true", true, hasChangesProp.invoke(repCoords))
+    }
+
+    private fun testCc7R2UxQw04LocalizedBackupLabels() {
+        val secM = BackupSchemaCodec::class.java.declaredMethods.firstOrNull { it.name == "localizeSectionKey" && it.parameterCount == 1 }?.apply { isAccessible = true }
+        val warnM = BackupSchemaCodec::class.java.declaredMethods.firstOrNull { it.name == "localizeWarningPath" && it.parameterCount == 1 }?.apply { isAccessible = true }
+        check("[UX-QW-04] BackupSchemaCodec exposes localizeSectionKey and localizeWarningPath", secM != null && warnM != null)
+        if (secM == null || warnM == null) return
+
+        val sections = listOf("appearance", "layout", "night", "sleep", "weather", "bootAutoLaunch", "wol", "webRemote")
+        val secLabels = sections.map { k -> k to (secM.invoke(BackupSchemaCodec, k) as String) }
+        for ((k, lbl) in secLabels) {
+            check("[UX-QW-04] section '$k' localized to Cyrillic ('$lbl')", lbl != k && lbl.any { it in '\u0400'..'\u04FF' })
+        }
+        checkEq("[UX-QW-04] all 8 section labels are distinct", 8, secLabels.map { it.second }.toSet().size)
+
+        val dotPaths = listOf(
+            "appearance.homeMode", "appearance.wallpaperSource", "appearance.clockStyle",
+            "appearance.wallpaperIntervalMin", "appearance.dimPercent", "appearance.ambientTimeoutMin",
+            "appearance.showClock", "appearance.wallpaperLocked", "appearance.dockPinnedOnly",
+            "layout.pinnedPackages", "layout.dockOrder", "layout.hiddenPackages",
+            "night.mode", "night.startHour", "night.endHour", "night.nightDimPercent",
+            "sleep.hdmiOff",
+            "bootAutoLaunch.enabled", "bootAutoLaunch.packageName",
+            "wol.name", "wol.mac", "wol.broadcastIp",
+            "webRemote.enabled", "webRemote.port"
+        )
+        val pathLabels = dotPaths.map { p -> p to (warnM.invoke(BackupSchemaCodec, p) as String) }
+        for ((p, lbl) in pathLabels) {
+            check("[UX-QW-04] warning dot-path '$p' localized to Cyrillic ('$lbl')", lbl != p && !lbl.contains('.') && lbl.any { it in '\u0400'..'\u04FF' })
+        }
+        checkEq("[UX-QW-04] all 24 warning dot-path labels are distinct", dotPaths.size, pathLabels.map { it.second }.toSet().size)
+
+        // Wire compatibility: collectImportWarningsParsed MUST still emit raw English dot-paths
+        val wireWarnings = BackupSchemaCodec.collectImportWarningsParsed(
+            mapOf("schemaVersion" to 3, "appearance" to mapOf("homeMode" to "INVALID"), "wol" to mapOf("mac" to 123))
+        )
+        checkEq("[UX-QW-04] wire warnings stay raw English dot-paths", listOf("appearance.homeMode", "wol.mac"), wireWarnings)
+    }
+
+    private fun testCc7R2Proto001AndBug055ProtectedPackagesAndUid() {
+        val expected27 = setOf(
+            "android", "system", "com.android.systemui", "com.will.ambienthome",
+            "com.android.bluetooth", "com.android.shell",
+            "com.android.networkstack", "com.android.networkstack.tethering",
+            "com.google.android.networkstack", "com.google.android.networkstack.tethering",
+            "com.android.providers.settings", "com.android.wifi.resources",
+            "com.android.keychain", "com.android.bootfix",
+            "com.android.changeled", "com.example.changeled",
+            "com.android.inputmethod.latin", "com.android.tv.settings",
+            "com.android.settings", "com.rockchip.settings",
+            "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+            "com.android.packageinstaller", "com.google.android.packageinstaller",
+            "com.android.phone", "com.android.providers.telephony", "com.android.providers.media.module"
+        )
+        checkEq("[PROTO-001][BUG-055] expected SSOT set has 27 packages", 27, expected27.size)
+
+        val rbClass = com.will.ambienthome.data.RootBridgeClient::class.java
+        val rbInst = com.will.ambienthome.data.RootBridgeClient
+        for (pkg in expected27) {
+            checkEq("[PROTO-001][BUG-055] canForceStop('$pkg') == false", false, rbInst.canForceStop(pkg))
+            checkEq("[PROTO-001][BUG-055] canForceStop('${pkg.uppercase(Locale.ROOT)}') == false", false, rbInst.canForceStop(pkg.uppercase(Locale.ROOT)))
+            checkEq("[PROTO-001][BUG-055] sendForceStopToDir('$pkg') == forbidden_package", "forbidden_package",
+                rbInst.sendForceStopToDir(null, pkg).error)
+        }
+        checkEq("[PROTO-001] regular user package org.smarttube.stable allowed", true, rbInst.canForceStop("org.smarttube.stable"))
+
+        // Cross-file SSOT parity against tv_remote_bridge.sh FORCESTOP case list
+        val bridgeSh = resolveRepoFile("../tv-cleanup/device/tv_remote_bridge.sh", "tv-cleanup/device/tv_remote_bridge.sh")
+        check("[PROTO-001][BUG-055] tv_remote_bridge.sh located for SSOT check", bridgeSh != null)
+        if (bridgeSh != null) {
+            val shTxt = bridgeSh.readText(Charsets.UTF_8)
+            val m = Regex("""case "\${'$'}_dc_pkg_lc" in\s+([a-z0-9.|_]+)\)""").find(shTxt)
+            val daemonSet = m?.groupValues?.get(1)?.split('|')?.toSet().orEmpty()
+            checkEq("[PROTO-001][BUG-055] tv_remote_bridge.sh FORCESTOP list matches 27-package SSOT", expected27, daemonSet)
+            val propField = rbClass.declaredFields.firstOrNull { it.name == "PROTECTED_PACKAGES" }?.apply { isAccessible = true }
+            val ktSet = propField?.get(rbInst) as? Set<*>
+            checkEq("[PROTO-001][BUG-055] RootBridgeClient.PROTECTED_PACKAGES == tv_remote_bridge.sh 27-package SSOT", daemonSet, ktSet)
+        }
+
+        // Privileged UID (< 10000 per Android multi-user 100000 range) blocking
+        val uidCheckM = rbClass.declaredMethods.firstOrNull { it.name == "isAllowedForceStopPackage" && it.parameterCount == 2 }?.apply { isAccessible = true }
+        val sendUidM = rbClass.declaredMethods.firstOrNull { it.name.startsWith("sendForceStopToDir") && it.parameterCount == 3 }?.apply { isAccessible = true }
+        check("[PROTO-001] RootBridgeClient exposes UID-aware isAllowedForceStopPackage & sendForceStopToDir",
+            uidCheckM != null && sendUidM != null)
+        if (uidCheckM != null && sendUidM != null) {
+            for (privUid in intArrayOf(0, 1000, 1001, 2000, 9999, 101000)) {
+                checkEq("[PROTO-001] privileged uid=$privUid blocked by isAllowedForceStopPackage", false,
+                    uidCheckM.invoke(rbInst, "com.vendor.privservice", privUid))
+                val res = sendUidM.invoke(rbInst, null, "com.vendor.privservice", privUid) as com.will.ambienthome.data.RootBridgeClient.BridgeResult
+                checkEq("[PROTO-001] privileged uid=$privUid rejected with forbidden_package", "forbidden_package", res.error)
+            }
+            for (appUid in intArrayOf(10000, 10145, 110145)) {
+                checkEq("[PROTO-001] normal app uid=$appUid allowed", true,
+                    uidCheckM.invoke(rbInst, "org.smarttube.stable", appUid))
+            }
+        }
+    }
+
+    private fun testCc7R2Sec044WallpaperFilenameRejectsKelvinSign() {
+        checkEq("[SEC-044] reject Kelvin sign U+212A stem '\\u212A.png'", null, WebRemoteProtocol.sanitizeWallpaperFilename("\u212A.png"))
+        checkEq("[SEC-044] reject embedded Kelvin sign 'wall\\u212A.jpg'", null, WebRemoteProtocol.sanitizeWallpaperFilename("wall\u212A.jpg"))
+        checkEq("[SEC-044] reject Latin long-s U+017F 'wall\\u017F.webp'", null, WebRemoteProtocol.sanitizeWallpaperFilename("wall\u017F.webp"))
+        checkEq("[SEC-044] accept valid uppercase ASCII 'Wall_1-K.PNG'", "Wall_1-K.png", WebRemoteProtocol.sanitizeWallpaperFilename("Wall_1-K.PNG"))
+        checkEq("[SEC-044] accept valid uppercase ASCII 'PHOTO_1.JPG'", "PHOTO_1.jpg", WebRemoteProtocol.sanitizeWallpaperFilename("PHOTO_1.JPG"))
+    }
+
+    private fun testCc7R2Proto014HttpHostRejectsNonCanonicalIpv4AndNumericTld() {
+        val badHosts = listOf(
+            "0x7f.0.0.1", "127.0.0.0x1", "0x7f.1", "0x7f000001", "0X7F000001",
+            "2130706433", "0177.0.0.1", "127.0.0.01", "example.123", "sub.domain.999",
+            "127.0.0.1.", "192.168.1.50.:8765"
+        )
+        for (h in badHosts) {
+            checkEq("[PROTO-014] isValidHttpHostSyntax rejects '$h'", false, WebRemoteProtocol.isValidHttpHostSyntax(h))
+            checkEq("[PROTO-014] validateOpenUrl rejects 'http://$h/test'", null, WebRemoteProtocol.validateOpenUrl("http://$h/test").first)
+        }
+        val goodHosts = listOf("127.0.0.1", "192.168.1.50", "192.168.1.50:8765", "[::1]:8765", "localhost", "example.com", "tv.box.local.")
+        for (h in goodHosts) {
+            checkEq("[PROTO-014] isValidHttpHostSyntax accepts '$h'", true, WebRemoteProtocol.isValidHttpHostSyntax(h))
+            check("[PROTO-014] validateOpenUrl accepts 'https://$h/path'", WebRemoteProtocol.validateOpenUrl("https://$h/path").first != null)
+        }
+    }
+
+    private fun testCc7R2Math008Rfc1123LongYearClamp() {
+        val posWrapEpoch = 135_536_078_582_899_200L // previously wrapped mod 2^32 to year ~2026!
+        val negWrapEpoch = -135_536_075_872_099_200L
+        val fmtPos = WebRemoteProtocol.formatRfc1123Utc(posWrapEpoch)
+        val fmtNeg = WebRemoteProtocol.formatRfc1123Utc(negWrapEpoch)
+        val fmtMax = WebRemoteProtocol.formatRfc1123Utc(Long.MAX_VALUE)
+        val fmtMin = WebRemoteProtocol.formatRfc1123Utc(Long.MIN_VALUE)
+        check("[MATH-008] extreme positive epoch clamps to year 9999 (got '$fmtPos')", fmtPos.contains(" 9999 "))
+        check("[MATH-008] extreme negative epoch clamps to year 0000 (got '$fmtNeg')", fmtNeg.contains(" 0000 "))
+        check("[MATH-008] Long.MAX_VALUE clamps to year 9999 (got '$fmtMax')", fmtMax.contains(" 9999 "))
+        check("[MATH-008] Long.MIN_VALUE clamps to year 0000 (got '$fmtMin')", fmtMin.contains(" 0000 "))
+        checkEq("[MATH-008] Unix epoch 0 unchanged", "Thu, 01 Jan 1970 00:00:00 GMT", WebRemoteProtocol.formatRfc1123Utc(0L))
+    }
+
+    private fun testCc7R2Proto017TransferEncodingTokenGrammar() {
+        checkEq("[PROTO-017] 'bad/token, chunked' -> 400", 400, RemoteApiHelpers.classifyTransferEncoding(listOf("bad/token, chunked"), false, false))
+        checkEq("[PROTO-017] '\"gzip\", chunked' -> 400", 400, RemoteApiHelpers.classifyTransferEncoding(listOf("\"gzip\", chunked"), false, false))
+        checkEq("[PROTO-017] 'gzip=1, chunked' -> 400", 400, RemoteApiHelpers.classifyTransferEncoding(listOf("gzip=1, chunked"), false, false))
+        checkEq("[PROTO-017] 'gzip(1), chunked' -> 400", 400, RemoteApiHelpers.classifyTransferEncoding(listOf("gzip(1), chunked"), false, false))
+        checkEq("[PROTO-017] valid unsupported 'gzip, chunked' -> 501", 501, RemoteApiHelpers.classifyTransferEncoding(listOf("gzip, chunked"), false, false))
+        checkEq("[PROTO-017] valid 'chunked' -> 1", 1, RemoteApiHelpers.classifyTransferEncoding(listOf("chunked"), false, false))
+    }
+
+    private fun testCc7R2Sec007BridgeResolverAncestorSymlinkAndJunction() {
+        val tmpRoot = java.nio.file.Files.createTempDirectory("cc7_sec007_").toFile()
+        val prevHook = WebRemoteProtocol.isSymlinkPath
+        var junctionDir: File? = null
+        try {
+            val ancestor = File(tmpRoot, "anc").apply { mkdirs() }
+            val bridgeDir = File(ancestor, "files").apply { mkdirs() }
+
+            // 1. Symlink ancestor directory MUST cause preparePasteAck & prepareScreenshotFiles to return null
+            val ancestorPath = ancestor.toPath().toAbsolutePath().normalize()
+            WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == ancestorPath }
+            checkEq("[SEC-007] symlink ancestor rejected by preparePasteAck", null,
+                RemoteApiHelpers.preparePasteAck(bridgeDir, "paste_ack.json"))
+            checkEq("[SEC-007] symlink ancestor rejected by prepareScreenshotFiles", null,
+                RemoteApiHelpers.prepareScreenshotFiles(bridgeDir, "shot.png", "shot.err"))
+            WebRemoteProtocol.isSymlinkPath = prevHook
+
+            // 2. '..' traversal segment in dir path MUST be rejected
+            val dotDotDir = File(bridgeDir, "../files")
+            checkEq("[SEC-007] '..' segment in dir rejected by preparePasteAck", null,
+                RemoteApiHelpers.preparePasteAck(dotDotDir, "paste_ack.json"))
+
+            // 3. Windows NTFS directory junction (isDirectory && isOther, Files.isSymbolicLink == false) rejected
+            if (System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("win")) {
+                val targetDir = File(tmpRoot, "real_target").apply { mkdirs() }
+                val junc = File(tmpRoot, "junc_dir")
+                val proc = ProcessBuilder("cmd.exe", "/c", "mklink", "/J", junc.absolutePath, targetDir.absolutePath)
+                    .redirectErrorStream(true).start()
+                proc.inputStream.readBytes()
+                if (proc.waitFor() == 0 && junc.exists()) {
+                    junctionDir = junc
+                    val subUnderJunc = File(junc, "sub").apply { mkdirs() }
+                    checkEq("[SEC-007] NTFS junction dir rejected by preparePasteAck", null,
+                        RemoteApiHelpers.preparePasteAck(junc, "paste_ack.json"))
+                    checkEq("[SEC-007] child under NTFS junction ancestor rejected by preparePasteAck", null,
+                        RemoteApiHelpers.preparePasteAck(subUnderJunc, "paste_ack.json"))
+                    checkEq("[SEC-007] child under NTFS junction ancestor rejected by prepareScreenshotFiles", null,
+                        RemoteApiHelpers.prepareScreenshotFiles(subUnderJunc, "shot.png", "shot.err"))
+
+                    // Legitimate OS symlink/junction root MUST be accepted when trustedRoot is anchored at osRoot or filesDir,
+                    // including end-to-end awaitPasteAck and 1-arg readScreenshotError, while still blocking inner junctions!
+                    val prep3 = RemoteApiHelpers::class.java.declaredMethods.firstOrNull { it.name == "preparePasteAck" && it.parameterCount == 3 }?.apply { isAccessible = true }
+                    val shot4 = RemoteApiHelpers::class.java.declaredMethods.firstOrNull { it.name == "prepareScreenshotFiles" && it.parameterCount == 4 }?.apply { isAccessible = true }
+                    check("[SEC-007] preparePasteAck & prepareScreenshotFiles expose trustedRoot overloads", prep3 != null && shot4 != null)
+                    if (prep3 != null && shot4 != null) {
+                        val anchoredAtOsRoot = prep3.invoke(RemoteApiHelpers, subUnderJunc, "paste_ack.json", junc.toPath()) as? RemoteApiHelpers.PasteAckPrep
+                        val shotAtOsRoot = shot4.invoke(RemoteApiHelpers, subUnderJunc, "shot.png", "shot.err", junc.toPath()) as? RemoteApiHelpers.ScreenshotPrep
+                        check("[SEC-007] trustedRoot at OS junction root accepts child filesDir preparePasteAck", anchoredAtOsRoot != null)
+                        check("[SEC-007] trustedRoot at OS junction root accepts child filesDir prepareScreenshotFiles", shotAtOsRoot != null)
+
+                        val anchoredAtFiles = prep3.invoke(RemoteApiHelpers, subUnderJunc, "paste_ack.json", subUnderJunc.toPath()) as? RemoteApiHelpers.PasteAckPrep
+                        val shotAtFiles = shot4.invoke(RemoteApiHelpers, subUnderJunc, "shot.png", "shot.err", subUnderJunc.toPath()) as? RemoteApiHelpers.ScreenshotPrep
+                        check("[SEC-007] trustedRoot at filesDir under OS junction accepts preparePasteAck & prepareScreenshotFiles",
+                            anchoredAtFiles != null && shotAtFiles != null)
+                        if (anchoredAtFiles != null && shotAtFiles != null) {
+                            File(subUnderJunc, "paste_ack.json").writeText("""{"ok":true,"rc":0,"seq":7,"ack":"cafe1234"}""", Charsets.UTF_8)
+                            val clk1 = java.util.concurrent.atomic.AtomicLong(0L)
+                            val ackOut = RemoteApiHelpers.awaitPasteAck(
+                                anchoredAtFiles, "cafe1234", 100L, 10L, java.util.concurrent.atomic.AtomicBoolean(false), { clk1.addAndGet(25L) }, { true }
+                            )
+                            checkEq("[SEC-007] awaitPasteAck under anchored OS junction -> ACK_OK",
+                                RemoteApiHelpers.PasteAckOutcome.ACK_OK, ackOut)
+                            shotAtFiles.errFile.writeText("""{"ok":false,"error":"screencap_timeout"}""", Charsets.UTF_8)
+                            val err2 = RemoteApiHelpers::class.java.declaredMethods.firstOrNull { it.name == "readScreenshotError" && it.parameterCount == 2 }?.apply { isAccessible = true }
+                            val trVal = shotAtFiles.javaClass.declaredMethods.firstOrNull { it.name == "getTrustedRoot" }?.invoke(shotAtFiles)
+                            checkEq("[SEC-007] anchored readScreenshotError under OS junction -> screenshot_timeout",
+                                "screenshot_timeout", err2?.invoke(RemoteApiHelpers, shotAtFiles.errFile, trVal))
+
+                            // Swapping filesDir itself to symlink mid-awaitPasteAck even when trustedRoot == filesDir MUST fail!
+                            val subNorm = subUnderJunc.toPath().toAbsolutePath().normalize()
+                            WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == subNorm }
+                            val clk2 = java.util.concurrent.atomic.AtomicLong(0L)
+                            val swapOut = RemoteApiHelpers.awaitPasteAck(
+                                anchoredAtFiles, "cafe1234", 100L, 10L, java.util.concurrent.atomic.AtomicBoolean(false), { clk2.addAndGet(25L) }, { true }
+                            )
+                            WebRemoteProtocol.isSymlinkPath = prevHook
+                            checkEq("[SEC-007] filesDir swapped to symlink mid-awaitPasteAck with trustedRoot=filesDir -> ACK_FAILED",
+                                RemoteApiHelpers.PasteAckOutcome.ACK_FAILED, swapOut)
+                        }
+                    }
+                }
+            }
+
+            // 4. Swapping parent dir to symlink mid-awaitPasteAck MUST return ACK_FAILED
+            val cleanDir = File(tmpRoot, "clean_bridge").apply { mkdirs() }
+            val prep = RemoteApiHelpers.preparePasteAck(cleanDir, "paste_ack.json")
+            check("[SEC-007] clean regular dir accepted by preparePasteAck", prep != null)
+            if (prep != null) {
+                File(cleanDir, "paste_ack.json").writeText("""{"ok":true,"rc":0,"seq":1,"ack":"deadbeef"}""", Charsets.UTF_8)
+                val cleanDirNorm = cleanDir.toPath().toAbsolutePath().normalize()
+                WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == cleanDirNorm }
+                val outcome = RemoteApiHelpers.awaitPasteAck(
+                    prep, "deadbeef", 100L, 10L, java.util.concurrent.atomic.AtomicBoolean(false), { 0L }, { true }
+                )
+                WebRemoteProtocol.isSymlinkPath = prevHook
+                checkEq("[SEC-007] parent dir swapped to symlink mid-awaitPasteAck -> ACK_FAILED",
+                    RemoteApiHelpers.PasteAckOutcome.ACK_FAILED, outcome)
+            }
+
+            // 5. Unanchored 1-arg readScreenshotError(file) & readPasteAck(file) MUST reject grandparent symlink & NTFS junction!
+            val gpDir = File(tmpRoot, "gp_sym").apply { mkdirs() }
+            val innerFiles = File(gpDir, "files").apply { mkdirs() }
+            val errF = File(innerFiles, "remote_shot.err").apply { writeText("""{"ok":false,"error":"bridge_not_running"}""", Charsets.UTF_8) }
+            val ackF = File(innerFiles, "bridge_paste.ack").apply { writeText("""{"ok":true,"rc":0,"seq":9,"ack":"cafe"}""", Charsets.UTF_8) }
+            val gpNorm = gpDir.toPath().toAbsolutePath().normalize()
+            WebRemoteProtocol.isSymlinkPath = { p -> p.toAbsolutePath().normalize() == gpNorm }
+            checkEq("[SEC-007] 1-arg readScreenshotError rejects grandparent symlink", null, RemoteApiHelpers.readScreenshotError(errF))
+            checkEq("[SEC-007] 1-arg readPasteAck rejects grandparent symlink", null, RemoteApiHelpers.readPasteAck(ackF))
+            WebRemoteProtocol.isSymlinkPath = prevHook
+            if (junctionDir != null && junctionDir.exists()) {
+                val jFiles = File(junctionDir, "jfiles").apply { mkdirs() }
+                val jErr = File(jFiles, "remote_shot.err").apply { writeText("""{"ok":false,"error":"bridge_busy"}""", Charsets.UTF_8) }
+                val jAck = File(jFiles, "bridge_paste.ack").apply { writeText("""{"ok":true,"rc":0,"seq":7,"ack":"beef"}""", Charsets.UTF_8) }
+                checkEq("[SEC-007] 1-arg readScreenshotError rejects grandparent NTFS junction", null, RemoteApiHelpers.readScreenshotError(jErr))
+                checkEq("[SEC-007] 1-arg readPasteAck rejects grandparent NTFS junction", null, RemoteApiHelpers.readPasteAck(jAck))
+            }
+        } finally {
+            WebRemoteProtocol.isSymlinkPath = prevHook
+            if (junctionDir != null) {
+                try { java.nio.file.Files.deleteIfExists(junctionDir.toPath()) } catch (_: Throwable) {}
+            }
+            tmpRoot.walkBottomUp().forEach { f -> try { f.delete() } catch (_: Throwable) {} }
+        }
+    }
+
+    private fun testCc7R2FeatQw02RemoteConfigAppearanceAndNightDim() {
+        val base = LauncherState()
+        val noGeo: (String) -> Pair<WeatherConfig?, String> = { null to "city_not_found" }
+
+        for (wpMin in intArrayOf(0, 1, 2, 15, 60, 120, 360, 720, 1440)) {
+            val (st, code) = RemoteApiHelpers.applyRemoteConfigPatchDetailed(base, mapOf("wallpaperIntervalMin" to wpMin), noGeo)
+            check("[FEAT-QW-02] wallpaperIntervalMin=$wpMin accepted (code=$code)", st != null && st.appearance.wallpaperIntervalMin == wpMin)
+        }
+        for (badWp in listOf<Any?>(-1, 1441, "15", true)) {
+            val (st, _) = RemoteApiHelpers.applyRemoteConfigPatchDetailed(base, mapOf("wallpaperIntervalMin" to badWp), noGeo)
+            checkEq("[FEAT-QW-02] invalid wallpaperIntervalMin=$badWp rejected", null, st)
+        }
+        for (ambMin in intArrayOf(0, 1, 2, 3, 5, 15, 30, 60, 240)) {
+            val (st, _) = RemoteApiHelpers.applyRemoteConfigPatchDetailed(base, mapOf("ambientTimeoutMin" to ambMin), noGeo)
+            check("[FEAT-QW-02] ambientTimeoutMin=$ambMin accepted", st != null && st.appearance.ambientTimeoutMin == ambMin)
+        }
+        for (badAmb in listOf<Any?>(-1, 241, "5")) {
+            checkEq("[FEAT-QW-02] invalid ambientTimeoutMin=$badAmb rejected", null,
+                RemoteApiHelpers.applyRemoteConfigPatchDetailed(base, mapOf("ambientTimeoutMin" to badAmb), noGeo).first)
+        }
+        for (nDim in intArrayOf(30, 40, 55, 68, 82)) {
+            val (st, _) = RemoteApiHelpers.applyRemoteConfigPatchDetailed(base, mapOf("nightDimPercent" to nDim), noGeo)
+            check("[FEAT-QW-02] nightDimPercent=$nDim accepted", st != null && st.features.night.nightDimPercent == nDim)
+        }
+        for (badNDim in listOf<Any?>(29, 83, -5, "55")) {
+            checkEq("[FEAT-QW-02] invalid nightDimPercent=$badNDim rejected", null,
+                RemoteApiHelpers.applyRemoteConfigPatchDetailed(base, mapOf("nightDimPercent" to badNDim), noGeo).first)
+        }
+        val (patchedAll, msg) = RemoteApiHelpers.applyRemoteConfigPatchDetailed(
+            base,
+            mapOf(
+                "dimPercent" to 45,
+                "nightDimPercent" to 70,
+                "wallpaperIntervalMin" to 360,
+                "ambientTimeoutMin" to 30,
+                "dockPinnedOnly" to true,
+                "showClock" to false
+            ),
+            noGeo
+        )
+        checkEq("[FEAT-QW-02] combined appearance/night patch code", "config_saved", msg)
+        check("[FEAT-QW-02] combined patch applied all 6 fields",
+            patchedAll != null &&
+                patchedAll.appearance.dimPercent == 45 &&
+                patchedAll.features.night.nightDimPercent == 70 &&
+                patchedAll.appearance.wallpaperIntervalMin == 360 &&
+                patchedAll.appearance.ambientTimeoutMin == 30 &&
+                patchedAll.appearance.dockPinnedOnly &&
+                !patchedAll.appearance.showClock)
+    }
+
+    private fun testCc7R2Bug062ManifestLegacyExternalStorage() {
+        val mf = resolveRepoFile("AndroidManifest.xml")
+        check("[BUG-062] AndroidManifest.xml found", mf != null)
+        if (mf == null) return
+        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val doc = mf.inputStream().use { dbf.newDocumentBuilder().parse(it) }
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        val root = doc.documentElement
+        checkEq("[BUG-062] versionName preserved at 3.2.2", "3.2.2", root.getAttributeNS(androidNs, "versionName"))
+        checkEq("[BUG-062] versionCode preserved at 322", "322", root.getAttributeNS(androidNs, "versionCode"))
+        val appEl = root.getElementsByTagName("application").item(0) as? org.w3c.dom.Element
+        check("[BUG-062] <application> element present", appEl != null)
+        checkEq("[BUG-062] android:requestLegacyExternalStorage == 'true'", "true",
+            appEl?.getAttributeNS(androidNs, "requestLegacyExternalStorage"))
+    }
+
+    private fun testCc7R2Legal002ThirdPartyNoticesWikimediaAndWallpapers() {
+        val nf = resolveRepoFile("THIRD_PARTY_NOTICES.txt")
+        check("[LEGAL-002] THIRD_PARTY_NOTICES.txt found", nf != null)
+        if (nf == null) return
+        val txt = nf.readText(Charsets.UTF_8)
+        check("[LEGAL-002] includes Wikimedia Commons attribution", txt.contains("Wikimedia Commons"))
+        check("[LEGAL-002] includes CC BY 4.0 URI", txt.contains("https://creativecommons.org/licenses/by/4.0/"))
+        check("[LEGAL-002] includes CC BY-SA 4.0 URI", txt.contains("https://creativecommons.org/licenses/by-sa/4.0/"))
+        check("[LEGAL-002] includes crop/dim modification notice",
+            txt.lowercase(Locale.ROOT).let { it.contains("crop") && it.contains("dim") })
+        check("[LEGAL-002] documents bundled w1.webp..w5.webp provenance",
+            txt.contains("w1.webp") && txt.contains("w5.webp"))
+        check("[LEGAL-001] respects LEGAL_USER_DECISION (zero Bing mentions in notices)",
+            !Regex("""\bbing\b""", RegexOption.IGNORE_CASE).containsMatchIn(txt) && !txt.contains("HPImageArchive"))
+    }
+
+    private fun testCc7R2Legal003ThirdPartyNoticesOpenMeteo() {
+        val nf = resolveRepoFile("THIRD_PARTY_NOTICES.txt")
+        check("[LEGAL-003] THIRD_PARTY_NOTICES.txt found", nf != null)
+        if (nf == null) return
+        val txt = nf.readText(Charsets.UTF_8)
+        check("[LEGAL-003] includes Open-Meteo attribution & URL", txt.contains("Open-Meteo") && txt.contains("https://open-meteo.com/"))
+        check("[LEGAL-003] includes CC BY 4.0 license URI", txt.contains("https://creativecommons.org/licenses/by/4.0/"))
+        check("[LEGAL-003] includes Free API non-commercial <10,000 calls/day disclosure",
+            txt.lowercase(Locale.ROOT).contains("non-commercial") && txt.contains("10,000"))
+    }
+
+    private fun testCc7P42UxQw01AppOrderingMoveToStart() {
+        val methods = AppOrdering::class.java.declaredMethods.filter { it.name == "moveToStart" && it.parameterCount == 3 }
+        val listMethod = methods.firstOrNull {
+            it.parameterTypes[0] == List::class.java &&
+                it.parameterTypes[1] == String::class.java &&
+                it.parameterTypes[2] == List::class.java
+        }?.apply { isAccessible = true }
+        check("[UX-QW-01] AppOrdering exposes moveToStart(List, String, List): ShiftResult?", listMethod != null)
+        if (listMethod == null) return
+
+        fun invokeMove(visible: List<String>, pkg: String, allPinned: List<String>): AppOrdering.ShiftResult? =
+            listMethod.invoke(AppOrdering, visible, pkg, allPinned) as? AppOrdering.ShiftResult
+
+        // 1. Pinned app moves to index 0 within pinned zone [0, pinnedCount) and preserves offscreen pinned apps
+        val visible = listOf("com.pin.a", "com.pin.b", "com.pin.c", "com.unpin.d", "com.unpin.e", "com.unpin.f")
+        val allPinned = listOf("com.pin.a", "com.pin.b", "com.pin.c", "com.pin.offscreen")
+        val rPin = invokeMove(visible, "com.pin.c", allPinned)
+        check("[UX-QW-01] pinned app moveToStart returns ShiftResult", rPin != null)
+        checkEq("[UX-QW-01] pinned app moves to index 0",
+            listOf("com.pin.c", "com.pin.a", "com.pin.b", "com.unpin.d", "com.unpin.e", "com.unpin.f"), rPin?.newDockOrder)
+        checkEq("[UX-QW-01] pinned app moveToStart updates newPinnedOrder keeping offscreen pinned",
+            listOf("com.pin.c", "com.pin.a", "com.pin.b", "com.pin.offscreen"), rPin?.newPinnedOrder)
+
+        // 2. Unpinned app moves to index pinnedCount (NEVER ahead of pinned apps!) and leaves newPinnedOrder null
+        val rUnpin = invokeMove(visible, "com.unpin.f", allPinned)
+        check("[UX-QW-01] unpinned app moveToStart returns ShiftResult", rUnpin != null)
+        checkEq("[UX-QW-01] unpinned app moves to pinnedCount boundary (index 3), never ahead of pinned",
+            listOf("com.pin.a", "com.pin.b", "com.pin.c", "com.unpin.f", "com.unpin.d", "com.unpin.e"), rUnpin?.newDockOrder)
+        checkEq("[UX-QW-01] unpinned moveToStart leaves newPinnedOrder null", null, rUnpin?.newPinnedOrder)
+
+        // 3. Already at zone start (index 0 for pinned, index pinnedCount for unpinned), missing pkg, or empty list -> null
+        checkEq("[UX-QW-01] pinned already at index 0 -> null", null, invokeMove(visible, "com.pin.a", allPinned))
+        checkEq("[UX-QW-01] unpinned already at pinnedCount -> null", null, invokeMove(visible, "com.unpin.d", allPinned))
+        checkEq("[UX-QW-01] unknown package -> null", null, invokeMove(visible, "com.unknown.app", allPinned))
+        checkEq("[UX-QW-01] empty list -> null", null, invokeMove(emptyList(), "com.pin.a", allPinned))
+
+        // 4. All-unpinned catalog moves to index 0
+        val onlyUnpinned = listOf("com.u.one", "com.u.two", "com.u.three")
+        val rAllUnpin = invokeMove(onlyUnpinned, "com.u.three", emptyList())
+        checkEq("[UX-QW-01] all-unpinned moveToStart moves to index 0",
+            listOf("com.u.three", "com.u.one", "com.u.two"), rAllUnpin?.newDockOrder)
+
+        // 5. Property check across 60 random catalogs: moveToStart never crosses pinned/unpinned boundary and matches computeMoveBounds
+        val rng = java.util.Random(0x51A0_2026L)
+        for (trial in 0 until 60) {
+            val n = 2 + rng.nextInt(10)
+            val pinCnt = rng.nextInt(n + 1)
+            val cat = (0 until n).map { "com.app.item$it" }
+            val pins = cat.take(pinCnt)
+            for ((idx, pkg) in cat.withIndex()) {
+                val isPin = idx < pinCnt
+                val bounds = AppOrdering.computeMoveBounds(idx, n, pinCnt, isPin)
+                val moved = invokeMove(cat, pkg, pins)
+                val zoneStart = if (idx < pinCnt) 0 else pinCnt
+                if (idx == zoneStart) {
+                    checkEq("[UX-QW-01] trial=$trial idx=$idx at zoneStart returns null", null, moved)
+                    checkEq("[UX-QW-01] trial=$trial canMoveLeft false at zoneStart", false, bounds.canMoveLeft)
+                } else {
+                    check("[UX-QW-01] trial=$trial idx=$idx moves directly to zoneStart=$zoneStart",
+                        moved != null && moved.newDockOrder[zoneStart] == pkg &&
+                            moved.newDockOrder.take(pinCnt).toSet() == pins.toSet())
+                }
+            }
+        }
+    }
+
+    private fun testCc7P42Proto011IcoFullPngValidationAndBitDepth() {
+        val buildM = WebRemoteIcons::class.java.declaredMethods.firstOrNull {
+            it.name.startsWith("buildIcoWrappingPng") && it.parameterCount == 2
+        }?.apply { isAccessible = true }
+        check("[PROTO-011] WebRemoteIcons exposes buildIcoWrappingPng", buildM != null)
+        if (buildM == null) return
+
+        fun wrapIco(png: ByteArray, sz: Int): ByteArray = try {
+            buildM.invoke(WebRemoteIcons, png, sz) as ByteArray
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            throw (e.targetException ?: e)
+        }
+
+        fun makeSpecPng(w: Int, h: Int, bitDepth: Int, colorType: Int, corruptCrc: Boolean = false, omitIend: Boolean = false): ByteArray {
+            val out = java.io.ByteArrayOutputStream(160)
+            out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+            fun putBe32(b: ByteArray, o: Int, v: Int) {
+                b[o] = (v ushr 24).toByte(); b[o + 1] = (v ushr 16).toByte(); b[o + 2] = (v ushr 8).toByte(); b[o + 3] = v.toByte()
+            }
+            fun chunk(type: String, data: ByteArray, badCrc: Boolean = false) {
+                val tb = type.toByteArray(Charsets.US_ASCII)
+                val l4 = ByteArray(4); putBe32(l4, 0, data.size)
+                out.write(l4); out.write(tb); out.write(data)
+                var crc = java.util.zip.CRC32().apply { update(tb); update(data) }.value.toInt()
+                if (badCrc) crc = crc xor 0x55
+                val c4 = ByteArray(4); putBe32(c4, 0, crc); out.write(c4)
+            }
+            val ihdr = ByteArray(13).apply {
+                putBe32(this, 0, w); putBe32(this, 4, h); this[8] = bitDepth.toByte(); this[9] = colorType.toByte()
+            }
+            chunk("IHDR", ihdr, badCrc = corruptCrc)
+            val rawScan = ByteArray(1 + w * 4)
+            val def = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
+            val zOut = java.io.ByteArrayOutputStream()
+            try {
+                def.setInput(rawScan); def.finish()
+                val buf = ByteArray(128)
+                while (!def.finished()) { val n = def.deflate(buf); if (n > 0) zOut.write(buf, 0, n) else break }
+            } finally { def.end() }
+            chunk("IDAT", zOut.toByteArray())
+            if (!omitIend) chunk("IEND", ByteArray(0))
+            return out.toByteArray()
+        }
+
+        // 1. 24-byte truncated PNG header MUST throw IllegalArgumentException!
+        val trunc24 = makeSpecPng(32, 32, 8, 6).copyOf(24)
+        var rejectedTrunc24 = false
+        try { wrapIco(trunc24, 32) } catch (_: IllegalArgumentException) { rejectedTrunc24 = true }
+        checkEq("[PROTO-011] buildIcoWrappingPng rejects 24-byte truncated PNG", true, rejectedTrunc24)
+
+        // 2. Corrupt IHDR CRC or missing IEND MUST throw IllegalArgumentException!
+        var rejectedBadCrc = false
+        try { wrapIco(makeSpecPng(32, 32, 8, 6, corruptCrc = true), 32) } catch (_: IllegalArgumentException) { rejectedBadCrc = true }
+        checkEq("[PROTO-011] buildIcoWrappingPng rejects corrupt IHDR CRC PNG", true, rejectedBadCrc)
+
+        var rejectedNoIend = false
+        try { wrapIco(makeSpecPng(32, 32, 8, 6, omitIend = true), 32) } catch (_: IllegalArgumentException) { rejectedNoIend = true }
+        checkEq("[PROTO-011] buildIcoWrappingPng rejects PNG missing IEND", true, rejectedNoIend)
+
+        // 3. 8-bit RGBA (colorType=6) writes wBitCount = 32 (LE bytes at offset 12..13); 8-bit RGB (colorType=2) writes wBitCount = 24
+        val icoRgba = wrapIco(makeSpecPng(32, 32, 8, 6), 32)
+        val bitsRgba = (icoRgba[12].toInt() and 0xFF) or ((icoRgba[13].toInt() and 0xFF) shl 8)
+        checkEq("[PROTO-011] RGBA PNG writes ICONDIRENTRY.wBitCount == 32", 32, bitsRgba)
+
+        val icoRgb = wrapIco(makeSpecPng(32, 32, 8, 2), 32)
+        val bitsRgb = (icoRgb[12].toInt() and 0xFF) or ((icoRgb[13].toInt() and 0xFF) shl 8)
+        checkEq("[PROTO-011] RGB PNG writes ICONDIRENTRY.wBitCount == 24", 24, bitsRgb)
+
+        // 4. Generated WebRemoteIcons.faviconIcoBytes remains valid
+        val fav = WebRemoteIcons.faviconIcoBytes
+        check("[PROTO-011] WebRemoteIcons.faviconIcoBytes remains valid (>=64B, type=1, count=1)",
+            fav.size >= 64 && fav[2].toInt() == 1 && fav[4].toInt() == 1)
     }
 }

@@ -12,7 +12,7 @@ import com.will.ambienthome.model.WebRemoteProtocol
 import java.util.Locale
 
 /**
- * Чистый маршрутизатор и шлюз безопасности LAN Web-пульта Ambient Home 3.2.1.
+ * Чистый маршрутизатор и шлюз безопасности LAN Web-пульта Ambient Home 3.2.2.
  * 100% JVM-тестируемый: делегирует протокол и per-IP rate limiting в WebRemoteProtocol.
  */
 class LanWebRemoteRouter(
@@ -20,7 +20,7 @@ class LanWebRemoteRouter(
     private val clockMs: () -> Long = { monotonicClockMs() }
 ) {
 
-    data class HttpRequest(val method: String, val path: String, val query: Map<String, String> = emptyMap(), val headers: Map<String, String> = emptyMap(), val body: ByteArray = ByteArray(0), val remoteIp: String = "")
+    class HttpRequest(val method: String, val path: String, val query: Map<String, String> = emptyMap(), val headers: Map<String, String> = emptyMap(), val body: ByteArray = ByteArray(0), val remoteIp: String = "")
     data class HttpResponse(val status: Int, val contentType: String, val body: ByteArray, val extraHeaders: Map<String, String> = emptyMap(), val declaredContentLength: Int = body.size)
 
     interface Backend {
@@ -61,7 +61,7 @@ class LanWebRemoteRouter(
         clockMs = clockMs
     )
 
-    private class CachedHtmlMeta(val raw: ByteArray, val gzip: ByteArray?, val csp: String)
+    private class CachedHtmlMeta(val raw: ByteArray, val rawEtag: String, val gzip: ByteArray?, val gzipEtag: String?, val csp: String)
     @Volatile private var cachedHtml: CachedHtmlMeta? = null
 
     fun checkAuthForPath(path: String, headers: Map<String, String>, remoteIp: String = ""): Int {
@@ -103,30 +103,45 @@ class LanWebRemoteRouter(
 
     private fun routePublic(path: String, headers: Map<String, String>): HttpResponse = when (path) {
         "/api/ping" -> jsonResponse(200, mapOf("ok" to true, "app" to "AmbientHome", "version" to APP_VERSION))
-        "/manifest.json" -> HttpResponse(200, CT_MANIFEST, WebRemoteIcons.manifestBytes, mapOf("Content-Security-Policy" to "default-src 'none'; img-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'"))
-        "/icon.svg" -> HttpResponse(200, CT_SVG, WebRemoteIcons.svgBytes)
-        "/icon-192.png" -> HttpResponse(200, CT_PNG, WebRemoteIcons.png192Bytes)
-        "/icon-512.png" -> HttpResponse(200, CT_PNG, WebRemoteIcons.png512Bytes)
-        "/apple-touch-icon.png" -> HttpResponse(200, CT_PNG, WebRemoteIcons.appleTouchPngBytes)
-        "/favicon.ico" -> HttpResponse(200, CT_ICO, WebRemoteIcons.faviconIcoBytes)
+        "/manifest.json" -> serveStaticAsset(CT_MANIFEST, WebRemoteIcons.manifestBytes, headers, mapOf("Content-Security-Policy" to "default-src 'none'; img-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'"))
+        "/icon.svg" -> serveStaticAsset(CT_SVG, WebRemoteIcons.svgBytes, headers)
+        "/icon-192.png" -> serveStaticAsset(CT_PNG, WebRemoteIcons.png192Bytes, headers)
+        "/icon-512.png" -> serveStaticAsset(CT_PNG, WebRemoteIcons.png512Bytes, headers)
+        "/apple-touch-icon.png" -> serveStaticAsset(CT_PNG, WebRemoteIcons.appleTouchPngBytes, headers)
+        "/favicon.ico" -> serveStaticAsset(CT_ICO, WebRemoteIcons.faviconIcoBytes, headers)
         else -> {
             val raw = backend.htmlShell()
             val wantGzip = WebRemoteProtocol.acceptsGzip(headers)
             val meta = htmlMetaCached(raw, needGzip = wantGzip)
-            if (wantGzip && meta.gzip != null) {
-                HttpResponse(200, CT_HTML, meta.gzip, mapOf("Content-Encoding" to "gzip", "Vary" to "Accept-Encoding", "Content-Security-Policy" to meta.csp))
+            if (wantGzip && meta.gzip != null && meta.gzipEtag != null) {
+                val hdrs = mapOf("Content-Encoding" to "gzip", "Vary" to "Accept-Encoding", "Content-Security-Policy" to meta.csp, "ETag" to meta.gzipEtag, "Cache-Control" to STATIC_CACHE_CONTROL)
+                if (matchesIfNoneMatch(headers, meta.gzipEtag)) HttpResponse(304, CT_HTML, ByteArray(0), hdrs, 0)
+                else HttpResponse(200, CT_HTML, meta.gzip, hdrs)
             } else {
-                HttpResponse(200, CT_HTML, raw, mapOf("Vary" to "Accept-Encoding", "Content-Security-Policy" to meta.csp))
+                val hdrs = mapOf("Vary" to "Accept-Encoding", "Content-Security-Policy" to meta.csp, "ETag" to meta.rawEtag, "Cache-Control" to STATIC_CACHE_CONTROL)
+                if (matchesIfNoneMatch(headers, meta.rawEtag)) HttpResponse(304, CT_HTML, ByteArray(0), hdrs, 0)
+                else HttpResponse(200, CT_HTML, raw, hdrs)
             }
         }
+    }
+
+    private fun serveStaticAsset(ct: String, bytes: ByteArray, reqHeaders: Map<String, String>, baseExtra: Map<String, String> = emptyMap()): HttpResponse {
+        val etag = computeStrongEtag(bytes)
+        val hdrs = LinkedHashMap<String, String>(baseExtra.size + 2).apply {
+            putAll(baseExtra); put("ETag", etag); put("Cache-Control", STATIC_CACHE_CONTROL)
+        }
+        return if (matchesIfNoneMatch(reqHeaders, etag)) HttpResponse(304, ct, ByteArray(0), hdrs, 0)
+        else HttpResponse(200, ct, bytes, hdrs)
     }
 
     private fun htmlMetaCached(raw: ByteArray, needGzip: Boolean): CachedHtmlMeta {
         val cur = cachedHtml
         if (cur != null && cur.raw === raw && (!needGzip || cur.gzip != null)) return cur
         val csp = if (cur != null && cur.raw === raw) cur.csp else computeHtmlCsp(raw)
+        val rawTag = if (cur != null && cur.raw === raw) cur.rawEtag else computeStrongEtag(raw)
         val gz = if (needGzip) cur?.takeIf { it.raw === raw }?.gzip ?: WebRemoteProtocol.gzipCompress(raw) else cur?.takeIf { it.raw === raw }?.gzip
-        return CachedHtmlMeta(raw, gz, csp).also { cachedHtml = it }
+        val gzTag = if (gz != null) (cur?.takeIf { it.raw === raw && it.gzip === gz }?.gzipEtag ?: computeStrongEtag(gz)) else null
+        return CachedHtmlMeta(raw, rawTag, gz, gzTag, csp).also { cachedHtml = it }
     }
 
     private fun routeAuthorizedApi(method: String, path: String, req: HttpRequest): HttpResponse = when {
@@ -158,6 +173,21 @@ class LanWebRemoteRouter(
         if (req.body.isEmpty()) return errResponse(400, "invalid_backup")
         if (req.body.size > WebRemoteProtocol.MAX_BACKUP_BYTES) return errResponse(413, "payload_too_large")
         val raw = WebRemoteProtocol.decodeUtf8Strict(req.body) ?: return errResponse(400, "invalid_backup")
+        val dryVal = req.query["dryRun"]?.trim()
+        if (dryVal == "1" || dryVal.equals("true", ignoreCase = true)) {
+            val root = MiniJson.parseObject(raw) ?: return errResponse(400, "invalid_backup")
+            if (BackupSchemaCodec.isUnsupportedFutureSchemaRoot(root)) return errResponse(400, "unsupported_schema_version")
+            val cur = try { SettingsBackupCodec.decode(backend.exportBackupJson(), LauncherState()) } catch (_: Throwable) { null } ?: LauncherState()
+            val cand = BackupSchemaCodec.decodeParsed(root, cur) ?: return errResponse(400, "invalid_backup")
+            val skipped = BackupSchemaCodec.collectImportWarningsParsed(root)
+            val rep = BackupSchemaCodec.diffStates(cur, cand, skipped)
+            val changesList = rep.changes.map { linkedMapOf("key" to it.key, "label" to it.label, "before" to it.before, "after" to it.after) }
+            return jsonResponse(200, linkedMapOf(
+                "ok" to true, "dryRun" to true, "hasChanges" to rep.hasChanges,
+                "disablesWebRemote" to rep.disablesWebRemote, "webRemotePortChanged" to rep.webRemotePortChanged,
+                "changes" to changesList, "warnings" to rep.warnings, "skippedFields" to skipped
+            ))
+        }
         val (ok, msg, warnings) = backend.importBackupJsonDetailed(raw)
         if (!ok) return resultResponse(false to msg)
         val body = linkedMapOf<String, Any?>("ok" to true, "result" to msg, "message" to msg, "changed" to (msg != "backup_unchanged"))
@@ -261,7 +291,15 @@ class LanWebRemoteRouter(
         if (action.isEmpty() || action.length > 48) return errResponse(400, "invalid_action")
         when (action) {
             "reboot" -> if (obj["confirm"] != "REBOOT") return errResponse(400, "confirm_required")
-            "volume_set" -> if (MiniJson.asInt(obj["level"])?.let { it in 0..100 } != true) return errResponse(400, "invalid_level")
+            "volume_set" -> {
+                val hasPct = obj.containsKey("percent") && obj["percent"] != null
+                val hasLvl = obj.containsKey("level") && obj["level"] != null
+                if ((!hasPct && !hasLvl) ||
+                    (hasPct && MiniJson.asInt(obj["percent"])?.let { it in 0..100 } != true) ||
+                    (hasLvl && MiniJson.asInt(obj["level"])?.let { it in 0..100 } != true) ||
+                    resolveVolumeSetLevel(obj, 100) == null
+                ) return errResponse(400, "invalid_level")
+            }
             "volume_step" -> if (MiniJson.asInt(obj["delta"])?.let { it in -5..5 && it != 0 } != true) return errResponse(400, "invalid_action")
             "volume_mute" -> if (obj["muted"] != null && obj["muted"] !is Boolean) return errResponse(400, "invalid_action")
             "app_info" -> {
@@ -362,6 +400,7 @@ class LanWebRemoteRouter(
         private const val ALLOW_GET_HEAD = "GET, HEAD"
         private const val ALLOW_GET_HEAD_POST = "GET, HEAD, POST"
         private const val ALLOW_POST = "POST"
+        private const val STATIC_CACHE_CONTROL = "private, no-cache"
         internal val UNAUTHORIZED_HEADERS = mapOf("WWW-Authenticate" to "Pin realm=\"AmbientHome\"")
         private val RETRY_AFTER_1 = mapOf("Retry-After" to "1")
         private val RETRY_AFTER_2 = mapOf("Retry-After" to "2")
@@ -414,6 +453,38 @@ class LanWebRemoteRouter(
             SystemClock.elapsedRealtime()
         } catch (_: Throwable) {
             System.nanoTime() / 1_000_000L
+        }
+
+        private fun computeStrongEtag(bytes: ByteArray): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            val sb = StringBuilder(26).append('"')
+            for (i in 0 until 12) {
+                val v = digest[i].toInt() and 0xFF
+                sb.append("0123456789abcdef"[v ushr 4]).append("0123456789abcdef"[v and 0x0F])
+            }
+            return sb.append('"').toString()
+        }
+
+        private fun matchesIfNoneMatch(headers: Map<String, String>, etag: String): Boolean {
+            val raw = headers.entries.firstOrNull { it.key.equals("If-None-Match", ignoreCase = true) }?.value ?: return false
+            val trimmed = raw.trim { it == ' ' || it == '\t' }
+            if (trimmed == "*") return true
+            for (part in trimmed.split(',')) {
+                val candidate = part.trim { it == ' ' || it == '\t' }.removePrefix("W/")
+                if (candidate == etag) return true
+            }
+            return false
+        }
+
+        @JvmStatic
+        fun resolveVolumeSetLevel(params: Map<String, Any?>, maxVolume: Int): Int? {
+            val safeMax = maxVolume.coerceAtLeast(0)
+            if (params.containsKey("percent") && params["percent"] != null) {
+                val pct = MiniJson.asInt(params["percent"])?.takeIf { it in 0..100 } ?: return null
+                return kotlin.math.round(pct / 100.0 * safeMax).toInt().coerceIn(0, safeMax)
+            }
+            val lvl = MiniJson.asInt(params["level"])?.takeIf { it in 0..100 } ?: return null
+            return lvl.coerceIn(0, safeMax)
         }
 
         internal fun parseSleepTimerMinutes(params: Map<String, Any?>): Int? =

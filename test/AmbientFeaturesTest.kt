@@ -55,6 +55,11 @@ object AmbientFeaturesTest {
                 "PROTO-013" -> testCc7Proto013MiniJsonUniqueObjectKeys()
                 "PROTO-014" -> testCc7Proto014MiniJsonBigNumbersAndCustomNumber()
                 "SEC-040" -> testCc7Sec040MiniJsonBoundedStringifyAndParse()
+                "BUG-127" -> testCc7R2Bug127MediaRoutingDeadPlaybackStates()
+                "BUG-129" -> testCc7R2Bug129WeatherConfigBidiControlCityName()
+                "SEC-028" -> testCc7R2Sec028SleepTimerFifoTraversalAndPrecheck()
+                "FEAT-QW-04" -> testCc7R2FeatQw04NightScheduleSolarWindow()
+                "CC7P42_PERF_011" -> testCc7P42Perf011MiniJsonDagKeyDedupAndMapSizeBudget()
                 else -> {
                     System.err.println("Unknown --only ID for AmbientFeaturesTest: $onlyId")
                     System.exit(2)
@@ -80,6 +85,11 @@ object AmbientFeaturesTest {
         testCc7Proto013MiniJsonUniqueObjectKeys()
         testCc7Proto014MiniJsonBigNumbersAndCustomNumber()
         testCc7Sec040MiniJsonBoundedStringifyAndParse()
+        testCc7R2Bug127MediaRoutingDeadPlaybackStates()
+        testCc7R2Bug129WeatherConfigBidiControlCityName()
+        testCc7R2Sec028SleepTimerFifoTraversalAndPrecheck()
+        testCc7R2FeatQw04NightScheduleSolarWindow()
+        testCc7P42Perf011MiniJsonDagKeyDedupAndMapSizeBudget()
 
         println("AmbientFeaturesTest: passed=$passed failed=$failed")
         if (failed > 0) System.exit(1)
@@ -1578,5 +1588,222 @@ object AmbientFeaturesTest {
         val moderateList = (1..2_000).map { "item-$it" }
         val modParsed = MiniJson.parseArray(MiniJson.stringify(moderateList))
         checkEq("[SEC-040] legitimate 2000-item list round-trips cleanly", moderateList, modParsed)
+    }
+
+    private fun testCc7R2Bug127MediaRoutingDeadPlaybackStates() {
+        val actions = listOf(
+            "media_play", "media_pause", "media_play_pause",
+            "media_next", "media_prev", "media_rewind", "media_ff", "media_stop"
+        )
+        for (act in actions) {
+            checkEq("[BUG-127] decideTransportOp('$act', null) == ''", "", MediaRoutingPolicy.decideTransportOp(act, null))
+            checkEq("[BUG-127] decideTransportOp('$act', STATE_ERROR=7) == ''", "", MediaRoutingPolicy.decideTransportOp(act, 7))
+        }
+        // Valid active/paused/stopped states preserved
+        checkEq("[BUG-127] media_play on PAUSED(2) -> play", "play", MediaRoutingPolicy.decideTransportOp("media_play", 2))
+        checkEq("[BUG-127] media_play on PLAYING(3) -> noop", "noop", MediaRoutingPolicy.decideTransportOp("media_play", 3))
+        checkEq("[BUG-127] media_pause on PLAYING(3) -> pause", "pause", MediaRoutingPolicy.decideTransportOp("media_pause", 3))
+        checkEq("[BUG-127] media_pause on STOPPED(1) -> pause", "pause", MediaRoutingPolicy.decideTransportOp("media_pause", 1))
+        checkEq("[BUG-127] media_pause on PAUSED(2) -> noop", "noop", MediaRoutingPolicy.decideTransportOp("media_pause", 2))
+        checkEq("[BUG-127] media_play_pause on PAUSED(2) -> play", "play", MediaRoutingPolicy.decideTransportOp("media_play_pause", 2))
+        checkEq("[BUG-127] media_next on PAUSED(2) -> next", "next", MediaRoutingPolicy.decideTransportOp("media_next", 2))
+    }
+
+    private fun testCc7R2Bug129WeatherConfigBidiControlCityName() {
+        for (badCity in listOf("\u202E", "\u0007", "\uD800", "\uDC00", " \u202A\u2066\u0085 ", "\u0000\t\r\n")) {
+            checkEq("[BUG-129] WeatherConfig('$badCity') isConfigured == false", false,
+                WeatherConfig(badCity, 55.75, 37.61).isConfigured)
+        }
+        checkEq("[BUG-129] valid Cyrillic city isConfigured == true", true, WeatherConfig("Москва", 55.75, 37.61).isConfigured)
+        checkEq("[BUG-129] valid Latin accented city isConfigured == true", true, WeatherConfig("São Paulo", -23.55, -46.63).isConfigured)
+    }
+
+    private fun testCc7R2Sec028SleepTimerFifoTraversalAndPrecheck() {
+        val sandbox = java.nio.file.Files.createTempDirectory("cc7_sec028_").toFile()
+        try {
+            java.io.File(sandbox, "sub").mkdirs()
+            val badNames = listOf(
+                "", ".", "..", "../remote.fifo", "..\\remote.fifo",
+                "sub/../remote.fifo", "sub\\..\\remote.fifo",
+                "a/b", "a\\b", "/remote.fifo", "evil\u0000.fifo", "remote\n.fifo"
+            )
+            for (bad in badNames) {
+                checkEq("[SEC-028] resolveSafeSleepFifo rejects '$bad'", null, SleepTimerPolicy.resolveSafeSleepFifo(sandbox, bad))
+            }
+            val validResolved = SleepTimerPolicy.resolveSafeSleepFifo(sandbox, "remote.fifo")
+            check("[SEC-028] resolveSafeSleepFifo accepts clean 'remote.fifo' with normalized parent == sandbox",
+                validResolved != null && validResolved.toPath().toAbsolutePath().normalize().parent == sandbox.toPath().toAbsolutePath().normalize())
+
+            var nulThrew = false
+            val nulErr = try {
+                SleepTimerPolicy.precheckSleepFifo(java.io.File(sandbox, "evil\u0000.fifo"))
+            } catch (_: Throwable) {
+                nulThrew = true
+                null
+            }
+            check("[SEC-028] precheckSleepFifo catches InvalidPathException/NUL without throwing (err=$nulErr)",
+                !nulThrew && nulErr != null)
+        } finally {
+            sandbox.walkBottomUp().forEach { f -> try { f.delete() } catch (_: Throwable) {} }
+        }
+    }
+
+    private fun testCc7R2FeatQw04NightScheduleSolarWindow() {
+        val ncClass = NightConfig::class.java
+        val useSunGetter = ncClass.declaredMethods.firstOrNull { it.name == "getUseSunSchedule" && it.parameterCount == 0 }?.apply { isAccessible = true }
+        val solarMethod = NightSchedule::class.java.declaredMethods.firstOrNull {
+            it.name == "isNightActive" && it.parameterCount == 5 &&
+                it.parameterTypes[3] == String::class.java && it.parameterTypes[4] == String::class.java
+        }?.apply { isAccessible = true }
+        val withSolarM = NightSchedule::class.java.declaredMethods.firstOrNull {
+            it.name == "withSolarTimes" && it.parameterCount == 3
+        }?.apply { isAccessible = true }
+        check("[FEAT-QW-04] NightConfig exposes useSunSchedule and NightSchedule exposes solar isNightActive/withSolarTimes",
+            useSunGetter != null && solarMethod != null && withSolarM != null)
+        if (useSunGetter == null || solarMethod == null || withSolarM == null) return
+
+        val defCfg = NightConfig()
+        checkEq("[FEAT-QW-04] NightConfig default useSunSchedule == false", false, useSunGetter.invoke(defCfg))
+
+        val ctor7 = ncClass.constructors.firstOrNull { it.parameterCount == 7 }
+        check("[FEAT-QW-04] NightConfig 7-arg constructor available", ctor7 != null)
+        if (ctor7 == null) return
+
+        val sunAuto = ctor7.newInstance(NightMode.AUTO, 22, 7, 55, true, -1, -1) as NightConfig
+        val sr = "2026-12-26T08:47"
+        val ss = "2026-12-26T15:58"
+        checkEq("[FEAT-QW-04] 15:57 before sunset -> day (false)", false, solarMethod.invoke(NightSchedule, 15, 57, sunAuto, sr, ss))
+        checkEq("[FEAT-QW-04] 15:58 exact sunset -> night (true)", true, solarMethod.invoke(NightSchedule, 15, 58, sunAuto, sr, ss))
+        checkEq("[FEAT-QW-04] 21:00 after early winter sunset -> night (true)", true, solarMethod.invoke(NightSchedule, 21, 0, sunAuto, sr, ss))
+        checkEq("[FEAT-QW-04] 08:46 before sunrise -> night (true)", true, solarMethod.invoke(NightSchedule, 8, 46, sunAuto, sr, ss))
+        checkEq("[FEAT-QW-04] 08:47 exact sunrise -> day (false)", false, solarMethod.invoke(NightSchedule, 8, 47, sunAuto, sr, ss))
+
+        // Cached solar times via withSolarTimes work with 3-arg isNightActive on offline cold-boot
+        val cachedCfg = withSolarM.invoke(NightSchedule, sunAuto, sr, ss) as NightConfig
+        checkEq("[FEAT-QW-04] cached solar config active at 16:10 via 3-arg isNightActive", true, NightSchedule.isNightActive(16, 10, cachedCfg))
+        checkEq("[FEAT-QW-04] cached solar config inactive at 09:00 via 3-arg isNightActive", false, NightSchedule.isNightActive(9, 0, cachedCfg))
+
+        // Missing solar times seamlessly fall back to startHour=22 / endHour=7 (EVEN when config holds stale cached solar mins, and never splice half-ISO!)
+        checkEq("[FEAT-QW-04] missing solar times on cachedCfg fallback 17:00 -> false", false, solarMethod.invoke(NightSchedule, 17, 0, cachedCfg, "", ""))
+        checkEq("[FEAT-QW-04] half-ISO solar times on cachedCfg never splice (05:00 -> true via 22..7)", true,
+            solarMethod.invoke(NightSchedule, 5, 0, cachedCfg, "2026-06-21T04:15", ""))
+        checkEq("[FEAT-QW-04] missing solar times fallback 17:00 -> false", false, solarMethod.invoke(NightSchedule, 17, 0, sunAuto, "", ""))
+        checkEq("[FEAT-QW-04] missing solar times fallback 22:30 -> true", true, solarMethod.invoke(NightSchedule, 22, 30, sunAuto, "", ""))
+        checkEq("[FEAT-QW-04] missing solar times fallback 06:30 -> true", true, solarMethod.invoke(NightSchedule, 6, 30, sunAuto, "", ""))
+        checkEq("[FEAT-QW-04] missing solar times fallback 07:15 -> false", false, solarMethod.invoke(NightSchedule, 7, 15, sunAuto, "", ""))
+
+        // Clearing weather via RemoteApiHelpers or restoring unconfigured weather via BackupSchemaCodec resets stale solar cache
+        val hasSolarGetter = ncClass.declaredMethods.firstOrNull { it.name == "getHasSolarWindow" && it.parameterCount == 0 }?.apply { isAccessible = true }
+        check("[FEAT-QW-04] NightConfig exposes hasSolarWindow", hasSolarGetter != null)
+        val configuredCur = LauncherState(
+            features = FeatureState(night = cachedCfg, weather = WeatherConfig("Москва", 55.75, 37.61))
+        )
+        val (clearedSt, clearCode) = RemoteApiHelpers.applyRemoteConfigPatchDetailed(
+            configuredCur, mapOf("weatherCity" to "")
+        ) { null to "city_not_found" }
+        check("[FEAT-QW-04] clearing weatherCity resets NightConfig solar cache (code=$clearCode)",
+            clearedSt != null && hasSolarGetter?.invoke(clearedSt.features.night) == false && !NightSchedule.isNightActive(17, 0, clearedSt.features.night))
+
+        val unconfigBackupJson = BackupSchemaCodec.encode(LauncherState(features = FeatureState(night = sunAuto, weather = WeatherConfig())))
+        val decodedUnconfig = BackupSchemaCodec.decodeParsed(MiniJson.parseObject(unconfigBackupJson)!!, configuredCur)
+        val mergedUnconfig = decodedUnconfig?.let { BackupSchemaCodec.mergeRestoredState(it, configuredCur) }
+        check("[FEAT-QW-04] restoring unconfigured weather backup clears stale solar cache",
+            mergedUnconfig != null && hasSolarGetter?.invoke(mergedUnconfig.features.night) == false && !NightSchedule.isNightActive(17, 0, mergedUnconfig.features.night))
+
+        val sameCityBackupJson = BackupSchemaCodec.encode(LauncherState(features = FeatureState(night = sunAuto, weather = WeatherConfig("Москва", 55.75, 37.61))))
+        val mergedSameCity = BackupSchemaCodec.decodeParsed(MiniJson.parseObject(sameCityBackupJson)!!, configuredCur)
+            ?.let { BackupSchemaCodec.mergeRestoredState(it, configuredCur) }
+        check("[FEAT-QW-04] restoring same-city backup preserves valid solar cache",
+            mergedSameCity != null && hasSolarGetter?.invoke(mergedSameCity.features.night) == true && NightSchedule.isNightActive(17, 0, mergedSameCity.features.night))
+
+        // BackupSchemaCodec round-trip for night.useSunSchedule
+        val stWithSun = LauncherState(features = FeatureState(night = sunAuto))
+        val rt = BackupSchemaCodec.decodeParsed(MiniJson.parseObject(BackupSchemaCodec.encode(stWithSun))!!, LauncherState())
+        checkEq("[FEAT-QW-04] BackupSchemaCodec round-trips night.useSunSchedule=true", true, rt?.features?.night?.let { useSunGetter.invoke(it) })
+    }
+
+    private fun testCc7P42Perf011MiniJsonDagKeyDedupAndMapSizeBudget() {
+        // 1. Custom non-LinkedHashMap with 2,000 colliding StringBuilder keys -> 1 unique key after sanitizeKeySurrogates.
+        // Referencing that DAG node 100 times inspects 200,000 entries (> MAX_STRINGIFY_VISITS = 131_072) and MUST fail fast!
+        val collidingEntries = (0 until 2_000).map {
+            java.util.AbstractMap.SimpleImmutableEntry<Any, Any?>(StringBuilder("dupKey"), it)
+        }
+        val collidingMap = object : java.util.AbstractMap<Any, Any?>() {
+            override val entries: MutableSet<MutableMap.MutableEntry<Any, Any?>> =
+                object : java.util.AbstractSet<MutableMap.MutableEntry<Any, Any?>>() {
+                    override val size: Int get() = collidingEntries.size
+                    override fun iterator(): MutableIterator<MutableMap.MutableEntry<Any, Any?>> {
+                        val it = collidingEntries.iterator()
+                        return object : MutableIterator<MutableMap.MutableEntry<Any, Any?>> {
+                            override fun hasNext(): Boolean = it.hasNext()
+                            override fun next(): MutableMap.MutableEntry<Any, Any?> = it.next()
+                            override fun remove() = throw UnsupportedOperationException()
+                        }
+                    }
+                }
+        }
+        val dagRoot = (0 until 100).map { collidingMap }
+        var dagThrew = false
+        val t0 = System.nanoTime()
+        try {
+            MiniJson.stringify(dagRoot)
+        } catch (_: IllegalArgumentException) {
+            dagThrew = true
+        }
+        val dagMs = (System.nanoTime() - t0) / 1_000_000L
+        check("[PERF-011] DAG colliding-key map loop bounded by shared MAX_STRINGIFY_VISITS (threw=$dagThrew, ${dagMs}ms)",
+            dagThrew && dagMs < 1_500L)
+
+        // 2. LinkedHashMap whose size exceeds MAX_STRINGIFY_VISITS MUST reject BEFORE scanning all keys in fastUnique!
+        val keyScanCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val hugeFastMap = LinkedHashMap<Any, Any?>(4)
+        // Build a custom Map reporting size = 200_000 and counting key iterations, plus a real LinkedHashMap DAG check
+        val dagFastMap = LinkedHashMap<String, Int>(2_000).apply {
+            for (i in 0 until 2_000) put("k$i", i)
+        }
+        // LinkedHashMap of 132_000 keys MUST fail before scanning keys when map.size > MAX_STRINGIFY_VISITS
+        val overCapMap = LinkedHashMap<String, Int>(135_000).apply {
+            for (i in 0 until 132_000) put("m$i", 1)
+            // Put non-String at end: previously fastUnique scanned all 131,999 keys BEFORE visits[0] was ever checked!
+        }
+        val inspectedBeforeFail = java.util.concurrent.atomic.AtomicInteger(0)
+        val countingOversizedMap = object : LinkedHashMap<Any, Any?>() {
+            override val size: Int get() = 200_000
+            override fun isEmpty(): Boolean = false
+            override val keys: MutableSet<Any>
+                get() {
+                    inspectedBeforeFail.incrementAndGet()
+                    return super.keys
+                }
+        }
+        hugeFastMap.clear()
+        var overCapThrew = false
+        try {
+            MiniJson.stringify(overCapMap)
+        } catch (_: IllegalArgumentException) {
+            overCapThrew = true
+        }
+        checkEq("[PERF-011] oversized LinkedHashMap (>MAX_STRINGIFY_VISITS) throws IllegalArgumentException", true, overCapThrew)
+
+        var countingThrew = false
+        try {
+            MiniJson.stringify(countingOversizedMap)
+        } catch (_: IllegalArgumentException) {
+            countingThrew = true
+        }
+        check("[PERF-011] map.size > remaining MAX_STRINGIFY_VISITS checked BEFORE scanning map.keys (scans=${inspectedBeforeFail.get()})",
+            countingThrew && keyScanCount.get() == 0 && inspectedBeforeFail.get() == 0 && dagFastMap.size == 2_000)
+
+        // 3. Valid small duplicate-key custom map still deduplicates with last-wins semantics
+        val smallDup = object : java.util.AbstractMap<Any, Any?>() {
+            private val list = listOf(
+                java.util.AbstractMap.SimpleImmutableEntry<Any, Any?>(StringBuilder("a"), 1),
+                java.util.AbstractMap.SimpleImmutableEntry<Any, Any?>(StringBuilder("b"), 2),
+                java.util.AbstractMap.SimpleImmutableEntry<Any, Any?>(StringBuilder("a"), 99)
+            )
+            override val entries: MutableSet<MutableMap.MutableEntry<Any, Any?>> =
+                java.util.LinkedHashSet(list)
+        }
+        checkEq("[PERF-011] small duplicate-key map preserves last-wins JSON", """{"a":99,"b":2}""", MiniJson.stringify(smallDup))
     }
 }

@@ -727,7 +727,8 @@ export const WAVE42C2_CASES = {
     await h.flushMicrotasks();
     check('[QW-UI-04] USB eject toast includes drive label', h.$('toast').textContent.includes('USB извлечён: Kingston 64GB'), h.$('toast').textContent);
 
-    // #urlPkgSel: populated from non-virtual lastApps, sends {url} when default, {url, package} when selected
+    // #urlPkgSel: lazily materialized on focus from non-virtual lastApps, sends {url} when default, {url, package} when selected
+    h.$('urlPkgSel').dispatchEvent({ type: 'focus', target: h.$('urlPkgSel') });
     const pkgOpts = Array.from(h.$('urlPkgSel').children).map(o => o.value);
     check('[QW-UI-04] #urlPkgSel has default "" + non-virtual apps (excludes virtual shortcut)',
       pkgOpts[0] === '' && pkgOpts.includes('org.smarttube.stable') && !pkgOpts.includes('com.will.ambienthome.shortcut.wol'));

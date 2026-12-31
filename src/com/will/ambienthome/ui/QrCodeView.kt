@@ -47,10 +47,10 @@ class QrCodeView(ctx: Context) : View(ctx) {
         val avail = minOf(innerW, innerH)
         if (avail <= 0) return
 
-        val totalModules = m.size + QUIET_ZONE_MODULES * 2
+        val totalModules = m.size.toLong() + QUIET_ZONE_MODULES.toLong() * 2L
         val cell = computeCellPx(m.size, avail)
-        if (cell <= 0f) return
-        val qrPx = cell * totalModules
+        if (cell <= 0f || !cell.isFinite()) return
+        val qrPx = (cell.toDouble() * totalModules.toDouble()).toFloat()
         val originX = paddingLeft + (innerW - qrPx) * 0.5f
         val originY = paddingTop + (innerH - qrPx) * 0.5f
         val radius = (CORNER_RADIUS_DP * resources.displayMetrics.density).coerceAtMost(qrPx * 0.08f)
@@ -83,9 +83,12 @@ class QrCodeView(ctx: Context) : View(ctx) {
 
         internal fun computeCellPx(matrixSize: Int, availPx: Int): Float {
             if (matrixSize <= 0 || availPx <= 0) return 0f
-            val totalModules = matrixSize + QUIET_ZONE_MODULES * 2
-            return if (availPx >= totalModules) (availPx / totalModules).toFloat()
-            else availPx.toFloat() / totalModules.toFloat()
+            val totalModules = matrixSize.toLong() + QUIET_ZONE_MODULES.toLong() * 2L
+            val availL = availPx.toLong()
+            if (availL >= totalModules) return (availL / totalModules).toFloat()
+            val raw = (availPx.toDouble() / totalModules.toDouble()).toFloat()
+            val safe = if (raw > 0f && raw.toDouble() * totalModules.toDouble() > availPx.toDouble()) Math.nextDown(raw) else raw
+            return if (safe > 0f && safe.isFinite()) safe else Float.MIN_VALUE
         }
     }
 }

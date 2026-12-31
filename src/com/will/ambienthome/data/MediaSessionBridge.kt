@@ -33,7 +33,7 @@ class MediaSessionBridge(
     private val onStateChanged: (NowPlayingState?) -> Unit
 ) {
 
-    internal data class SessionSnapshot(
+    internal class SessionSnapshot(
         val packageName: String,
         val state: Int?,
         val title: String?,
@@ -126,9 +126,10 @@ class MediaSessionBridge(
     }
 
     private fun attachCandidateController(chosen: MediaController): Boolean {
-        val currentToken = safeSessionToken(activeController)
+        val prevCtrl = activeController; val prevCb = controllerCallback
+        val currentToken = safeSessionToken(prevCtrl)
         val chosenToken = safeSessionToken(chosen)
-        if (!shouldRebindSession(activeController != null, activeController === chosen, currentToken, chosenToken)) return true
+        if (!shouldRebindSession(prevCtrl != null, prevCtrl === chosen, currentToken, chosenToken)) return true
         val cb = object : MediaController.Callback() {
             override fun onPlaybackStateChanged(state: PlaybackState?) {
                 if (isCallbackEventCurrent(started, activeController, chosen, controllerCallback, this)) refreshFromController(chosen)
@@ -142,15 +143,20 @@ class MediaSessionBridge(
                 if (!failoverFrom(chosen, keepCurrentOnEmpty = false)) emit(null)
             }
         }
-        detachController()
         activeController = chosen
         controllerCallback = cb
-        return try {
-            chosen.registerCallback(cb, mainHandler); true
+        try {
+            chosen.registerCallback(cb, mainHandler)
         } catch (t: Throwable) {
-            if (activeController === chosen && controllerCallback === cb) { activeController = null; controllerCallback = null }
+            if (activeController === chosen && controllerCallback === cb) {
+                activeController = prevCtrl; controllerCallback = prevCb
+            }
             throw t
         }
+        if (prevCtrl != null && prevCb != null && (prevCtrl !== chosen || prevCb !== cb)) {
+            try { prevCtrl.unregisterCallback(prevCb) } catch (_: Throwable) {}
+        }
+        return true
     }
 
     private fun bindBestController(controllers: List<MediaController>, allowFailover: Boolean = true, detachWhenEmpty: Boolean = true): Boolean {
@@ -167,16 +173,44 @@ class MediaSessionBridge(
             if (detachWhenEmpty || keepAttached) emit(null)
             return false
         }
-        val bound = bindFirstActiveCandidate(
-            candidates = ranked,
-            tryBind = { chosen -> attachCandidateController(chosen) },
-            refreshAfterBind = { chosen -> refreshFromController(chosen, allowFailover = allowFailover, emitOnDetach = false) }
-        )
-        if (bound == null) {
-            if (detachWhenEmpty) { detachController(); emit(null) }
-            return false
+        val prevCtrl = activeController; val prevCb = controllerCallback
+        val prevToken = safeSessionToken(prevCtrl)
+        for (chosen in ranked) {
+            if (!shouldRebindSession(prevCtrl != null, prevCtrl === chosen, prevToken, safeSessionToken(chosen))) {
+                if (refreshFromController(chosen, allowFailover = allowFailover, emitOnDetach = false) != RefreshAction.DETACH_AND_FAILOVER) return true
+                continue
+            }
+            val cb = object : MediaController.Callback() {
+                override fun onPlaybackStateChanged(state: PlaybackState?) {
+                    if (isCallbackEventCurrent(started, activeController, chosen, controllerCallback, this)) refreshFromController(chosen)
+                }
+                override fun onMetadataChanged(metadata: MediaMetadata?) {
+                    if (isCallbackEventCurrent(started, activeController, chosen, controllerCallback, this)) refreshFromController(chosen)
+                }
+                override fun onSessionDestroyed() {
+                    if (!isCallbackEventCurrent(started, activeController, chosen, controllerCallback, this)) return
+                    detachController()
+                    if (!failoverFrom(chosen, keepCurrentOnEmpty = false)) emit(null)
+                }
+            }
+            activeController = chosen; controllerCallback = cb
+            val regOk = try { chosen.registerCallback(cb, mainHandler); true } catch (t: Throwable) {
+                safeLogWarn(TAG, "registerCallback failed", t)
+                activeController = prevCtrl; controllerCallback = prevCb; false
+            }
+            if (!regOk) continue
+            if (refreshFromController(chosen, allowFailover = allowFailover, emitOnDetach = false) == RefreshAction.DETACH_AND_FAILOVER) {
+                try { chosen.unregisterCallback(cb) } catch (_: Throwable) {}
+                activeController = prevCtrl; controllerCallback = prevCb
+                continue
+            }
+            if (prevCtrl != null && prevCb != null && prevCtrl !== chosen) {
+                try { prevCtrl.unregisterCallback(prevCb) } catch (_: Throwable) {}
+            }
+            return true
         }
-        return true
+        if (detachWhenEmpty) { detachController(); emit(null) }
+        return false
     }
 
     private fun failoverFrom(excluded: MediaController, keepCurrentOnEmpty: Boolean = false): Boolean {
@@ -250,6 +284,7 @@ class MediaSessionBridge(
         private const val MAX_TITLE_LEN = 96
         private const val MAX_ARTIST_LEN = 96
         private const val MAX_APP_LABEL_LEN = 64
+        private const val MAX_PKG_NAME_LEN = 256
 
         internal fun isPlayingState(state: Int?): Boolean = MediaRoutingPolicy.isPlayingState(state)
         internal fun isResumableState(state: Int?): Boolean = MediaRoutingPolicy.isResumableState(state)
@@ -296,12 +331,12 @@ class MediaSessionBridge(
 
         internal fun shouldKeepAttachedWhenUnranked(hasActive: Boolean, stillPresentInControllers: Boolean, state: Int?, pkg: String, title: String): Boolean =
             hasActive && stillPresentInControllers &&
-                classifyRefreshState(state, sanitizeMediaField(pkg, MAX_APP_LABEL_LEN), sanitizeMediaField(title, MAX_TITLE_LEN)) == RefreshAction.FAILOVER_OR_HIDE_KEEP_ATTACHED
+                classifyRefreshState(state, sanitizeMediaField(pkg, MAX_PKG_NAME_LEN), sanitizeMediaField(title, MAX_TITLE_LEN)) == RefreshAction.FAILOVER_OR_HIDE_KEEP_ATTACHED
 
         internal fun rankCandidateIndices(states: List<Int?>, titles: List<String?>, packages: List<String?>, excludeIdx: Int = -1): List<Int> =
             MediaRoutingPolicy.rankCandidateIndices(
                 states, titles, packages, excludeIdx,
-                sanitizePkg = { sanitizeMediaField(it, MAX_APP_LABEL_LEN) },
+                sanitizePkg = { sanitizeMediaField(it, MAX_PKG_NAME_LEN) },
                 sanitizeTitle = { sanitizeMediaField(it, MAX_TITLE_LEN) }
             )
 
@@ -325,12 +360,34 @@ class MediaSessionBridge(
             return null
         }
 
+        internal fun <T> switchToFirstHealthyCandidate(
+            current: T?,
+            candidates: List<T>,
+            register: (T) -> Boolean,
+            unregister: (T) -> Unit,
+            refresh: (T) -> RefreshAction
+        ): T? {
+            for (cand in candidates) {
+                if (current != null && cand === current) return cand
+                val regOk = try { register(cand) } catch (t: Throwable) { safeLogWarn(TAG, "registerCallback failed", t); false }
+                if (!regOk) continue
+                val act = try { refresh(cand) } catch (_: Throwable) { RefreshAction.DETACH_AND_FAILOVER }
+                if (act == RefreshAction.DETACH_AND_FAILOVER) {
+                    try { unregister(cand) } catch (_: Throwable) {}
+                    continue
+                }
+                if (current != null) try { unregister(current) } catch (_: Throwable) {}
+                return cand
+            }
+            return null
+        }
+
         internal fun selectNowPlayingFromSnapshots(snapshots: List<SessionSnapshot>, resolveLabel: (String) -> String): NowPlayingState? {
             if (snapshots.isEmpty()) return null
             val idx = selectFailoverSessionIndex(-1, snapshots.map { it.state }, snapshots.map { it.title }, snapshots.map { it.packageName })
             if (idx !in snapshots.indices) return null
             val snap = snapshots[idx]
-            val pkg = sanitizeMediaField(snap.packageName, MAX_APP_LABEL_LEN)
+            val pkg = sanitizeMediaField(snap.packageName, MAX_PKG_NAME_LEN)
             val playing = isPlayingState(snap.state)
             if (pkg.isEmpty() || (!playing && !isResumableState(snap.state))) return null
             val title = sanitizeMediaField(snap.title, MAX_TITLE_LEN)
@@ -483,7 +540,7 @@ class MediaSessionBridge(
         private fun safeMetadata(ctrl: MediaController): MediaMetadata? = try { ctrl.metadata } catch (_: Throwable) { null }
         private fun safeMetaString(meta: MediaMetadata?, key: String): String? = try { meta?.getString(key) } catch (_: Throwable) { null }
         private fun safePackageName(ctrl: MediaController): String =
-            sanitizeMediaField(try { ctrl.packageName } catch (_: Throwable) { null }, MAX_APP_LABEL_LEN)
+            sanitizeMediaField(try { ctrl.packageName } catch (_: Throwable) { null }, MAX_PKG_NAME_LEN)
         private fun safeSessionToken(ctrl: MediaController?): Any? =
             if (ctrl == null) null else try { ctrl.sessionToken } catch (_: Throwable) { null }
     }

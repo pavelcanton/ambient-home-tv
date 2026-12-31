@@ -42,6 +42,14 @@ object WebRemoteProtocol {
     @set:JvmName("setIsSymlinkPath")
     internal var isSymlinkPath: (Path) -> Boolean = { Files.isSymbolicLink(it) }
 
+    fun isSymlinkOrJunctionPath(p: Path): Boolean {
+        if (isSymlinkPath(p) || Files.isSymbolicLink(p)) return true
+        return try {
+            val a = Files.readAttributes(p, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            a.isSymbolicLink || (a.isDirectory && a.isOther)
+        } catch (_: Exception) { false }
+    }
+
     /**
      * Потокобезопасный fail-closed rate limiter (V-01 P0):
      * - IPv6 канонизируется по /64 префиксу (::ffff:a.b.c.d -> IPv4, ::1 -> ::1);
@@ -63,7 +71,7 @@ object WebRemoteProtocol {
 
         private class Entry(var failures: Int = 0, var locked: Boolean = false, var lockoutStartMs: Long = 0L)
         private val entries = LinkedHashMap<String, Entry>(16, 0.75f, true)
-        private val globalFailTimes = ArrayDeque<Long>()
+        private val globalFailTimes = java.util.ArrayDeque<Long>()
         private var globalLocked: Boolean = false; private var globalLockoutStartMs: Long = 0L
         private var clockInit: Boolean = false; private var lastNowMs: Long = 0L
 
@@ -138,7 +146,7 @@ object WebRemoteProtocol {
             globalLocked = false; globalFailTimes.clear(); return false
         }
         private fun recordGlobalFailure(now: Long) {
-            while (globalFailTimes.isNotEmpty() && remainingMs(now, globalFailTimes.first(), globalWindowDurationMs) == 0L) globalFailTimes.removeFirst()
+            while (globalFailTimes.isNotEmpty() && remainingMs(now, globalFailTimes.peekFirst()!!, globalWindowDurationMs) == 0L) globalFailTimes.pollFirst()
             globalFailTimes.addLast(now)
             if (globalFailTimes.size >= globalFailureLimit) { globalLocked = true; globalLockoutStartMs = now; globalFailTimes.clear() }
         }
@@ -179,15 +187,30 @@ object WebRemoteProtocol {
         return if (seen > 1) null else sanitizeWallpaperFilename(headerVal ?: query["name"].orEmpty())
     }
 
-    /** Строгая санитизация имени файла обоев: jpg/jpeg/png/webp; запрещает .., /, \, пробелы и CTL. */
+    private fun asciiLower(s: String): String {
+        var hasUpper = false
+        for (i in 0 until s.length) if (s[i] in 'A'..'Z') { hasUpper = true; break }
+        if (!hasUpper) return s
+        val out = CharArray(s.length)
+        for (i in 0 until s.length) {
+            val ch = s[i]
+            out[i] = if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch
+        }
+        return String(out)
+    }
+
+    /** Строгая санитизация имени файла обоев: только ASCII jpg/jpeg/png/webp; запрещает U+212A, .., /, \, пробелы и CTL. */
     fun sanitizeWallpaperFilename(raw: String): String? {
         if (hasControlChar(raw)) return null
         val trimmed = raw.trim { it == ' ' }
-        if (trimmed.isEmpty() || trimmed.length > 70 || trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\')) return null
-        if (!SAFE_FILENAME_REGEX.matches(trimmed.lowercase(Locale.ROOT))) return null
+        if (trimmed.isEmpty() || trimmed.length > 70 || trimmed.any { it.code !in 0x21..0x7E } ||
+            trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\')
+        ) return null
+        val lower = asciiLower(trimmed)
+        if (!SAFE_FILENAME_REGEX.matches(lower)) return null
         val dot = trimmed.lastIndexOf('.'); val stem = trimmed.substring(0, dot)
-        if (WINDOWS_RESERVED_BASENAME_REGEX.matches(stem.lowercase(Locale.ROOT))) return null
-        return "$stem.${trimmed.substring(dot + 1).lowercase(Locale.ROOT)}"
+        if (WINDOWS_RESERVED_BASENAME_REGEX.matches(asciiLower(stem))) return null
+        return "$stem.${lower.substring(dot + 1)}"
     }
 
     fun isPngMagic(bytes: ByteArray): Boolean = ImageContainerValidator.isPngMagic(bytes)
@@ -293,7 +316,12 @@ object WebRemoteProtocol {
         val hasTrailingDot = hostPart.endsWith('.'); val clean = if (hasTrailingDot) hostPart.dropLast(1) else hostPart
         if (clean.isEmpty()) return false
         val labels = clean.split('.')
-        if (labels.all { it.isNotEmpty() && it.all { ch -> ch in '0'..'9' } }) return !hasTrailingDot && isCanonicalIpv4(clean)
+        val last = labels.last()
+        val endsInNumber = last.isNotEmpty() && (
+            last.all { it in '0'..'9' } ||
+                (last.length >= 2 && (last.startsWith("0x") || last.startsWith("0X")) && last.drop(2).all { hexVal(it) >= 0 })
+            )
+        if (endsInNumber) return !hasTrailingDot && isCanonicalIpv4(clean)
         return labels.all { lbl -> lbl.length in 1..63 && !lbl.startsWith('-') && !lbl.endsWith('-') && lbl.all { ch -> ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' } }
     }
 
@@ -495,7 +523,7 @@ object WebRemoteProtocol {
         val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146_096L) / 365L
         val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L); val mp = (5L * doy + 2L) / 153L
         val d = (doy - (153L * mp + 2L) / 5L + 1L).toInt(); val m = (mp + if (mp < 10L) 3L else -9L).toInt()
-        val yr = (yoe + era * 400L + if (m <= 2) 1L else 0L).toInt().coerceIn(0, 9999)
+        val yr = (yoe + era * 400L + if (m <= 2) 1L else 0L).coerceIn(0L, 9999L).toInt()
         val mon = HTTP_MON[m - 1]; val b = CharArray(29)
         fun p2(i: Int, v: Int) { b[i] = ('0'.code + v / 10).toChar(); b[i + 1] = ('0'.code + v % 10).toChar() }
         b[0] = dow[0]; b[1] = dow[1]; b[2] = dow[2]; b[3] = ','; b[4] = ' '; p2(5, d); b[7] = ' '

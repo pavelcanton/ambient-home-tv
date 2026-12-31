@@ -1,29 +1,16 @@
 package com.will.ambienthome.model
 
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.InputStream
-import java.lang.ref.ReferenceQueue
-import java.lang.ref.WeakReference
-import java.net.HttpURLConnection
-import java.net.URI
-import java.net.URL
-import java.nio.file.Files
-import java.nio.file.LinkOption
-import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
-import java.nio.file.attribute.FileTime
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.OffsetDateTime
-import java.time.ZoneId
-import java.time.ZoneOffset
+import java.io.*
+import java.lang.ref.*
+import java.net.*
+import java.nio.file.*
+import java.nio.file.attribute.*
+import java.time.*
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import javax.net.ssl.*
+import kotlin.math.*
 
 /** Потокобезопасный ограниченный LRU-кэш результатов проверки заголовков обоев (NOFOLLOW_LINKS + post-verifier TOCTOU guard). */
 class BoundedHeaderCache(maxEntries: Int = 512) {
@@ -34,13 +21,13 @@ class BoundedHeaderCache(maxEntries: Int = 512) {
     }
     private val lock = Any()
 
-    fun isValid(file: File, verifier: (File) -> Boolean): Boolean {
+    fun isValid(file: File, verifier: (File) -> Boolean): Boolean = isValid(file, null, verifier)
+
+    fun isValid(file: File, trustedRoot: Path?, verifier: (File) -> Boolean): Boolean {
         val path = try { file.toPath() } catch (_: Exception) { return false }
-        if (WebRemoteProtocol.isSymlinkPath(path)) return false
-        val pre = try {
-            Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-        } catch (_: Exception) { return false }
-        if (!pre.isRegularFile || pre.isSymbolicLink) return false
+        if (hasUnsafeCacheAncestor(path, trustedRoot)) return false
+        val pre = try { Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { return false }
+        if (!pre.isRegularFile || pre.isSymbolicLink || pre.isOther) return false
         val mtime = pre.lastModifiedTime(); val len = pre.size(); val fkey = pre.fileKey()
         val key = try { path.toAbsolutePath().normalize().toString() } catch (_: Exception) { return false }
         synchronized(lock) {
@@ -48,16 +35,38 @@ class BoundedHeaderCache(maxEntries: Int = 512) {
             if (hit != null && hit.mtime == mtime && hit.length == len && hit.fileKey == fkey) return hit.valid
         }
         val ok = verifier(file)
-        val postSym = WebRemoteProtocol.isSymlinkPath(path)
-        val post = if (postSym) null else try {
-            Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-        } catch (_: Exception) { null }
-        val unchanged = !postSym && post != null && post.isRegularFile && !post.isSymbolicLink &&
+        val postUnsafe = hasUnsafeCacheAncestor(path, trustedRoot)
+        val post = if (postUnsafe) null else try { Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { null }
+        val unchanged = !postUnsafe && post != null && post.isRegularFile && !post.isSymbolicLink && !post.isOther &&
             post.lastModifiedTime() == mtime && post.size() == len && post.fileKey() == fkey
-        synchronized(lock) {
-            if (unchanged) map[key] = Entry(mtime, len, fkey, ok) else map.remove(key)
+        synchronized(lock) { if (unchanged) map[key] = Entry(mtime, len, fkey, ok) else map.remove(key) }
+        return unchanged && ok
+    }
+
+    private fun hasUnsafeCacheAncestor(path: Path, trustedRoot: Path?): Boolean {
+        val abs = try { path.toAbsolutePath() } catch (_: Exception) { return true }
+        if (WallpaperWeatherHelpers.isSymlinkOrJunction(abs)) return true
+        if (WallpaperWeatherHelpers.hasDotDotSegment(abs)) {
+            if (trustedRoot != null && WallpaperWeatherHelpers.hasDotDotSegment(trustedRoot)) return true
+            val stopRaw = try { trustedRoot?.toAbsolutePath()?.normalize() } catch (_: Exception) { return true }
+            val parts = abs.root?.let { root ->
+                var acc = root
+                for (i in 0 until abs.nameCount) {
+                    val seg = abs.getName(i).toString()
+                    if (seg == ".") continue
+                    if (seg == "..") {
+                        if (stopRaw != null && acc == stopRaw) return true
+                        acc = acc.parent ?: return true
+                        continue
+                    }
+                    acc = acc.resolve(seg)
+                    if ((stopRaw == null || (acc.startsWith(stopRaw) && acc != stopRaw)) && WallpaperWeatherHelpers.isSymlinkOrJunction(acc)) return true
+                }
+                acc
+            } ?: return true
+            return WallpaperWeatherHelpers.hasUnsafeAncestor(parts, trustedRoot)
         }
-        return if (postSym || post == null || !post.isRegularFile || post.isSymbolicLink) false else ok
+        return WallpaperWeatherHelpers.hasUnsafeAncestor(abs, trustedRoot)
     }
 
     fun clear() = synchronized(lock) { map.clear() }
@@ -81,6 +90,7 @@ object WallpaperWeatherHelpers {
     private val HTML_TAG_REGEX = Regex("<[^>]*>|<[^>]*$")
     private val HTML_ENTITY_REGEX = Regex("&(?:#x([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z]{2,10}));")
     private val MULTI_WS_REGEX = Regex("\\s+")
+    @Volatile internal var dnsResolver: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
 
     fun fnv64String(s: String): Long {
         var h = FNV64_OFFSET
@@ -116,16 +126,33 @@ object WallpaperWeatherHelpers {
         return false
     }
 
-    fun isSafeNonSymlinkDir(dir: File): Boolean {
+    fun hasUnsafeAncestor(path: Path, trustedRoot: Path? = null): Boolean {
+        if (hasDotDotSegment(path) || isSymlinkOrJunction(path)) return true
+        if (trustedRoot == null) return hasSymlinkAncestor(path)
+        if (hasDotDotSegment(trustedRoot)) return true
+        val norm = try { path.toAbsolutePath().normalize() } catch (_: Exception) { return true }
+        val normRoot = try { trustedRoot.toAbsolutePath().normalize() } catch (_: Exception) { return true }
+        val stopRoot = if (norm.startsWith(normRoot)) normRoot else {
+            val realRoot = try { normRoot.toRealPath() } catch (_: Exception) { return true }
+            if (!norm.startsWith(realRoot)) return true else realRoot
+        }
+        var cur: Path? = norm
+        while (cur != null) { if (cur == stopRoot) return false; if (isSymlinkOrJunction(cur)) return true; cur = cur.parent }
+        return true
+    }
+
+    @JvmOverloads
+    fun isSafeNonSymlinkDir(dir: File, trustedRoot: Path? = null): Boolean {
         val p = try { dir.toPath() } catch (_: Exception) { return false }
-        if (hasSymlinkAncestor(p)) return false
+        if (hasUnsafeAncestor(p, trustedRoot)) return false
         val a = try { Files.readAttributes(p, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { return false }
         return a.isDirectory && !a.isSymbolicLink && !a.isOther
     }
 
-    fun isSafeRegularFile(file: File): Boolean {
+    @JvmOverloads
+    fun isSafeRegularFile(file: File, trustedRoot: Path? = null): Boolean {
         val p = try { file.toPath() } catch (_: Exception) { return false }
-        if (hasSymlinkAncestor(p)) return false
+        if (hasUnsafeAncestor(p, trustedRoot)) return false
         val a = try { Files.readAttributes(p, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { return false }
         return a.isRegularFile && !a.isSymbolicLink && !a.isOther
     }
@@ -133,8 +160,7 @@ object WallpaperWeatherHelpers {
     fun stripHtmlToPlainText(raw: String, maxLen: Int): String {
         if (maxLen <= 0 || raw.isEmpty()) return ""
         val bounded = if (raw.length > 4096) raw.substring(0, 4096) else raw
-        val noScripts = HTML_SCRIPT_STYLE_REGEX.replace(bounded, " ")
-        val noTags = HTML_TAG_REGEX.replace(noScripts, " ")
+        val noTags = HTML_TAG_REGEX.replace(HTML_SCRIPT_STYLE_REGEX.replace(bounded, " "), " ")
         val decoded = HTML_ENTITY_REGEX.replace(noTags) { m ->
             val hex = m.groupValues[1]; val dec = m.groupValues[2]; val name = m.groupValues[3].lowercase(Locale.ROOT)
             when {
@@ -146,16 +172,14 @@ object WallpaperWeatherHelpers {
                 else -> ""
             }
         }
-        val clean = MULTI_WS_REGEX.replace(decoded.replace('<', ' ').replace('>', ' '), " ").trim()
-        return sanitizeAndTruncateText(clean, maxLen)
+        return sanitizeAndTruncateText(MULTI_WS_REGEX.replace(decoded.replace('<', ' ').replace('>', ' '), " ").trim(), maxLen)
     }
 
-    private fun decodeSafeHtmlCodePoint(cp: Int?): String {
-        if (cp == null || cp !in 0x20..0x10FFFF || cp == '<'.code || cp == '>'.code || cp == 0x7F || cp in 0x80..0x9F || cp in 0xD800..0xDFFF) return ""
-        return String(Character.toChars(cp))
-    }
+    private fun decodeSafeHtmlCodePoint(cp: Int?): String =
+        if (cp == null || cp !in 0x20..0x10FFFF || cp == '<'.code || cp == '>'.code || cp == 0x7F || cp in 0x80..0x9F || cp in 0xD800..0xDFFF) ""
+        else String(Character.toChars(cp))
 
-    private fun isPublicDomainLicense(cleanLicense: String): Boolean {
+    internal fun isPublicDomainLicense(cleanLicense: String): Boolean {
         val lc = cleanLicense.lowercase(Locale.ROOT)
         return lc.contains("public domain") || lc == "pd" || lc.startsWith("pd-") || lc.startsWith("pd ") ||
             lc == "cc0" || lc.startsWith("cc0 ") || lc.startsWith("cc0-") || lc.contains("cc0 ")
@@ -163,8 +187,7 @@ object WallpaperWeatherHelpers {
 
     fun formatAttributedCaption(title: String, artist: String, license: String, maxLen: Int = 120): String {
         val cleanTitle = sanitizeAndTruncateText(title, maxLen)
-        val cleanArtist = stripHtmlToPlainText(artist, 48)
-        val cleanLicense = stripHtmlToPlainText(license, 32)
+        val cleanArtist = stripHtmlToPlainText(artist, 48); val cleanLicense = stripHtmlToPlainText(license, 32)
         if (cleanArtist.isEmpty() && cleanLicense.isEmpty()) return cleanTitle
         val artistPart = if (cleanArtist.isEmpty()) "" else if (cleanArtist.startsWith("©") || isPublicDomainLicense(cleanLicense)) cleanArtist else "© $cleanArtist"
         val credit = when {
@@ -176,16 +199,12 @@ object WallpaperWeatherHelpers {
         val full = "$cleanTitle · $credit"
         if (full.length <= maxLen) return sanitizeAndTruncateText(full, maxLen)
         val availTitle = maxLen - credit.length - 3
-        if (availTitle >= 8) {
-            val shortTitle = sanitizeAndTruncateText(cleanTitle, availTitle)
-            if (shortTitle.isNotEmpty()) return sanitizeAndTruncateText("$shortTitle · $credit", maxLen)
-        }
+        if (availTitle >= 8) sanitizeAndTruncateText(cleanTitle, availTitle).takeIf { it.isNotEmpty() }?.let { return sanitizeAndTruncateText("$it · $credit", maxLen) }
         return sanitizeAndTruncateText(credit, maxLen)
     }
 
     fun formatBingCaption(title: String, copyright: String, maxLen: Int = 120): String {
-        val cleanTitle = sanitizeAndTruncateText(title, maxLen)
-        val rawCopy = sanitizeAndTruncateText(copyright, 240)
+        val cleanTitle = sanitizeAndTruncateText(title, maxLen); val rawCopy = sanitizeAndTruncateText(copyright, 240)
         val parenIdx = if (rawCopy.endsWith(")")) rawCopy.lastIndexOf(" (") else -1
         val desc = if (parenIdx >= 0) rawCopy.substring(0, parenIdx).trim() else rawCopy
         val credit = if (parenIdx >= 0) rawCopy.substring(parenIdx + 1).trim() else ""
@@ -199,10 +218,7 @@ object WallpaperWeatherHelpers {
         val full = "$body $credit"
         if (full.length <= maxLen) return sanitizeAndTruncateText(full, maxLen)
         val availBody = maxLen - credit.length - 1
-        if (availBody >= 8) {
-            val shortBody = sanitizeAndTruncateText(body, availBody)
-            if (shortBody.isNotEmpty()) return sanitizeAndTruncateText("$shortBody $credit", maxLen)
-        }
+        if (availBody >= 8) sanitizeAndTruncateText(body, availBody).takeIf { it.isNotEmpty() }?.let { return sanitizeAndTruncateText("$it $credit", maxLen) }
         return sanitizeAndTruncateText(credit, maxLen)
     }
 
@@ -225,21 +241,20 @@ object WallpaperWeatherHelpers {
     }
 
     fun isLegalJpegStartMarker(marker: Int): Boolean = ImageContainerValidator.isLegalJpegStartMarker(marker)
-
     fun detectImageExtension(bytes: ByteArray): String? = ImageContainerValidator.detectImageExtension(bytes)
 
-    fun hasValidJpegFileHeader(file: File, minBytes: Long, maxBytes: Long): Boolean {
-        if (minBytes < 0L || maxBytes < minBytes || !isSafeRegularFile(file)) return false
+    @JvmOverloads
+    fun hasValidJpegFileHeader(file: File, minBytes: Long, maxBytes: Long, trustedRoot: Path? = null): Boolean {
+        if (minBytes < 0L || maxBytes < minBytes || !isSafeRegularFile(file, trustedRoot)) return false
         val path = try { file.toPath() } catch (_: Exception) { return false }
         val attrs = try { Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { return false }
-        if (!attrs.isRegularFile || attrs.isSymbolicLink || attrs.size() !in minBytes..maxBytes) return false
+        if (!attrs.isRegularFile || attrs.isSymbolicLink || attrs.isOther || attrs.size() !in minBytes..maxBytes) return false
         val head = ByteArray(16)
         val read = try {
             Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { s ->
                 var off = 0; var zeros = 0
                 while (off < head.size) {
-                    val n = s.read(head, off, head.size - off)
-                    if (n < 0) break
+                    val n = s.read(head, off, head.size - off); if (n < 0) break
                     if (n == 0) { if (++zeros > MAX_ZERO_READS) return false; continue }
                     zeros = 0; off += n
                 }
@@ -249,11 +264,12 @@ object WallpaperWeatherHelpers {
         return ImageContainerValidator.hasValidJpegHeaderPrefix(head, read)
     }
 
-    fun readBoundedFileBytes(file: File, minBytes: Long, maxBytes: Int): ByteArray? {
-        if (minBytes < 0L || maxBytes <= 0 || minBytes > maxBytes.toLong() || !isSafeRegularFile(file)) return null
+    @JvmOverloads
+    fun readBoundedFileBytes(file: File, minBytes: Long, maxBytes: Int, trustedRoot: Path? = null): ByteArray? {
+        if (minBytes < 0L || maxBytes <= 0 || minBytes > maxBytes.toLong() || !isSafeRegularFile(file, trustedRoot)) return null
         val path = try { file.toPath() } catch (_: Exception) { return null }
         val attrs = try { Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { return null }
-        if (!attrs.isRegularFile || attrs.isSymbolicLink || attrs.size() !in minBytes..maxBytes.toLong()) return null
+        if (!attrs.isRegularFile || attrs.isSymbolicLink || attrs.isOther || attrs.size() !in minBytes..maxBytes.toLong()) return null
         return try {
             val out = ByteArrayOutputStream(minOf(attrs.size().toInt(), 65_536))
             val buf = ByteArray(8192); var total = 0L; var zeros = 0
@@ -261,8 +277,7 @@ object WallpaperWeatherHelpers {
                 while (true) {
                     val n = stream.read(buf); if (n < 0) break
                     if (n == 0) { if (++zeros > MAX_ZERO_READS) return null; continue }
-                    zeros = 0
-                    total += n.toLong(); if (total > maxBytes.toLong()) return null
+                    zeros = 0; total += n.toLong(); if (total > maxBytes.toLong()) return null
                     out.write(buf, 0, n)
                 }
             }
@@ -271,9 +286,7 @@ object WallpaperWeatherHelpers {
     }
 
     /** O(1)-RAM потоковый структурный валидатор JPEG (делегирует в ImageContainerValidator). */
-    class StreamingJpegValidator @JvmOverloads constructor(
-        allowTrailingAfterEoi: Boolean = true
-    ) {
+    class StreamingJpegValidator @JvmOverloads constructor(allowTrailingAfterEoi: Boolean = true) {
         private val core = ImageContainerValidator.StreamingJpegValidatorCore(allowTrailingAfterEoi)
         fun feed(buf: ByteArray, off: Int, len: Int): Boolean = core.feed(buf, off, len)
         fun isCompleteValid(): Boolean = core.isCompleteValid()
@@ -287,6 +300,82 @@ object WallpaperWeatherHelpers {
         for (lbl in norm.split('.')) {
             if (lbl.isEmpty() || lbl.length > 63 || lbl.first() == '-' || lbl.last() == '-') return false
             if (lbl.any { it !in 'a'..'z' && it !in '0'..'9' && it != '-' }) return false
+        }
+        return true
+    }
+
+    private fun isForbiddenIpv4(b: ByteArray, off: Int = 0): Boolean {
+        val a = b[off].toInt() and 0xFF; val x = b[off + 1].toInt() and 0xFF; val c = b[off + 2].toInt() and 0xFF
+        return a == 0 || a == 10 || a == 127 || a >= 224 || (a == 100 && (x and 0xC0) == 64) || (a == 169 && x == 254) ||
+            (a == 172 && x in 16..31) || (a == 192 && x == 0 && (c == 0 || c == 2)) || (a == 192 && x == 168) ||
+            (a == 198 && (x == 18 || x == 19 || (x == 51 && c == 100))) || (a == 203 && x == 0 && c == 113)
+    }
+
+    internal fun isForbiddenSsrfAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress || addr.isMulticastAddress) return true
+        val raw = addr.address ?: return true
+        if (raw.size == 4) return isForbiddenIpv4(raw, 0)
+        if (raw.size != 16) return true
+        val b0 = raw[0].toInt() and 0xFF; val b1 = raw[1].toInt() and 0xFF
+        if (raw.all { it == 0.toByte() }) return true
+        if ((0 until 15).all { raw[it] == 0.toByte() } && raw[15] == 1.toByte()) return true
+        if (b0 == 0xFF || (b0 and 0xFE) == 0xFC || (b0 == 0xFE && (b1 and 0xC0) == 0x80) || (b0 == 0xFE && (b1 and 0xC0) == 0xC0)) return true
+        val isV4Mapped = (0 until 10).all { raw[it] == 0.toByte() } &&
+            ((raw[10] == 0xFF.toByte() && raw[11] == 0xFF.toByte()) || (raw[10] == 0.toByte() && raw[11] == 0.toByte()))
+        return if (isV4Mapped) isForbiddenIpv4(raw, 12) else false
+    }
+
+    private class PinnedDnsSslSocketFactory(
+        private val delegate: SSLSocketFactory, private val sniHost: String,
+        private val pinnedAddrs: List<InetAddress>, private val connectTimeoutMs: Int
+    ) : SSLSocketFactory() {
+        private inner class PinnedTcpSocket : Socket(Proxy.NO_PROXY) {
+            override fun connect(endpoint: SocketAddress?, timeout: Int) {
+                val ep = endpoint as? InetSocketAddress ?: throw IOException("Unsupported endpoint")
+                val target = pinnedAddrs.firstOrNull()?.takeUnless { isForbiddenSsrfAddress(it) } ?: throw IOException("SSRF target blocked")
+                super.connect(InetSocketAddress(target, ep.port), if (timeout > 0) timeout else connectTimeoutMs.coerceAtLeast(1000))
+            }
+        }
+        private fun isPinnedSafePeer(peer: InetAddress?): Boolean {
+            val raw = peer?.address ?: return false
+            return !isForbiddenSsrfAddress(peer) && pinnedAddrs.any { it.address?.contentEquals(raw) == true }
+        }
+        private fun openPinned(port: Int, localAddr: InetAddress? = null, localPort: Int = 0): Socket {
+            val tcp = PinnedTcpSocket()
+            try {
+                if (localAddr != null) tcp.bind(InetSocketAddress(localAddr, localPort))
+                tcp.connect(InetSocketAddress(pinnedAddrs[0], port), connectTimeoutMs.coerceAtLeast(1000))
+                return createSocket(tcp, sniHost, port, true)
+            } catch (t: Throwable) { try { tcp.close() } catch (_: Throwable) {}; throw t }
+        }
+        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+        override fun createSocket(): Socket = PinnedTcpSocket()
+        override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket {
+            if (!s.isConnected || !isPinnedSafePeer(s.inetAddress)) {
+                try { s.close() } catch (_: Throwable) {}; throw IOException("Unpinned/SSRF peer blocked")
+            }
+            return delegate.createSocket(s, sniHost, port, autoClose)
+        }
+        override fun createSocket(host: String, port: Int): Socket = openPinned(port)
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket = openPinned(port, localHost, localPort)
+        override fun createSocket(host: InetAddress, port: Int): Socket = openPinned(port)
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket = openPinned(port, localAddress, localPort)
+    }
+
+    private fun pinnedHv(orig: HostnameVerifier, host: String): HostnameVerifier = HostnameVerifier { _, sess -> orig.verify(host, sess) }
+
+    internal fun prepareOutboundConnection(conn: HttpURLConnection, urlStr: String, requireHttps: Boolean): Boolean {
+        val host = try { URL(urlStr).host?.lowercase(Locale.ROOT).orEmpty() } catch (_: Throwable) { "" }
+        if (host.isEmpty()) return false
+        if (!requireHttps && (host == "127.0.0.1" || host == "localhost")) return true
+        val addrs = (try { dnsResolver(host) } catch (_: Throwable) { return false }).toList()
+        if (addrs.isEmpty() || addrs.any { isForbiddenSsrfAddress(it) }) return false
+        if (conn is HttpsURLConnection) {
+            try {
+                conn.sslSocketFactory = PinnedDnsSslSocketFactory(conn.sslSocketFactory, host, addrs, conn.connectTimeout)
+                conn.hostnameVerifier = pinnedHv(conn.hostnameVerifier, host)
+            } catch (_: Throwable) { return false }
         }
         return true
     }
@@ -305,23 +394,19 @@ object WallpaperWeatherHelpers {
             if (rawAuthority.indexOf(':', colonIdx + 1) >= 0) return false
             val portStr = rawAuthority.substring(colonIdx + 1)
             if (portStr.isEmpty() || portStr.length > 5 || portStr[0] == '0' || !portStr.all { it in '0'..'9' }) return false
-            val portVal = portStr.toIntOrNull() ?: return false
-            if (portVal !in 1..65535) return false
+            if ((portStr.toIntOrNull() ?: return false) !in 1..65535) return false
         }
         val uri = try { URI(urlStr) } catch (_: Throwable) { return false }
         val parsed = try { URL(urlStr) } catch (_: Throwable) { return false }
         val proto = parsed.protocol.lowercase(Locale.ROOT)
-        if (!uri.scheme.equals(proto, ignoreCase = true)) return false
-        if (parsed.port != -1 && parsed.port !in 1..65535) return false
-        if (requireHttps) {
-            if (proto != "https" || (parsed.port != -1 && parsed.port != 443)) return false
-        } else if (proto != "http" && proto != "https") return false
+        if (!uri.scheme.equals(proto, ignoreCase = true) || (parsed.port != -1 && parsed.port !in 1..65535)) return false
+        if (requireHttps) { if (proto != "https" || (parsed.port != -1 && parsed.port != 443)) return false }
+        else if (proto != "http" && proto != "https") return false
         if (parsed.userInfo != null || uri.rawUserInfo != null) return false
         val uriHost = uri.host ?: return false; val urlHost = parsed.host ?: return false
         if (!uriHost.equals(urlHost, ignoreCase = true) || uri.port != parsed.port) return false
         val host = urlHost.lowercase(Locale.ROOT)
-        if (host.endsWith('.')) return false
-        return isValidDnsHost(host) && host in allowedHosts
+        return !host.endsWith('.') && isValidDnsHost(host) && host in allowedHosts
     }
 
     /** Настенный дедлайн для HttpURLConnection (делегирует в HttpDeadlineSupport). */
@@ -339,71 +424,36 @@ object WallpaperWeatherHelpers {
 
 /** Метаданные часового пояса города, ISO-дат и эпох прогноза погоды (без смешения device TZ и city TZ). */
 data class WeatherForecastMeta(
-    val timezoneId: String,
-    val utcOffsetSeconds: Int?,
-    val dailyIsoDates: List<String>,
-    val dailySunTimes: Map<String, Pair<String, String>>,
-    val hourlyEpochMs: List<Long>,
-    val baseCityEpochMs: Long,
-    val hasCurrentTime: Boolean
+    val timezoneId: String, val utcOffsetSeconds: Int?, val dailyIsoDates: List<String>,
+    val dailySunTimes: Map<String, Pair<String, String>>, val hourlyEpochMs: List<Long>,
+    val baseCityEpochMs: Long, val hasCurrentTime: Boolean
 )
 
 object WeatherTimeCodec {
-
-    private const val MAX_META_CACHE = 512
-    private const val MAX_OFFSET_SEC = 18 * 3600
-    private const val RTC_SKEW_THRESHOLD_MS = 2L * 3_600_000L
-    private const val MIN_SANE_EPOCH_MS = 1_577_836_800_000L // 2020-01-01T00:00:00Z
+    private const val MAX_META_CACHE = 512; private const val MAX_OFFSET_SEC = 18 * 3600
+    private const val RTC_SKEW_THRESHOLD_MS = 2L * 3_600_000L; private const val MIN_SANE_EPOCH_MS = 1_577_836_800_000L
     private val LOCALE_RU: Locale = Locale.forLanguageTag("ru")
     private val HHMM_ONLY_REGEX = Regex("^([01]\\d|2[0-3]):([0-5]\\d)(?::[0-5]\\d)?$")
     private val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
     private val ISO_LOCAL_DT_REGEX = Regex("^(\\d{4}-\\d{2}-\\d{2})T([01]\\d|2[0-3]):([0-5]\\d)(?::([0-5]\\d)(?:\\.\\d{1,9})?)?$")
-    private val ISO_OFFSET_DT_REGEX = Regex("^(\\d{4}-\\d{2}-\\d{2})T([01]\\d|2[0-3]):([0-5]\\d)(?::([0-5]\\d)(?:\\.\\d{1,9})?)?(Z|[+-](?:[01]\\d|2[0-3]):[0-5]\\d)$")
+    private val ISO_OFFSET_DT_REGEX = Regex("^(\\d{4}-\\d{2}-\\d{2})T([01]\\d|2[0-3]):([0-5]\\d)(?::([0-5]\\d)(?:\\.\\d{1,9})?)?(Z|[+-](?:(?:0\\d|1[0-7]):[0-5]\\d|18:00))$")
     private val COMPACT_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, d MMM", LOCALE_RU)
     private val HHMM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 
-    private class IdentityWeakKey(
-        referent: WeatherSnapshot,
-        queue: ReferenceQueue<WeatherSnapshot>?
-    ) : WeakReference<WeatherSnapshot>(referent, queue) {
+    private class IdentityWeakKey(referent: WeatherSnapshot, queue: ReferenceQueue<WeatherSnapshot>?) : WeakReference<WeatherSnapshot>(referent, queue) {
         val identityHash: Int = System.identityHashCode(referent)
         override fun hashCode(): Int = identityHash
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (other !is IdentityWeakKey) return false
-            val a = get(); val b = other.get()
-            return a != null && a === b
-        }
+        override fun equals(other: Any?): Boolean = this === other || (other is IdentityWeakKey && get().let { a -> a != null && a === other.get() })
     }
-
-    private val metaLock = Any()
-    private val metaQueue = ReferenceQueue<WeatherSnapshot>()
+    private val metaLock = Any(); private val metaQueue = ReferenceQueue<WeatherSnapshot>()
     private val metaCache = object : LinkedHashMap<IdentityWeakKey, WeatherForecastMeta>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<IdentityWeakKey, WeatherForecastMeta>?): Boolean =
-            size > MAX_META_CACHE
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<IdentityWeakKey, WeatherForecastMeta>?): Boolean = size > MAX_META_CACHE
     }
-
-    private fun drainMetaQueueLocked() {
-        while (true) {
-            val stale = metaQueue.poll() ?: break
-            metaCache.remove(stale)
-        }
-    }
-
-    fun attachMeta(snap: WeatherSnapshot, meta: WeatherForecastMeta) = synchronized(metaLock) {
-        drainMetaQueueLocked()
-        metaCache[IdentityWeakKey(snap, metaQueue)] = meta
-    }
-
-    fun resolveSnapshotMeta(snap: WeatherSnapshot): WeatherForecastMeta? = synchronized(metaLock) {
-        drainMetaQueueLocked()
-        metaCache[IdentityWeakKey(snap, null)]
-    }
-
-    fun clearMetaCacheForTest() = synchronized(metaLock) {
-        metaCache.clear()
-        while (metaQueue.poll() != null) Unit
-    }
+    private fun drainMetaQueueLocked() { while (true) metaCache.remove(metaQueue.poll() ?: break) }
+    fun attachMeta(snap: WeatherSnapshot, meta: WeatherForecastMeta) = synchronized(metaLock) { drainMetaQueueLocked(); metaCache[IdentityWeakKey(snap, metaQueue)] = meta }
+    fun resolveSnapshotMeta(snap: WeatherSnapshot): WeatherForecastMeta? = synchronized(metaLock) { drainMetaQueueLocked(); metaCache[IdentityWeakKey(snap, null)] }
+    internal fun lookupMeta(snap: WeatherSnapshot): WeatherForecastMeta? = resolveSnapshotMeta(snap)
+    fun clearMetaCacheForTest() = synchronized(metaLock) { metaCache.clear(); while (metaQueue.poll() != null) Unit }
 
     fun resolveCityZone(timezoneId: String?, utcOffsetSeconds: Int?): ZoneId {
         val cleanTz = timezoneId?.trim().orEmpty()
@@ -413,36 +463,24 @@ object WeatherTimeCodec {
         }
         return if (utcOffsetSeconds != null && utcOffsetSeconds in -MAX_OFFSET_SEC..MAX_OFFSET_SEC) ZoneOffset.ofTotalSeconds(utcOffsetSeconds) else ZoneOffset.UTC
     }
-
-    fun formatEpochHm(epochMs: Long, zone: ZoneId): String =
-        HHMM_FMT.format(Instant.ofEpochMilli(epochMs).atZone(zone))
+    fun formatEpochHm(epochMs: Long, zone: ZoneId): String = HHMM_FMT.format(Instant.ofEpochMilli(epochMs).atZone(zone))
+    fun parseLocalDateOrNull(isoDate: String): LocalDate? = if (!ISO_DATE_REGEX.matches(isoDate)) null else try { LocalDate.parse(isoDate) } catch (_: Throwable) { null }
 
     fun extractIsoTime(raw: String?): String {
-        val t = raw?.trim().orEmpty()
-        if (t.isEmpty()) return ""
+        val t = raw?.trim().orEmpty(); if (t.isEmpty()) return ""
         if (t.contains('T')) {
             val m = ISO_LOCAL_DT_REGEX.matchEntire(t) ?: ISO_OFFSET_DT_REGEX.matchEntire(t) ?: return ""
-            if (parseLocalDateOrNull(m.groupValues[1]) == null) return ""
-            return "${m.groupValues[2]}:${m.groupValues[3]}"
+            return if (parseLocalDateOrNull(m.groupValues[1]) == null) "" else "${m.groupValues[2]}:${m.groupValues[3]}"
         }
         val hm = HHMM_ONLY_REGEX.matchEntire(t) ?: return ""
         return "${hm.groupValues[1]}:${hm.groupValues[2]}"
     }
-
     fun extractIsoDate(raw: String?): String {
-        val t = raw?.trim().orEmpty()
-        if (t.isEmpty()) return ""
-        val datePart = if (t.contains('T')) {
-            (ISO_LOCAL_DT_REGEX.matchEntire(t) ?: ISO_OFFSET_DT_REGEX.matchEntire(t))?.groupValues?.get(1) ?: return ""
-        } else {
-            if (!ISO_DATE_REGEX.matches(t)) return ""
-            t
-        }
+        val t = raw?.trim().orEmpty(); if (t.isEmpty()) return ""
+        val datePart = if (t.contains('T')) (ISO_LOCAL_DT_REGEX.matchEntire(t) ?: ISO_OFFSET_DT_REGEX.matchEntire(t))?.groupValues?.get(1) ?: return ""
+        else if (ISO_DATE_REGEX.matches(t)) t else return ""
         return if (parseLocalDateOrNull(datePart) != null) datePart else ""
     }
-
-    fun parseLocalDateOrNull(isoDate: String): LocalDate? =
-        if (!ISO_DATE_REGEX.matches(isoDate)) null else try { LocalDate.parse(isoDate) } catch (_: Throwable) { null }
 
     fun formatCompactIsoDate(isoDate: String): String {
         val d = parseLocalDateOrNull(isoDate) ?: return isoDate
@@ -453,19 +491,14 @@ object WeatherTimeCodec {
     fun resolveDayLabel(isoDate: String, todayIsoDate: String, fallbackIndex: Int = -1): String {
         val target = parseLocalDateOrNull(isoDate); val today = parseLocalDateOrNull(todayIsoDate)
         if (target != null && today != null) {
-            return when (ChronoUnit.DAYS.between(today, target)) {
-                0L -> "Сегодня"; 1L -> "Завтра"; else -> formatCompactIsoDate(isoDate)
-            }
+            return when (ChronoUnit.DAYS.between(today, target)) { 0L -> "Сегодня"; 1L -> "Завтра"; else -> formatCompactIsoDate(isoDate) }
         }
         return when (fallbackIndex) { 0 -> "Сегодня"; 1 -> "Завтра"; else -> formatCompactIsoDate(isoDate) }
     }
 
     fun parseCityEpochMs(isoDateTime: String, zone: ZoneId, exactOffsetSec: Int? = null, prevEpochMs: Long = Long.MIN_VALUE): Long? {
-        val clean = isoDateTime.trim()
-        if (clean.isEmpty()) return null
-        if (ISO_OFFSET_DT_REGEX.matches(clean)) {
-            return try { OffsetDateTime.parse(clean).toInstant().toEpochMilli() } catch (_: Throwable) { null }
-        }
+        val clean = isoDateTime.trim(); if (clean.isEmpty()) return null
+        if (ISO_OFFSET_DT_REGEX.matches(clean)) return try { OffsetDateTime.parse(clean).toInstant().toEpochMilli() } catch (_: Throwable) { null }
         if (!ISO_LOCAL_DT_REGEX.matches(clean)) return null
         val ldt = try { LocalDateTime.parse(clean) } catch (_: Throwable) { return null }
         val offsets = zone.rules.getValidOffsets(ldt)
@@ -496,29 +529,25 @@ object WeatherTimeCodec {
             return meta.baseCityEpochMs + elapsed
         }
         if (fetchedAtMs < 0L) return nowEpochMs
-        val skewAtFetch = fetchedAtMs < MIN_SANE_EPOCH_MS ||
-            abs(fetchedAtMs - meta.baseCityEpochMs) > RTC_SKEW_THRESHOLD_MS
+        val skewAtFetch = fetchedAtMs < MIN_SANE_EPOCH_MS || abs(fetchedAtMs - meta.baseCityEpochMs) > RTC_SKEW_THRESHOLD_MS
         if (!skewAtFetch) return nowEpochMs
+        if (fetchedAtMs >= MIN_SANE_EPOCH_MS && fetchedAtMs < meta.baseCityEpochMs) {
+            return if (nowEpochMs < meta.baseCityEpochMs) meta.baseCityEpochMs + maxOf(0L, nowEpochMs - fetchedAtMs) else nowEpochMs
+        }
         val distFromFetch = if (nowEpochMs >= fetchedAtMs) nowEpochMs - fetchedAtMs else fetchedAtMs - nowEpochMs
         val deltaFromBase = if (nowEpochMs >= meta.baseCityEpochMs) nowEpochMs - meta.baseCityEpochMs else meta.baseCityEpochMs - nowEpochMs
-        if (distFromFetch < deltaFromBase) {
-            val deltaFromFetch = if (nowEpochMs > fetchedAtMs) nowEpochMs - fetchedAtMs else 0L
-            return meta.baseCityEpochMs + deltaFromFetch
-        }
-        return nowEpochMs
+        return if (distFromFetch < deltaFromBase) meta.baseCityEpochMs + maxOf(0L, nowEpochMs - fetchedAtMs) else nowEpochMs
     }
 
     fun resolveDynamicSnapshot(snap: WeatherSnapshot, nowEpochMs: Long = System.currentTimeMillis()): WeatherSnapshot {
         val meta = resolveSnapshotMeta(snap) ?: return snap
         if (!meta.hasCurrentTime && meta.timezoneId.isEmpty() && meta.utcOffsetSeconds == null) return snap
         val zone = resolveCityZone(meta.timezoneId, meta.utcOffsetSeconds)
-        val effectiveNowMs = resolveEffectiveNowMs(meta, snap.fetchedAtMs, nowEpochMs)
-        val cityNow = Instant.ofEpochMilli(effectiveNowMs).atZone(zone)
+        val cityNow = Instant.ofEpochMilli(resolveEffectiveNowMs(meta, snap.fetchedAtMs, nowEpochMs)).atZone(zone)
         val todayDate = cityNow.toLocalDate(); val todayIso = todayDate.toString()
         val hourFloorMs = cityNow.withMinute(0).withSecond(0).withNano(0).toInstant().toEpochMilli()
 
-        val newDaily = ArrayList<DailyForecast>(snap.daily.size)
-        val newDailyIsos = ArrayList<String>(snap.daily.size)
+        val newDaily = ArrayList<DailyForecast>(snap.daily.size); val newDailyIsos = ArrayList<String>(snap.daily.size)
         for (i in snap.daily.indices) {
             val d = snap.daily[i]; val iso = meta.dailyIsoDates.getOrNull(i).orEmpty()
             val itemDate = parseLocalDateOrNull(iso)
@@ -527,8 +556,7 @@ object WeatherTimeCodec {
             newDaily.add(if (lbl == d.dayLabel) d else d.copy(dayLabel = lbl))
             newDailyIsos.add(iso)
         }
-        val newHourly = ArrayList<HourlyForecast>(snap.hourly.size)
-        val newHourlyEpochs = ArrayList<Long>(snap.hourly.size)
+        val newHourly = ArrayList<HourlyForecast>(snap.hourly.size); val newHourlyEpochs = ArrayList<Long>(snap.hourly.size)
         for (i in snap.hourly.indices) {
             val ep = meta.hourlyEpochMs.getOrNull(i)
             if (ep != null && ep < hourFloorMs) continue
@@ -536,8 +564,7 @@ object WeatherTimeCodec {
             if (ep != null) newHourlyEpochs.add(ep)
         }
         val sunPair = meta.dailySunTimes[todayIso]
-        val newSunrise = sunPair?.first ?: snap.sunrise
-        val newSunset = sunPair?.second ?: snap.sunset
+        val newSunrise = sunPair?.first ?: snap.sunrise; val newSunset = sunPair?.second ?: snap.sunset
         val todayDailyIdx = newDailyIsos.indexOf(todayIso)
         val todayDailyPrecip = if (todayDailyIdx >= 0) newDaily.getOrNull(todayDailyIdx)?.precipProb?.takeIf { it >= 0 } else null
         val rolled = newDaily != snap.daily || newHourly != snap.hourly
@@ -548,10 +575,7 @@ object WeatherTimeCodec {
         } else snap.precipProb
 
         if (!rolled && newSunrise == snap.sunrise && newSunset == snap.sunset && newPrecipProb == snap.precipProb) return snap
-        val projected = snap.copy(
-            daily = newDaily, hourly = newHourly,
-            sunrise = newSunrise, sunset = newSunset, precipProb = newPrecipProb
-        )
+        val projected = snap.copy(daily = newDaily, hourly = newHourly, sunrise = newSunrise, sunset = newSunset, precipProb = newPrecipProb)
         attachMeta(projected, meta.copy(dailyIsoDates = newDailyIsos, hourlyEpochMs = newHourlyEpochs))
         return projected
     }

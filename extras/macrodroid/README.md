@@ -20,15 +20,16 @@ Control Ambient Home from your Android phone or tablet using MacroDroid's **HTTP
 | Toggle Night Cinema Mode | `POST http://<TV_IP>:8765/api/action` | `{"action":"night_toggle"}` |
 | Start 30-min Sleep Timer | `POST http://<TV_IP>:8765/api/action` | `{"action":"sleep_timer","minutes":30}` |
 | Start Ambient Screensaver | `POST http://<TV_IP>:8765/api/action` | `{"action":"ambient_now"}` |
+| True OLED Audio Blackout | `POST http://<TV_IP>:8765/api/action` | `{"action":"audio_blackout"}` |
 | Play / Pause Media | `POST http://<TV_IP>:8765/api/action` | `{"action":"media_play_pause"}` |
-| Volume Set / Step / Mute | `POST http://<TV_IP>:8765/api/action` | `{"action":"volume_set","level":7}`, `{"action":"volume_step","delta":1}`, or `{"action":"volume_mute"}` |
-| Switch Wallpaper | `POST http://<TV_IP>:8765/api/action` | `{"action":"next_wallpaper"}` |
+| Volume Set / Percent / Step / Mute | `POST http://<TV_IP>:8765/api/action` | `{"action":"volume_set","level":7}`, `{"action":"volume_set","percent":35}`, `{"action":"volume_step","delta":1}`, or `{"action":"volume_mute"}` |
+| Switch Wallpaper / Refresh Daily | `POST http://<TV_IP>:8765/api/action` | `{"action":"next_wallpaper"}` or `{"action":"refresh_daily_wallpaper"}` |
 | Launch App by Package | `POST http://<TV_IP>:8765/api/launch` | `{"package":"org.smarttube.stable"}` |
 | Open URL on TV | `POST http://<TV_IP>:8765/api/open_url` | `{"url":"https://example.com"}` |
 | Wake Home PC (WoL) | `POST http://<TV_IP>:8765/api/action` | `{"action":"wol"}` |
 | Send UTF-8 Text (unrooted copies to clipboard; root bridge also pastes) | `POST http://<TV_IP>:8765/api/text` | `{"text":"Hello TV"}` |
 
-> **Volume `level` range (`STREAM_MUSIC`):** `volume_set` uses raw Android `STREAM_MUSIC` step indices (`0..volume.max`, typically `0..15` on Android TV — **not** `0..100` percent). Passing a percentage value above `volume.max` gets clamped to maximum volume (100% full blast). Query `GET /api/status` to read `volume.max` for your device.
+> **Volume `level` vs `percent` (`STREAM_MUSIC`):** `volume_set` with `"level"` uses raw Android `STREAM_MUSIC` step indices (`0..volume.max`, typically `0..15` on Android TV — **not** `0..100` percent; passing a `"level"` above `volume.max` gets clamped to maximum volume). For normalized percentages across devices, pass `"percent": 0..100` (e.g. `{"action":"volume_set","percent":35}`), or query `GET /api/status` to read `volume.max`.
 >
 > **SmartTube package IDs:** Use `org.smarttube.stable` (or `org.smarttube.beta` for the beta channel).
 

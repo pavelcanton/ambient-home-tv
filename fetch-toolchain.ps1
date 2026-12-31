@@ -11,7 +11,11 @@ if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains 'Tls13') { $tls = $tl
 
 function Assert-NoToolchainReservedDeviceName {
     param([Parameter(Mandatory = $true)][string]$PathText)
-    $cleaned = $PathText -replace '^\\\\[?.]\\', ''
+    $pTrim = $PathText.Trim()
+    if ($pTrim -match '^(?:[\\/]{2}\?[\\/]UNC[\\/]|[\\/]{2}(?![?.][\\/][A-Za-z]:[\\/])|[A-Za-z0-9_.-]+::[\\/]{2})') {
+        throw "Refusing UNC/Win32 device network path: $PathText"
+    }
+    $cleaned = $pTrim -replace '^[\\/]{2}[?.][\\/]', ''
     $segs = $cleaned -split '[\\/]'
     for ($i = 0; $i -lt $segs.Count; $i++) {
         $seg = $segs[$i]
@@ -33,7 +37,8 @@ function Assert-NoToolchainReservedDeviceName {
 
 function Assert-NoToolchainReparsePoint {
     param([Parameter(Mandatory = $true)][string]$Path)
-    $cur = [System.IO.Path]::GetFullPath($Path)
+    $norm = ($Path.Trim() -replace '^[\\/]{2}[?.][\\/](?=[A-Za-z]:[\\/])', '')
+    $cur = [System.IO.Path]::GetFullPath($norm)
     while (-not [string]::IsNullOrEmpty($cur)) {
         $item = Get-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue
         if ($null -ne $item -and ([int]$item.Attributes -ne -1) -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
@@ -48,7 +53,9 @@ function Assert-NoToolchainReparsePoint {
 if ([string]::IsNullOrWhiteSpace($Root)) {
     $Root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "tools\android-build"))
 } else {
-    if ($null -ne $ExecutionContext -and $null -ne $ExecutionContext.SessionState -and ($Root -notmatch '^\\\\[?.]\\')) {
+    Assert-NoToolchainReservedDeviceName -PathText $Root
+    $Root = ($Root.Trim() -replace '^[\\/]{2}[?.][\\/](?=[A-Za-z]:[\\/])', '')
+    if ($null -ne $ExecutionContext -and $null -ne $ExecutionContext.SessionState -and ($Root -notmatch '^[\\/]{2}[?.][\\/]')) {
         $prov = $null; $drv = $null
         try {
             $resolvedRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Root, [ref]$prov, [ref]$drv)
@@ -60,11 +67,9 @@ if ([string]::IsNullOrWhiteSpace($Root)) {
             $pName = if ($null -ne $prov) { $prov.Name } else { 'unknown' }
             throw "Refusing non-FileSystem PSProvider '$pName' for -Root: $Root"
         }
-        Assert-NoToolchainReservedDeviceName -PathText $Root
         Assert-NoToolchainReservedDeviceName -PathText $resolvedRoot
         $Root = [System.IO.Path]::GetFullPath($resolvedRoot)
     } else {
-        Assert-NoToolchainReservedDeviceName -PathText $Root
         if ([System.IO.Path]::IsPathRooted($Root)) {
             $Root = [System.IO.Path]::GetFullPath($Root)
         } else {
@@ -134,66 +139,111 @@ function Invoke-HttpsDownload {
         [int]$TimeoutMs = 1800000,
         [int]$MaxRedirects = 10
     )
+    if ($TimeoutMs -le 0) { throw "TimeoutMs must be > 0 (got $TimeoutMs)" }
     $currentUri = New-Object System.Uri($Uri)
     if ($currentUri.Scheme -cne 'https') {
         throw "Refusing non-HTTPS download URL: $currentUri"
     }
-    for ($hop = 0; $hop -le $MaxRedirects; $hop++) {
-        $req = [System.Net.HttpWebRequest]::Create($currentUri)
-        $req.AllowAutoRedirect = $false
-        $req.Timeout = $TimeoutMs
-        $req.ReadWriteTimeout = $TimeoutMs
-        $req.UserAgent = 'AmbientHome-FetchToolchain/1.0'
-        $resp = $null
-        try {
-            $resp = [System.Net.HttpWebResponse]$req.GetResponse()
-            $code = [int]$resp.StatusCode
-            if ($code -in @(301, 302, 303, 307, 308)) {
-                $loc = $resp.Headers['Location']
-                if ([string]::IsNullOrWhiteSpace($loc)) {
-                    throw "Redirect ($code) missing Location header from $currentUri"
-                }
-                $nextUri = New-Object System.Uri($currentUri, $loc)
-                if ($nextUri.Scheme -cne 'https') {
-                    throw "Refusing insecure non-HTTPS redirect from $currentUri to $nextUri"
-                }
-                if ($hop -ge $MaxRedirects) {
-                    throw "Too many HTTPS redirects (> $MaxRedirects) for $Uri"
-                }
-                $currentUri = $nextUri
-                continue
-            }
-            if ($code -lt 200 -or $code -ge 300) {
-                throw "HTTP $code downloading $currentUri"
-            }
-            if ($resp.ContentLength -gt $MaxBytes) {
-                throw "Download Content-Length ($($resp.ContentLength)) exceeds MaxBytes ($MaxBytes) for $currentUri"
-            }
-            $respStream = $resp.GetResponseStream()
-            $outStream = New-Object System.IO.FileStream($DestinationPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    $dlSw = [System.Diagnostics.Stopwatch]::StartNew()
+    $completedOk = $false
+    try {
+        for ($hop = 0; $hop -le $MaxRedirects; $hop++) {
+            $remHop = $TimeoutMs - [int]$dlSw.ElapsedMilliseconds
+            if ($remHop -le 0) { throw "HTTPS download timed out after ${TimeoutMs}ms for $Uri" }
+            $req = [System.Net.HttpWebRequest]::Create($currentUri)
+            $req.AllowAutoRedirect = $false
+            $req.Timeout = $remHop
+            $req.ReadWriteTimeout = $remHop
+            $req.UserAgent = 'AmbientHome-FetchToolchain/1.0'
+            $resp = $null
             try {
-                $buf = New-Object byte[] 65536
-                [int64]$totalRead = 0L
-                while ($true) {
-                    $n = $respStream.Read($buf, 0, $buf.Length)
-                    if ($n -le 0) { break }
-                    $totalRead += $n
-                    if ($totalRead -gt $MaxBytes) {
-                        throw "Download exceeded MaxBytes ($MaxBytes) for $currentUri"
+                $respTask = $req.GetResponseAsync()
+                while (-not $respTask.IsCompleted) {
+                    $remR = $TimeoutMs - [int]$dlSw.ElapsedMilliseconds
+                    if ($remR -le 0) {
+                        try { $req.Abort() } catch { $null = $_ }
+                        throw "HTTPS download timed out after ${TimeoutMs}ms waiting for headers from $currentUri"
                     }
-                    $outStream.Write($buf, 0, $n)
+                    [void]$respTask.Wait([math]::Min(50, $remR))
                 }
-                $outStream.Flush($true)
+                try {
+                    $resp = [System.Net.HttpWebResponse]$respTask.GetAwaiter().GetResult()
+                } catch [System.Net.WebException] {
+                    if ($null -ne $_.Exception.Response) { try { $_.Exception.Response.Dispose() } catch { $null = $_ } }
+                    throw
+                }
+                $code = [int]$resp.StatusCode
+                if ($code -in @(301, 302, 303, 307, 308)) {
+                    $loc = $resp.Headers['Location']
+                    if ([string]::IsNullOrWhiteSpace($loc)) {
+                        throw "Redirect ($code) missing Location header from $currentUri"
+                    }
+                    $nextUri = New-Object System.Uri($currentUri, $loc)
+                    if ($nextUri.Scheme -cne 'https') {
+                        throw "Refusing insecure non-HTTPS redirect from $currentUri to $nextUri"
+                    }
+                    if ($hop -ge $MaxRedirects) {
+                        throw "Too many HTTPS redirects (> $MaxRedirects) for $Uri"
+                    }
+                    $currentUri = $nextUri
+                    continue
+                }
+                if ($code -lt 200 -or $code -ge 300) {
+                    throw "HTTP $code downloading $currentUri"
+                }
+                [int64]$expectedLen = $resp.ContentLength
+                if ($expectedLen -gt $MaxBytes) {
+                    throw "Download Content-Length ($expectedLen) exceeds MaxBytes ($MaxBytes) for $currentUri"
+                }
+                $respStream = $resp.GetResponseStream()
+                $outStream = New-Object System.IO.FileStream($DestinationPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                try {
+                    $buf = New-Object byte[] 65536
+                    [int64]$totalRead = 0L
+                    while ($true) {
+                        $remB = $TimeoutMs - [int]$dlSw.ElapsedMilliseconds
+                        if ($remB -le 0) {
+                            try { $req.Abort() } catch { $null = $_ }
+                            throw "HTTPS download timed out after ${TimeoutMs}ms reading $currentUri"
+                        }
+                        $readTask = $respStream.ReadAsync($buf, 0, $buf.Length)
+                        while (-not $readTask.IsCompleted) {
+                            $remW = $TimeoutMs - [int]$dlSw.ElapsedMilliseconds
+                            if ($remW -le 0) {
+                                try { $req.Abort() } catch { $null = $_ }
+                                throw "HTTPS download timed out after ${TimeoutMs}ms reading $currentUri"
+                            }
+                            [void]$readTask.Wait([math]::Min(50, $remW))
+                        }
+                        $n = $readTask.GetAwaiter().GetResult()
+                        if ($n -le 0) { break }
+                        $totalRead += $n
+                        if ($totalRead -gt $MaxBytes) {
+                            try { $req.Abort() } catch { $null = $_ }
+                            throw "Download exceeded MaxBytes ($MaxBytes) for $currentUri"
+                        }
+                        $outStream.Write($buf, 0, $n)
+                    }
+                    if ($expectedLen -ge 0L -and $totalRead -ne $expectedLen) {
+                        throw "Truncated HTTPS download for ${currentUri}: read $totalRead of $expectedLen bytes"
+                    }
+                    $outStream.Flush($true)
+                    $completedOk = $true
+                } finally {
+                    $outStream.Dispose()
+                    if ($null -ne $respStream) { $respStream.Dispose() }
+                }
+                return
             } finally {
-                $outStream.Dispose()
-                if ($null -ne $respStream) { $respStream.Dispose() }
+                if ($null -ne $resp) { $resp.Dispose() }
             }
-            return
-        } finally {
-            if ($null -ne $resp) { $resp.Dispose() }
+        }
+        throw "Failed to complete download after redirect loop: $Uri"
+    } finally {
+        if (-not $completedOk -and (Test-Path -LiteralPath $DestinationPath -PathType Leaf)) {
+            Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
         }
     }
-    throw "Failed to complete download after redirect loop: $Uri"
 }
 
 function Install-Archive {
@@ -204,6 +254,7 @@ function Install-Archive {
         [string]$ExpectedSha256,
         [string[]]$RequiredRelativeFiles = @()
     )
+    $ErrorActionPreference = 'Stop'
     function Assert-LocalReservedName {
         param([Parameter(Mandatory = $true)][string]$PathText)
         $cleaned = $PathText -replace '^\\\\[?.]\\', ''
@@ -265,14 +316,18 @@ function Install-Archive {
 
     if ([string]::IsNullOrWhiteSpace($TargetDir)) { throw "TargetDir must not be empty" }
     if ([string]::IsNullOrWhiteSpace($ZipPath)) { throw "ZipPath must not be empty" }
+    $expNorm = if ($null -ne $ExpectedSha256) { $ExpectedSha256.Trim().ToLowerInvariant() } else { '' }
+    if ([string]::IsNullOrEmpty($expNorm) -or $expNorm -cnotmatch '^[0-9a-f]{64}\z') {
+        throw "Invalid or missing ExpectedSha256 (64-char lowercase hex required): '$ExpectedSha256'"
+    }
     Assert-LocalReservedName -PathText $TargetDir
     Assert-LocalReservedName -PathText $ZipPath
-    $TargetDir = [System.IO.Path]::GetFullPath($TargetDir)
+    $TargetDir = [System.IO.Path]::GetFullPath(($TargetDir.Trim() -replace '^[\\/]{2}[?.][\\/](?=[A-Za-z]:[\\/])', ''))
     $tdPathRoot = [System.IO.Path]::GetPathRoot($TargetDir)
     if (-not [string]::IsNullOrEmpty($tdPathRoot) -and $TargetDir.Length -gt $tdPathRoot.Length) {
         $TargetDir = $TargetDir.TrimEnd('\', '/')
     }
-    $ZipPath = [System.IO.Path]::GetFullPath($ZipPath)
+    $ZipPath = [System.IO.Path]::GetFullPath(($ZipPath.Trim() -replace '^[\\/]{2}[?.][\\/](?=[A-Za-z]:[\\/])', ''))
     Assert-LocalReservedName -PathText $TargetDir
     Assert-LocalReservedName -PathText $ZipPath
     Assert-NoToolchainReparsePoint -Path $TargetDir
@@ -347,6 +402,10 @@ function Install-Archive {
         if (-not (Test-Path -LiteralPath $ZipPath -PathType Leaf)) {
             throw "Archive file not found for extraction: $ZipPath"
         }
+        $targetParent = Split-Path -Parent $TargetDir
+        if (-not [string]::IsNullOrEmpty($targetParent) -and -not (Test-Path -LiteralPath $targetParent -PathType Container)) {
+            [void][System.IO.Directory]::CreateDirectory($targetParent)
+        }
         $stageTag = "$PID.$([guid]::NewGuid().ToString('N'))"
         $tmpDir = "${TargetDir}_tmp_$stageTag"
         $bakDir = "${TargetDir}_bak_$stageTag"
@@ -373,15 +432,48 @@ function Install-Archive {
             } finally {
                 $srcZipFs.Dispose()
             }
-            if ($expNorm) {
-                $actualZipSha = Get-LocalFileSha256 -FilePath $tmpZip
-                if ($actualZipSha -cne $expNorm) {
-                    throw "SHA-256 verification failed before extraction for ${ZipPath}: got $actualZipSha, expected $expNorm"
-                }
+            $actualZipSha = Get-LocalFileSha256 -FilePath $tmpZip
+            if ($actualZipSha -cne $expNorm) {
+                throw "SHA-256 verification failed before extraction for ${ZipPath}: got $actualZipSha, expected $expNorm"
             }
 
-            # Extract & validate layout in unique temp dir BEFORE touching any existing working TargetDir
-            Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
+            # Extract & validate layout in unique temp dir via .NET ZipFile (ZipSlip/ADS/reparse-safe, zero Expand-Archive cmdlet)
+            Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+            New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+            $tmpRootFull = [System.IO.Path]::GetFullPath($tmpDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+            $za = [System.IO.Compression.ZipFile]::OpenRead($tmpZip)
+            try {
+                foreach ($ent in $za.Entries) {
+                    $relE = ($ent.FullName -replace '/', '\')
+                    if ([string]::IsNullOrWhiteSpace($relE)) { continue }
+                    if ($relE.StartsWith('\') -or $relE.IndexOf(':') -ge 0 -or $relE -match '(?:^|\\)\.\.(?:\\|\z)') {
+                        throw "Unsafe ZipSlip/colon entry '$($ent.FullName)' in $ZipPath"
+                    }
+                    $unixMode = (($ent.ExternalAttributes -shr 16) -band 0xF000)
+                    $winAttrs = ($ent.ExternalAttributes -band 0xFFFF)
+                    if ($unixMode -eq 0xA000 -or (($winAttrs -band [int][System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                        throw "Refusing symlink/reparse entry '$($ent.FullName)' in $ZipPath"
+                    }
+                    Assert-LocalReservedName -PathText $relE
+                    $destPath = [System.IO.Path]::GetFullPath((Join-Path $tmpDir $relE))
+                    if (-not $destPath.StartsWith($tmpRootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        throw "ZipSlip path traversal detected for '$($ent.FullName)' in $ZipPath"
+                    }
+                    if ($ent.FullName.EndsWith('/') -or $ent.FullName.EndsWith('\')) {
+                        New-Item -ItemType Directory -Force -Path $destPath | Out-Null
+                    } else {
+                        $pDir = Split-Path -Parent $destPath
+                        if (-not (Test-Path -LiteralPath $pDir -PathType Container)) { New-Item -ItemType Directory -Force -Path $pDir | Out-Null }
+                        $inSt = $ent.Open()
+                        try {
+                            $outSt = New-Object System.IO.FileStream($destPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                            try { $inSt.CopyTo($outSt) } finally { $outSt.Dispose() }
+                        } finally { $inSt.Dispose() }
+                    }
+                }
+            } finally {
+                $za.Dispose()
+            }
             $inner = Get-ChildItem -LiteralPath $tmpDir -Directory | Select-Object -First 1
             if (-not $inner) { throw "Unexpected archive layout in $ZipPath (no top-level directory)" }
             foreach ($reqRel in $RequiredRelativeFiles) {
@@ -531,7 +623,11 @@ try {
                         }
                         for ($mvTry = 1; $mvTry -le 6; $mvTry++) {
                             try {
-                                Move-Item -LiteralPath $part -Destination $dst -Force
+                                if (Test-Path -LiteralPath $dst -PathType Leaf) {
+                                    [System.IO.File]::Replace($part, $dst, [NullString]::Value)
+                                } else {
+                                    [System.IO.File]::Move($part, $dst)
+                                }
                                 break
                             } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
                                 if ($mvTry -ge 6) { throw }
@@ -561,7 +657,7 @@ try {
     }
 
     Write-Host "extract jdk"
-    Install-Archive -ZipPath (Join-Path $dlDir "jdk17.zip") -TargetDir (Join-Path $Root "jdk") -ExpectedSha256 $items[0].sha256 -RequiredRelativeFiles @('bin\java.exe', 'bin\javac.exe')
+    Install-Archive -ZipPath (Join-Path $dlDir "jdk17.zip") -TargetDir (Join-Path $Root "jdk") -ExpectedSha256 $items[0].sha256 -RequiredRelativeFiles @('bin\java.exe', 'bin\javac.exe', 'bin\jar.exe', 'bin\keytool.exe')
 
     Write-Host "extract kotlinc"
     Install-Archive -ZipPath (Join-Path $dlDir "kotlin-2.1.10.zip") -TargetDir (Join-Path $Root "kotlinc") -ExpectedSha256 $items[1].sha256 -RequiredRelativeFiles @('lib\kotlin-compiler.jar', 'lib\kotlin-stdlib.jar')
@@ -571,54 +667,91 @@ try {
 
     Write-Host "extract platform"
     Install-Archive -ZipPath (Join-Path $dlDir "platform-34-ext7.zip") -TargetDir (Join-Path $Root "platform") -ExpectedSha256 $items[3].sha256 -RequiredRelativeFiles @('android.jar')
-} finally {
+} catch {
     if ($rootMutexHeld) {
         try { $rootMutex.ReleaseMutex() } catch { $null = $_ }
+        $rootMutexHeld = $false
     }
     $rootMutex.Dispose()
+    throw
 }
 
 Write-Host "== verify =="
-if ($WhatIfPreference) {
-    Write-Host "WhatIf: skipping binary verification in $Root"
-    return
-}
-$requiredArtifacts = @(
-    'jdk\bin\java.exe',
-    'kotlinc\lib\kotlin-compiler.jar',
-    'kotlinc\lib\kotlin-stdlib.jar',
-    'build-tools\aapt2.exe',
-    'build-tools\zipalign.exe',
-    'build-tools\lib\d8.jar',
-    'build-tools\lib\apksigner.jar',
-    'platform\android.jar'
-)
-foreach ($relArt in $requiredArtifacts) {
-    $artPath = Join-Path $Root $relArt
-    if (-not (Test-Path -LiteralPath $artPath -PathType Leaf)) {
-        throw "Required toolchain artifact missing: $artPath"
-    }
-}
-$prevPref = $ErrorActionPreference
-$javaRc = 0
-$javaLines = @()
-$ErrorActionPreference = "Continue"
+$verifyMutexRef = if (Get-Variable -Name rootMutex -Scope Local -ErrorAction SilentlyContinue) { $rootMutex } else { $null }
 try {
-    $global:LASTEXITCODE = 0
-    $rawJavaOut = & "$Root\jdk\bin\java.exe" -version 2>&1
-    $javaRc = $LASTEXITCODE
-    foreach ($entry in @($rawJavaOut)) {
-        if ($entry -is [System.Management.Automation.ErrorRecord]) {
-            $javaLines += $entry.ToString()
-        } elseif ($null -ne $entry) {
-            $javaLines += [string]$entry
+    if ($WhatIfPreference) {
+        Write-Host "WhatIf: skipping binary verification in $Root"
+        return
+    }
+    $requiredArtifacts = @(
+        'jdk\bin\java.exe',
+        'jdk\bin\javac.exe',
+        'jdk\bin\jar.exe',
+        'jdk\bin\keytool.exe',
+        'kotlinc\lib\kotlin-compiler.jar',
+        'kotlinc\lib\kotlin-stdlib.jar',
+        'build-tools\aapt2.exe',
+        'build-tools\zipalign.exe',
+        'build-tools\lib\d8.jar',
+        'build-tools\lib\apksigner.jar',
+        'platform\android.jar'
+    )
+    foreach ($relArt in $requiredArtifacts) {
+        $artPath = Join-Path $Root $relArt
+        if (-not (Test-Path -LiteralPath $artPath -PathType Leaf) -or (Get-Item -LiteralPath $artPath).Length -le 0) {
+            throw "Required toolchain artifact missing or empty: $artPath"
         }
     }
+    $prevPref = $ErrorActionPreference
+    $javaRc = -1; $javaOut = ''; $javaErr = ''
+    try {
+        $psiJ = New-Object System.Diagnostics.ProcessStartInfo
+        $psiJ.FileName = Join-Path $Root 'jdk\bin\java.exe'
+        $psiJ.Arguments = '-XX:ActiveProcessorCount=4 -version'
+        $psiJ.UseShellExecute = $false
+        $psiJ.RedirectStandardInput = $true
+        $psiJ.RedirectStandardOutput = $true
+        $psiJ.RedirectStandardError = $true
+        $psiJ.CreateNoWindow = $true
+        $psiJ.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psiJ.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        foreach ($jEnv in @('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS')) {
+            if ($psiJ.EnvironmentVariables.ContainsKey($jEnv)) { $psiJ.EnvironmentVariables.Remove($jEnv) }
+        }
+        $jProc = [System.Diagnostics.Process]::Start($psiJ)
+        try {
+            $jStartFt = 0L; try { $jStartFt = $jProc.StartTime.ToFileTimeUtc() } catch { $jStartFt = 0L }
+            try { $jProc.StandardInput.Close() } catch { $null = $_ }
+            $jOutTask = $jProc.StandardOutput.ReadToEndAsync()
+            $jErrTask = $jProc.StandardError.ReadToEndAsync()
+            if (-not $jProc.WaitForExit(30000)) {
+                try {
+                    if (-not $jProc.HasExited -and ($jStartFt -eq 0L -or $jProc.StartTime.ToFileTimeUtc() -eq $jStartFt)) { $jProc.Kill() }
+                } catch { $null = $_ }
+                throw "java -version timed out after 30s"
+            }
+            $jProc.WaitForExit()
+            [void]$jOutTask.Wait(3000); [void]$jErrTask.Wait(3000)
+            $javaOut = if ($jOutTask.IsCompleted) { $jOutTask.Result } else { '' }
+            $javaErr = if ($jErrTask.IsCompleted) { $jErrTask.Result } else { '' }
+            $javaRc = $jProc.ExitCode
+        } finally {
+            $jProc.Dispose()
+        }
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+    foreach ($line in (($javaOut + "`n" + $javaErr) -split "`r?`n")) {
+        if (-not [string]::IsNullOrWhiteSpace($line)) { Write-Host $line }
+    }
+    if ($javaRc -ne 0) { throw "java -version failed (rc=$javaRc)" }
+    Write-Host "TOOLCHAIN OK: $Root"
 } finally {
-    $ErrorActionPreference = $prevPref
+    if ($null -ne $verifyMutexRef) {
+        if ($rootMutexHeld) {
+            try { $rootMutex.ReleaseMutex() } catch { $null = $_ }
+            $rootMutexHeld = $false
+        }
+        $rootMutex.Dispose()
+    }
 }
-foreach ($line in $javaLines) {
-    if (-not [string]::IsNullOrWhiteSpace($line)) { Write-Host $line }
-}
-if ($javaRc -ne 0) { throw "java -version failed (rc=$javaRc)" }
-Write-Host "TOOLCHAIN OK: $Root"

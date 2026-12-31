@@ -30,6 +30,7 @@ import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
+import java.security.MessageDigest
 import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.floor
@@ -67,8 +68,19 @@ object UiGeometryHardTest {
         check(ok, "Non-finite or inverted rect for $label: $r")
     }
 
+    private fun printTestFileSha256() {
+        val f = listOfNotNull(
+            resolveLauncherDir()?.let { File(it, "test/UiGeometryHardTest.kt") },
+            File("test/UiGeometryHardTest.kt"),
+            File("launcher/test/UiGeometryHardTest.kt")
+        ).firstOrNull { it.isFile } ?: error("Cannot locate UiGeometryHardTest.kt for TEST_FILE_SHA256")
+        val dig = MessageDigest.getInstance("SHA-256").digest(f.readBytes())
+        println("TEST_FILE_SHA256=${dig.joinToString("") { "%02x".format(it) }}")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
+        printTestFileSha256()
         val onlyArg = args.firstOrNull { it.startsWith("--only=") }?.substringAfter("--only=")?.trim()
         if (!onlyArg.isNullOrEmpty()) {
             when (onlyArg) {
@@ -96,6 +108,12 @@ object UiGeometryHardTest {
                 "BUG-029" -> testBug029HomeRendererDefensiveGuards()
                 "BUG-030" -> testBug030WallpaperSurfaceViewHardening()
                 "TEST-005" -> testTest005M15CoverageSuite()
+                "MATH-003" -> testMath003DockTitlePillNarrowContainment()
+                "MATH-004" -> testMath004ExtremeFloatOverflowGuards()
+                "MATH-005" -> testMath005ContrastAlphaAndStrictParseHourMinute()
+                "PERF-013" -> testPerf013ZeroFrameAllocsTopBarAndDockTitlePill()
+                "PERF-014" -> testPerf014PrecomputedStarAndBezierCrescentMoon()
+                "UX-QW-06" -> testUxQw06VectorDockGlass4kHaloCapSquareTopBarAndSettingsCap()
                 else -> {
                     failed++
                     failures.add("Unknown --only target: $onlyArg")
@@ -145,6 +163,12 @@ object UiGeometryHardTest {
         testBug029HomeRendererDefensiveGuards()
         testBug030WallpaperSurfaceViewHardening()
         testTest005M15CoverageSuite()
+        testMath003DockTitlePillNarrowContainment()
+        testMath004ExtremeFloatOverflowGuards()
+        testMath005ContrastAlphaAndStrictParseHourMinute()
+        testPerf013ZeroFrameAllocsTopBarAndDockTitlePill()
+        testPerf014PrecomputedStarAndBezierCrescentMoon()
+        testUxQw06VectorDockGlass4kHaloCapSquareTopBarAndSettingsCap()
 
         println("UiGeometryHardTest: $passed passed, $failed failed")
         if (failures.isNotEmpty()) {
@@ -1378,7 +1402,7 @@ object UiGeometryHardTest {
             val drawnRects = ArrayList<UiDesignSpec.RectSpec>()
             for ((i, r) in tb.actionRects.withIndex()) {
                 if (r.isEmpty) continue
-                if (i >= 4 && r.width < r.height - 0.5f) sawCompressedCircular = true
+                if (i >= 4 && r.width < tb.btnH - 0.5f) sawCompressedCircular = true
                 val wPx = floor((r.width + 0.01f).toDouble()).toInt().coerceAtLeast(1)
                 val hPx = floor((r.height + 0.01f).toDouble()).toInt().coerceAtLeast(1)
                 val drawBox = UiDesignSpec.RectSpec(r.left, r.top, r.left + wPx, r.top + hPx)
@@ -1490,18 +1514,8 @@ object UiGeometryHardTest {
 
     private fun testPerf002HaloLruDockRetentionAndZeroAllocDraw() {
         val cache = unsafeAlloc(HomeSurfaceCache::class.java)
-        val dockSlotField = HomeSurfaceCache::class.java.getDeclaredField("dockSlot").apply { isAccessible = true }
-        val slotCls = dockSlotField.type
-        val dockSlot = slotCls.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
-        val stubDockBmp = unsafeAlloc(Bitmap::class.java)
-        setField(dockSlot, "bmp", stubDockBmp)
-        dockSlotField.set(cache, dockSlot)
-
-        // 1. drawGridPanel() MUST retain dockSlot across transient Grid toggles
-        cache.drawGridPanel(unsafeAlloc(Canvas::class.java), UiDesignSpec.RectSpec.EMPTY, 1f, 0)
-        check(getField(dockSlot, "bmp") === stubDockBmp, "[PERF-002] drawGridPanel() evicted dockSlot on transient Grid switch")
-
-        // 2. setAmbientMode(true) MUST retain dockSlot, while trimMemory(full=false) MUST evict dockSlot
+        val dockSlotField = HomeSurfaceCache::class.java.declaredFields.firstOrNull { it.name == "dockSlot" }?.apply { isAccessible = true }
+        val dockFillField = HomeSurfaceCache::class.java.declaredFields.firstOrNull { it.name == "dockFillShader" }?.apply { isAccessible = true }
         val renderer = unsafeAlloc(HomeRenderer::class.java)
         setField(renderer, "surfaceCache", cache)
         val hcv = unsafeAlloc(HomeCanvasView::class.java)
@@ -1510,11 +1524,28 @@ object UiGeometryHardTest {
         setField(hcv, "nav", HomeNavigation.NavState(mode = HomeMode.DOCK, ambientActive = false))
         setField(hcv, "cachedTime", "22:00")
         setField(hcv, "cachedDate", "Пн")
-        try { hcv.setAmbientMode(enabled = true) } catch (_: Throwable) {}
-        check(getField(dockSlot, "bmp") === stubDockBmp, "[PERF-002] setAmbientMode(true) evicted dockSlot on transient Ambient toggle")
 
-        hcv.trimMemory(full = false)
-        check(getField(dockSlot, "bmp") == null, "[PERF-002] trimMemory(full=false) must still evict dockSlot on memory pressure")
+        if (dockFillField != null) {
+            val stubShader = unsafeAlloc(android.graphics.LinearGradient::class.java)
+            dockFillField.set(cache, stubShader)
+            cache.drawGridPanel(unsafeAlloc(Canvas::class.java), UiDesignSpec.RectSpec.EMPTY, 1f, 0)
+            check(dockFillField.get(cache) === stubShader, "[PERF-002] drawGridPanel() evicted dockFillShader on transient Grid switch")
+            try { hcv.setAmbientMode(enabled = true) } catch (_: Throwable) {}
+            check(dockFillField.get(cache) === stubShader, "[PERF-002] setAmbientMode(true) evicted dockFillShader on transient Ambient toggle")
+            hcv.trimMemory(full = false)
+            check(dockFillField.get(cache) == null, "[PERF-002] trimMemory(full=false) must evict dockFillShader on memory pressure")
+        } else if (dockSlotField != null) {
+            val dockSlot = dockSlotField.type.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+            val stubDockBmp = unsafeAlloc(Bitmap::class.java)
+            setField(dockSlot, "bmp", stubDockBmp)
+            dockSlotField.set(cache, dockSlot)
+            cache.drawGridPanel(unsafeAlloc(Canvas::class.java), UiDesignSpec.RectSpec.EMPTY, 1f, 0)
+            check(getField(dockSlot, "bmp") === stubDockBmp, "[PERF-002] drawGridPanel() evicted dockSlot on transient Grid switch")
+            try { hcv.setAmbientMode(enabled = true) } catch (_: Throwable) {}
+            check(getField(dockSlot, "bmp") === stubDockBmp, "[PERF-002] setAmbientMode(true) evicted dockSlot on transient Ambient toggle")
+            hcv.trimMemory(full = false)
+            check(getField(dockSlot, "bmp") == null, "[PERF-002] trimMemory(full=false) must still evict dockSlot on memory pressure")
+        }
 
         // 3. Bounded LRU haloCache (capacity 16) replacing capacity-1 haloSlot thrash
         val haloCacheField = HomeSurfaceCache::class.java.declaredFields.firstOrNull { it.name == "haloCache" }
@@ -1528,7 +1559,6 @@ object UiGeometryHardTest {
                 for (i in 0 until 20) lru[i.toLong()] = unsafeAlloc(Bitmap::class.java)
                 check(lru.size == 16, "[PERF-002] BoundedBitmapLru(16) must cap at 16 entries, got ${lru.size}")
                 check(!lru.containsKey(0L) && !lru.containsKey(3L) && lru.containsKey(4L) && lru.containsKey(19L), "[PERF-002] BoundedBitmapLru must evict 4 oldest entries")
-                // Touch key 4 to promote MRU, insert 20 -> must evict 5, NOT 4
                 lru[4L]
                 lru[20L] = unsafeAlloc(Bitmap::class.java)
                 check(lru.size == 16 && lru.containsKey(4L) && !lru.containsKey(5L), "[PERF-002] BoundedBitmapLru must honor access-order LRU promotion")
@@ -1537,9 +1567,11 @@ object UiGeometryHardTest {
 
         // 4. HomeRenderer eliminates per-frame RectSpec & empty-grid ellipsize allocations in onDraw()
         val rFields = HomeRenderer::class.java.declaredFields.map { it.name }.toSet()
+        val hasTitleCache = ("cachedDockTitleL" in rFields && "cachedDockHintL" in rFields) ||
+            ("cachedDockTitleRect" in rFields && "cachedDockHintRect" in rFields)
         check(
-            "cachedDockTitleRect" in rFields && "cachedDockHintRect" in rFields && "cachedGridEmptyDraw" in rFields,
-            "[PERF-002] HomeRenderer must cache dock title/hint RectSpec and GRID_EMPTY_TEXT ellipsize across frames"
+            hasTitleCache && "cachedGridEmptyDraw" in rFields,
+            "[PERF-002] HomeRenderer must cache dock title/hint geometry and GRID_EMPTY_TEXT ellipsize across frames"
         )
     }
 
@@ -1937,12 +1969,19 @@ object UiGeometryHardTest {
     }
 
     internal class RecordingPath : Path() {
-        override fun reset() = Unit
-        override fun moveTo(x: Float, y: Float) = Unit
-        override fun lineTo(x: Float, y: Float) = Unit
-        override fun close() = Unit
-        override fun addCircle(x: Float, y: Float, radius: Float, dir: Direction) = Unit
-        override fun op(path: Path, op: Op): Boolean = true
+        var moveCount: Int = 0
+        var lineCount: Int = 0
+        var cubicCount: Int = 0
+        var closeCount: Int = 0
+        var addCircleCount: Int = 0
+        var opCount: Int = 0
+        override fun reset() { moveCount = 0; lineCount = 0; cubicCount = 0; closeCount = 0; addCircleCount = 0; opCount = 0 }
+        override fun moveTo(x: Float, y: Float) { moveCount++ }
+        override fun lineTo(x: Float, y: Float) { lineCount++ }
+        override fun cubicTo(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) { cubicCount++ }
+        override fun close() { closeCount++ }
+        override fun addCircle(x: Float, y: Float, radius: Float, dir: Direction) { addCircleCount++ }
+        override fun op(path: Path, op: Op): Boolean { opCount++; return true }
     }
 
     internal class RecordingPaint : Paint() {
@@ -1954,17 +1993,21 @@ object UiGeometryHardTest {
         private var sh: Shader? = null
         private var sw: Float = 1f
         var lastTextSize: Float = 16f
+        var lastLetterSpacing: Float = 0f
+        var lastFontFeatures: String? = null
+        var lastRawSetAlpha: Int = 255
         override fun setColor(color: Int) { col = color; alp = (color ushr 24) and 0xFF }
         override fun getColor(): Int = col
-        override fun setAlpha(a: Int) { alp = a and 0xFF; col = (alp shl 24) or (col and 0x00FFFFFF) }
+        override fun setAlpha(a: Int) { lastRawSetAlpha = a; alp = a and 0xFF; col = (alp shl 24) or (col and 0x00FFFFFF) }
         override fun getAlpha(): Int = alp
         override fun setColorFilter(filter: ColorFilter?): ColorFilter? { cf = filter; return filter }
         override fun getColorFilter(): ColorFilter? = cf
         override fun setTypeface(typeface: Typeface?): Typeface? = typeface
         override fun setTextSize(textSize: Float) { sz = textSize; lastTextSize = textSize }
+        override fun getTextSize(): Float = sz
         override fun setTextAlign(align: Align?) { if (align != null) alignVal = align }
-        override fun setLetterSpacing(letterSpacing: Float) = Unit
-        override fun setFontFeatureSettings(settings: String?) = Unit
+        override fun setLetterSpacing(letterSpacing: Float) { lastLetterSpacing = letterSpacing }
+        override fun setFontFeatureSettings(settings: String?) { lastFontFeatures = settings }
         override fun setStrokeWidth(width: Float) { sw = width }
         override fun setStrokeCap(cap: Cap?) = Unit
         override fun setStrokeJoin(join: Join?) = Unit
@@ -2803,5 +2846,221 @@ object UiGeometryHardTest {
             cropErr = unwrapCause(t)
         }
         check(cropErr == null, "[TEST-005] WallpaperSurfaceView.computeCenterCrop must run cleanly on JVM without Rect.set stub crash: $cropErr")
+    }
+
+    // ------------------------------------------------------------ Wave B Stage 1 TDD Proofs (MATH-003..005, PERF-013..014, UX-QW-06)
+
+    private fun testMath003DockTitlePillNarrowContainment() {
+        val widths = intArrayOf(40, 60, 100, 140, 160, 180)
+        val heights = intArrayOf(200, 400, 1080, 2160)
+        var sawNarrowerThanPillH = false
+        for (w in widths) {
+            for (h in heights) {
+                val safe = UiDesignSpec.safeRect(w, h)
+                val dock = UiDesignSpec.computeDockLayout(w, h, 5)
+                val pillH = 44f * dock.u
+                if (!dock.rect.isEmpty && dock.rect.width < pillH - 0.5f) sawNarrowerThanPillH = true
+                for (reqW in floatArrayOf(10f, pillH, 240f, 1200f)) {
+                    for (ax in floatArrayOf(dock.rect.centerX, dock.rect.left - 200f, dock.rect.right + 200f)) {
+                        val pill = UiDesignSpec.dockTitlePillRect(dock, reqW, ax)
+                        checkFinite(pill, "[MATH-003] dockTitlePillRect ${w}x$h reqW=$reqW")
+                        if (!pill.isEmpty) {
+                            check(
+                                pill.left >= dock.rect.left - 0.1f && pill.right <= dock.rect.right + 0.1f &&
+                                    pill.width <= dock.rect.width + 0.1f && pill.containedIn(safe, eps = 0.25f),
+                                "[MATH-003] dockTitlePillRect $pill overflowed dock=${dock.rect} or safe=$safe at ${w}x$h"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        check(sawNarrowerThanPillH, "[MATH-003] Must exercise narrow viewport where dock.rect.width < pillH")
+        val dock1080 = UiDesignSpec.computeDockLayout(1920, 1080, 5)
+        checkNear(UiDesignSpec.dockTitlePillRect(dock1080, 240f).width, 240f, 0.01f, "[MATH-003] Standard 1080p pill width preserved")
+    }
+
+    private fun testMath004ExtremeFloatOverflowGuards() {
+        val fwd = UiDesignSpec.stepDockScroll(-Float.MAX_VALUE, Float.MAX_VALUE, 16f)
+        val bwd = UiDesignSpec.stepDockScroll(Float.MAX_VALUE, -Float.MAX_VALUE, 16f)
+        check(fwd.isFinite() && fwd > -Float.MAX_VALUE && fwd < Float.MAX_VALUE, "[MATH-004] stepDockScroll(-MAX, MAX) overflowed: $fwd")
+        check(bwd.isFinite() && bwd > -Float.MAX_VALUE && bwd < Float.MAX_VALUE, "[MATH-004] stepDockScroll(MAX, -MAX) overflowed: $bwd")
+        val expectedMid = (5.0 * (1.0 - kotlin.math.exp(-16.0 * 0.016))).toFloat()
+        checkNear(UiDesignSpec.stepDockScroll(0f, 5f, 16f), expectedMid, 1e-5f, "[MATH-004] Normal stepDockScroll easing preserved")
+
+        val safe = UiDesignSpec.safeRect(1920, 1080)
+        val tb = UiDesignSpec.computeTopBarLayout(1920, 1080, listOf(Float.MAX_VALUE, 54f, Float.MAX_VALUE))
+        check(tb.actionRects.size == 3, "[MATH-004] computeTopBarLayout must return 3 rects")
+        for ((i, r) in tb.actionRects.withIndex()) {
+            checkFinite(r, "[MATH-004] extreme TopBar[$i]")
+            check(!r.isEmpty && r.containedIn(safe, eps = 0.25f) && !r.intersects(tb.clockRect),
+                "[MATH-004] extreme TopBar[$i] collapsed or overflowed: $r")
+            for (j in i + 1 until tb.actionRects.size) {
+                check(!r.intersects(tb.actionRects[j]), "[MATH-004] extreme TopBar[$i] overlaps [$j]")
+            }
+        }
+    }
+
+    private fun testMath005ContrastAlphaAndStrictParseHourMinute() {
+        val black = 0xFF000000.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val crTransparent = UiDesignSpec.contrastRatio(0x00FFFFFF, black)
+        check(abs(crTransparent - 1.0) < 1e-6, "[MATH-005] Fully transparent white over black must have contrast 1.0, got $crTransparent")
+
+        val compHalf = UiDesignSpec.compositeOver(0x80FFFFFF.toInt(), black)
+        val expectedHalfCr = UiDesignSpec.contrastRatio(compHalf, black)
+        val actualHalfCr = UiDesignSpec.contrastRatio(0x80FFFFFF.toInt(), black)
+        check(abs(actualHalfCr - expectedHalfCr) < 1e-6 && actualHalfCr in 5.0..6.0,
+            "[MATH-005] Semi-transparent white contrastRatio must composite over background (~5.32), got $actualHalfCr")
+        check(abs(UiDesignSpec.contrastRatio(white, black) - 21.0) < 0.01, "[MATH-005] Opaque white/black contrast remains 21.0")
+
+        fun hm(s: String): Pair<Int, Int> {
+            val p = UiDesignSpec.parseHourMinute(s)
+            return UiDesignSpec.unpackHour(p) to UiDesignSpec.unpackMinute(p)
+        }
+        check(hm("2:30 PM") == (14 to 30), "[MATH-005] '2:30 PM' must parse to (14,30), got ${hm("2:30 PM")}")
+        check(hm("2:30\u202Fpm") == (14 to 30), "[MATH-005] NNBSP '2:30 pm' must parse to (14,30), got ${hm("2:30\u202Fpm")}")
+        check(hm("12:05 AM") == (0 to 5), "[MATH-005] '12:05 AM' must parse to (0,5), got ${hm("12:05 AM")}")
+        check(hm("12:45 p.m.") == (12 to 45), "[MATH-005] '12:45 p.m.' must parse to (12,45), got ${hm("12:45 p.m.")}")
+        check(hm("\t09:45\u00A0") == (9 to 45), "[MATH-005] Tab/NBSP padded '09:45' must parse to (9,45), got ${hm("\t09:45\u00A0")}")
+        check(hm("٠٩:٣٠") == (9 to 30), "[MATH-005] Arabic-Indic '09:30' must parse to (9,30), got ${hm("٠٩:٣٠")}")
+        check(hm("12:30xyz") == (0 to 0), "[MATH-005] Trailing garbage '12:30xyz' must reject to (0,0), got ${hm("12:30xyz")}")
+        check(hm("13:15 PM") == (0 to 0), "[MATH-005] Out-of-range 12h '13:15 PM' must reject to (0,0), got ${hm("13:15 PM")}")
+    }
+
+    private class IteratorCountingArrayList<E> : ArrayList<E>() {
+        var iteratorCalls: Int = 0
+        override fun iterator(): MutableIterator<E> {
+            iteratorCalls++
+            return super.iterator()
+        }
+    }
+
+    private fun testPerf013ZeroFrameAllocsTopBarAndDockTitlePill() {
+        val trackedList = IteratorCountingArrayList<TopAction>()
+        val tb = unsafeAlloc(TopBarRenderer::class.java).apply {
+            setField(this, "textPaint", newRecPaint())
+            setField(this, "clockTimePaint", newRecPaint())
+            setField(this, "panelBmpPaint", newRecPaint())
+            setField(this, "visibleList", trackedList)
+            setField(this, "tmpActionWidths", ArrayList<Float>())
+            setField(this, "actionRects", Array(TopAction.entries.size) { newRecRectF() })
+            setField(this, "lastLayoutW", -1); setField(this, "lastClockU", -1f)
+        }
+        tb.syncVisibleActions(hasWeather = true, btConnected = false, sleepActive = true)
+        trackedList.iteratorCalls = 0
+        val updateRectsM = TopBarRenderer::class.java.getDeclaredMethod(
+            "updateActionRects", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType, Float::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+        updateRectsM.invoke(tb, 1920, 1080, true, 1f)
+        updateRectsM.invoke(tb, 1920, 1080, true, 1f)
+        updateRectsM.invoke(tb, 1920, 1080, true, 1f)
+        check(trackedList.iteratorCalls == 0,
+            "[PERF-013] TopBarRenderer.updateActionRects allocated ArrayList\$Itr (${trackedList.iteratorCalls} calls)")
+        check(hasField(tb, "visibleMask"), "[PERF-013] TopBarRenderer must precompute visibleMask in syncVisibleActions()")
+
+        val rFields = HomeRenderer::class.java.declaredFields.associateBy { it.name }
+        check(
+            "cachedDockTitleRect" !in rFields && "cachedDockHintRect" !in rFields &&
+                rFields["cachedDockTitleL"]?.type == Float::class.javaPrimitiveType &&
+                rFields["cachedDockHintL"]?.type == Float::class.javaPrimitiveType,
+            "[PERF-013] HomeRenderer must store dock title/hint coordinates in primitive Float fields instead of allocating RectSpec"
+        )
+    }
+
+    private fun testPerf014PrecomputedStarAndBezierCrescentMoon() {
+        val c = newRecCanvas(200, 200)
+        val fp = newRecPaint()
+        val p1 = newRecPath()
+        val p2 = newRecPath()
+        UiVectorIcons.drawCrescentMoon(c, 100f, 100f, 24f, 0xFFF5C451.toInt(), fp, p1, p2)
+        check(p1.opCount == 0 && p2.opCount == 0 && p1.addCircleCount == 0,
+            "[PERF-014] drawCrescentMoon must NOT invoke Path.op(DIFFERENCE) or addCircle (op=${p1.opCount}, circles=${p1.addCircleCount})")
+        check(p1.moveCount == 1 && p1.cubicCount == 6 && p1.closeCount == 1,
+            "[PERF-014] drawCrescentMoon must build closed 6-Bezier crescent Path (move=${p1.moveCount}, cubic=${p1.cubicCount}, close=${p1.closeCount})")
+
+        val pStar = newRecPath()
+        UiVectorIcons.drawStar(c, 80f, 80f, 12f, 0xFFF5C451.toInt(), fp, pStar)
+        check(pStar.moveCount == 1 && pStar.lineCount == 9 && pStar.closeCount == 1,
+            "[PERF-014] drawStar must emit 10 vertices and close Path")
+        val starXF = UiVectorIcons::class.java.declaredFields.firstOrNull { it.name == "STAR_UNIT_X" }?.apply { isAccessible = true }
+        val starYF = UiVectorIcons::class.java.declaredFields.firstOrNull { it.name == "STAR_UNIT_Y" }?.apply { isAccessible = true }
+        check(starXF != null && starYF != null, "[PERF-014] UiVectorIcons must precompute STAR_UNIT_X and STAR_UNIT_Y tables")
+        if (starXF != null && starYF != null) {
+            val sx = starXF.get(UiVectorIcons) as FloatArray
+            val sy = starYF.get(UiVectorIcons) as FloatArray
+            check(sx.size == 10 && sy.size == 10 && abs(hypot(sx[0].toDouble(), sy[0].toDouble()) - 1.0) < 1e-4 &&
+                abs(hypot(sx[1].toDouble(), sy[1].toDouble()) - 0.44) < 1e-4,
+                "[PERF-014] STAR_UNIT_X/Y radii must equal 1.0 (outer) and 0.44 (inner)")
+        }
+    }
+
+    private fun testUxQw06VectorDockGlass4kHaloCapSquareTopBarAndSettingsCap() {
+        val hasOldDockBmp = HomeSurfaceCache::class.java.declaredMethods.any { it.name == "dockPanel" }
+        val drawDockM = HomeSurfaceCache::class.java.declaredMethods.firstOrNull {
+            it.name == "drawDockPanel" && it.parameterCount == 4
+        }?.apply { isAccessible = true }
+        check(!hasOldDockBmp && drawDockM != null, "[UX-QW-06] HomeSurfaceCache must replace offscreen dockPanel Bitmap with vector drawDockPanel")
+        if (drawDockM != null) {
+            val cache = unsafeAlloc(HomeSurfaceCache::class.java).apply {
+                setField(this, "fillPaint", newRecPaint())
+                setField(this, "strokePaint", newRecPaint())
+                setField(this, "tmpRect", newRecRectF())
+                setField(this, "dockFillShader", unsafeAlloc(android.graphics.LinearGradient::class.java))
+                setField(this, "dockGlintShader", unsafeAlloc(android.graphics.LinearGradient::class.java))
+                setField(this, "dockRimShader", unsafeAlloc(android.graphics.LinearGradient::class.java))
+                val dock4k = UiDesignSpec.computeDockLayout(3840, 2160, 7)
+                val inset = 1.6f * 2f * 0.5f
+                setField(this, "dockShaderL", dock4k.rect.left + inset); setField(this, "dockShaderT", dock4k.rect.top + inset)
+                setField(this, "dockShaderR", dock4k.rect.right - inset); setField(this, "dockShaderB", dock4k.rect.bottom - inset)
+                setField(this, "dockShaderU", 2f)
+            }
+            val c4k = newRecCanvas(3840, 2160)
+            val dock4k = UiDesignSpec.computeDockLayout(3840, 2160, 7)
+            drawDockM.invoke(cache, c4k, dock4k.rect, 2f, 255)
+            check(c4k.roundRects.size == 3 && c4k.bitmapDrawCount == 0,
+                "[UX-QW-06] drawDockPanel at 4K must render 3 vector roundRects (fill+glint+rim) with 0 bitmaps, got rects=${c4k.roundRects.size}")
+        }
+
+        val cacheCompCls = try { Class.forName("com.will.ambienthome.ui.HomeSurfaceCache\$Companion") } catch (_: Throwable) { null }
+        val cacheCompInst = HomeSurfaceCache::class.java.declaredFields.firstOrNull { it.name == "Companion" }?.apply { isAccessible = true }?.get(null)
+        val haloSideM = cacheCompCls?.declaredMethods?.firstOrNull {
+            it.name.startsWith("computeHaloBitmapSidePx") && it.parameterCount == 2
+        }?.apply { isAccessible = true }
+        check(haloSideM != null && cacheCompInst != null, "[UX-QW-06] HomeSurfaceCache must expose computeHaloBitmapSidePx for 4K halo budget")
+        if (haloSideM != null && cacheCompInst != null) {
+            val side1080 = haloSideM.invoke(cacheCompInst, 197, 1f) as Int
+            val side4k = haloSideM.invoke(cacheCompInst, 393, 2f) as Int
+            val peakBytes4k = 16L * side4k.toLong() * side4k.toLong() * 4L
+            check(side1080 == 197, "[UX-QW-06] 1080p focusHalo side must remain unscaled 197px, got $side1080")
+            check(side4k in 128..197 && peakBytes4k <= 2_500_000L,
+                "[UX-QW-06] 4K 16-entry focusHalo LRU peak RAM must be <= 2.5 MB, got side=$side4k ($peakBytes4k bytes)")
+        }
+
+        for ((w, h) in listOf(640 to 480, 800 to 600, 1024 to 768)) {
+            val u = UiDesignSpec.scaleUnit(h)
+            val btnH = 54f * u
+            val widths = listOf(156f * u, btnH, 148f * u, 256f * u, btnH, btnH, btnH)
+            val tb = UiDesignSpec.computeTopBarLayout(w, h, widths)
+            for (idx in intArrayOf(1, 4, 5, 6)) {
+                val r = tb.actionRects[idx]
+                check(!r.isEmpty && abs(r.width - r.height) <= 0.5f,
+                    "[UX-QW-06] TopBar circular button[$idx] distorted at ${w}x$h: w=${r.width} h=${r.height}")
+            }
+        }
+
+        val maxColM = UiDesignSpec::class.java.declaredMethods.firstOrNull {
+            it.name == "maxSettingsColumnWidthPx" && it.parameterCount == 2
+        }?.apply { isAccessible = true }
+        val bgColM = UiDesignSpec::class.java.declaredMethods.firstOrNull {
+            it.name == "settingsBackdropColors" && it.parameterCount == 1
+        }?.apply { isAccessible = true }
+        check(maxColM != null && bgColM != null, "[UX-QW-06] UiDesignSpec must expose maxSettingsColumnWidthPx & settingsBackdropColors")
+        if (maxColM != null) {
+            check(maxColM.invoke(UiDesignSpec, 2400, 1f) == 1480, "[UX-QW-06] 21:9 2560x1080 safeW=2400 caps to 1480px")
+            check(maxColM.invoke(UiDesignSpec, 3456, 2f) == 2960, "[UX-QW-06] 4K safeW=3456 caps to 2960px")
+            check(maxColM.invoke(UiDesignSpec, 1152, 1f) == 1152, "[UX-QW-06] Compact safeW=1152 stays 1152px")
+        }
     }
 }

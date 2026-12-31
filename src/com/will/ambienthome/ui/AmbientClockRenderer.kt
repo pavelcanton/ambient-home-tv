@@ -25,10 +25,22 @@ import kotlin.math.sin
  */
 internal class AmbientClockRenderer {
 
-    private companion object {
+    internal companion object {
+        const val BLACKOUT_BRIGHTNESS_DIM: Int = 0; const val BLACKOUT_BRIGHTNESS_ULTRA_DIM: Int = 1; const val BLACKOUT_BRIGHTNESS_TRUE_BLACK: Int = 2
+        const val BLACKOUT_ALPHA_DIM: Int = 92; const val BLACKOUT_ALPHA_ULTRA_DIM: Int = 36; const val BLACKOUT_ALPHA_TRUE_BLACK: Int = 0
+        const val AMBIENT_WEATHER_CREDIT: String = " · Open-Meteo (CC BY 4.0)"
         val LOCALE_RU: Locale = Locale.forLanguageTag("ru")
-        val SCRIM_STOPS = floatArrayOf(0f, 0.58f, 1f)
-        val DIAL_STOPS = floatArrayOf(0f, 1f)
+        val SCRIM_STOPS = floatArrayOf(0f, 0.58f, 1f); val DIAL_STOPS = floatArrayOf(0f, 1f)
+        fun blackoutClockAlphaForPreset(preset: Int): Int = when (preset) {
+            BLACKOUT_BRIGHTNESS_ULTRA_DIM -> BLACKOUT_ALPHA_ULTRA_DIM
+            BLACKOUT_BRIGHTNESS_TRUE_BLACK -> BLACKOUT_ALPHA_TRUE_BLACK
+            else -> BLACKOUT_ALPHA_DIM
+        }
+        fun nextBlackoutBrightnessPreset(current: Int): Int = when (current) {
+            BLACKOUT_BRIGHTNESS_DIM -> BLACKOUT_BRIGHTNESS_ULTRA_DIM
+            BLACKOUT_BRIGHTNESS_ULTRA_DIM -> BLACKOUT_BRIGHTNESS_TRUE_BLACK
+            else -> BLACKOUT_BRIGHTNESS_DIM
+        }
     }
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
@@ -37,12 +49,9 @@ internal class AmbientClockRenderer {
     private val tfThin = Typeface.create("sans-serif-thin", Typeface.NORMAL)
     private val tfLight = Typeface.create("sans-serif-light", Typeface.NORMAL)
     private val tfMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    private val tmpRect = RectF()
-    private val tmpFm = Paint.FontMetrics()
-    private val tmpPath = Path()
-    private val tmpPath2 = Path()
-    private val scrimColors = IntArray(3)
-    private val dialColors = IntArray(2)
+    private val tmpRect = RectF(); private val tmpFm = Paint.FontMetrics()
+    private val tmpPath = Path(); private val tmpPath2 = Path()
+    private val scrimColors = IntArray(3); private val dialColors = IntArray(2)
 
     private var cachedLayout: UiDesignSpec.AmbientSafeSpec = UiDesignSpec.computeSafeAmbientLayout(0, 0, 0, AmbientClockStyle.THIN)
     private var lastW: Int = -1; private var lastH: Int = -1; private var lastTick: Int = -1
@@ -59,6 +68,7 @@ internal class AmbientClockRenderer {
     private var boundsWeather: String = ""; private var boundsWeatherHasIcon: Boolean = false
     private var boundsSleep: String = ""; private var boundsNp: String = ""
     private var tightLeft: Float = 0f; private var tightTop: Float = 0f; private var tightRight: Float = 0f; private var tightBottom: Float = 0f
+    private var cachedCreditKey: String? = null; private var cachedCreditVal: String? = null
 
     private var cachedDateKey: String = ""; private var cachedDateStyle: AmbientClockStyle? = null
     private var cachedDateMaxW: Float = -1f; private var cachedDateU: Float = -1f
@@ -76,21 +86,20 @@ internal class AmbientClockRenderer {
     private var cachedCapKey: String = ""; private var cachedCapW: Int = -1; private var cachedCapH: Int = -1
     private var cachedCapCorner: Int = -1; private var cachedCapDraw: String = ""
     private var cachedCapRect: UiDesignSpec.RectSpec = UiDesignSpec.RectSpec.EMPTY
+    var blackoutBrightnessPreset: Int = BLACKOUT_BRIGHTNESS_DIM
 
+    @JvmOverloads
     fun draw(
-        canvas: Canvas,
-        timeText: String,
-        dateText: String,
-        tickCount: Int,
-        overlay: AmbientOverlayData
+        canvas: Canvas, timeText: String, dateText: String, tickCount: Int,
+        overlay: AmbientOverlayData, blackoutPreset: Int = blackoutBrightnessPreset
     ) {
         if (timeText.isEmpty()) return
-        val cw = canvas.width
-        val ch = canvas.height
+        val cw = canvas.width; val ch = canvas.height
         if (cw <= 0 || ch <= 0) return
 
+        val alpha = if (overlay.blackout) blackoutClockAlphaForPreset(blackoutPreset) else NightSchedule.clockLuminanceAlpha(overlay.nightActive)
+        if (alpha <= 0) return
         val layout = getLayout(cw, ch, tickCount, overlay.clockStyle)
-        val alpha = if (overlay.blackout) 92 else NightSchedule.clockLuminanceAlpha(overlay.nightActive)
 
         if (!overlay.blackout) {
             drawCornerVignette(canvas, cw, ch, tickCount, timeText, dateText, overlay, layout)
@@ -189,11 +198,12 @@ internal class AmbientClockRenderer {
         maxW = max(maxW, abs(thinDx) + textPaint.measureText(drawDate))
         textPaint.letterSpacing = 0f
 
-        val hasWeather = overlay.weatherSummary.isNotBlank()
+        val hasWeather = overlay.weatherSummary.isNotBlank() && !overlay.blackout
         val hasSleep = overlay.sleepBadge.isNotBlank()
-        val hasNp = overlay.nowPlayingLine.isNotBlank()
+        val hasNp = overlay.nowPlayingLine.isNotBlank() && !overlay.blackout
         if (hasWeather || hasSleep) {
-            fitMetaRow(hasWeather, hasWeatherIcon, overlay.weatherSummary, hasSleep, overlay.sleepBadge, l.maxTextWidth, u)
+            val weatherText = if (hasWeather) formatAmbientWeatherCredit(overlay.weatherSummary) else ""
+            fitMetaRow(hasWeather, hasWeatherIcon, weatherText, hasSleep, overlay.sleepBadge, l.maxTextWidth, u)
             textPaint.fontFeatureSettings = null
             maxW = max(maxW, min(metaTotalW, l.maxTextWidth))
         }
@@ -229,37 +239,24 @@ internal class AmbientClockRenderer {
     private fun drawThinStyle(c: Canvas, time: String, date: String, l: UiDesignSpec.AmbientSafeSpec, alpha: Int, night: Boolean) {
         val u = l.u
         textPaint.textAlign = if (l.rightAligned) Paint.Align.RIGHT else Paint.Align.LEFT
-        textPaint.typeface = tfThin
-        textPaint.textSize = 150f * u
-        textPaint.letterSpacing = -0.02f
-        textPaint.fontFeatureSettings = "tnum"
+        textPaint.typeface = tfThin; textPaint.textSize = 150f * u; textPaint.letterSpacing = -0.02f; textPaint.fontFeatureSettings = "tnum"
         val timeCol = if (night) UiDesignSpec.AMBIENT_TIME_TEXT_NIGHT else UiDesignSpec.AMBIENT_TIME_TEXT
         val dateCol = if (night) UiDesignSpec.AMBIENT_DATE_TEXT_NIGHT else UiDesignSpec.AMBIENT_DATE_TEXT
         UiVectorIcons.drawPenumbraText(c, time, l.anchorX, l.anchorY, timeCol, alpha, u, textPaint)
-
-        textPaint.fontFeatureSettings = null
-        textPaint.typeface = tfLight
-        textPaint.textSize = 33f * u
-        textPaint.letterSpacing = 0.04f
+        textPaint.fontFeatureSettings = null; textPaint.typeface = tfLight; textPaint.textSize = 33f * u; textPaint.letterSpacing = 0.04f
         val dx = if (l.rightAligned) -4f * u else 6f * u
         val drawDate = getCachedDate(date, AmbientClockStyle.THIN, (l.maxTextWidth - abs(dx)).coerceAtLeast(0f), u, 0.04f)
         UiVectorIcons.drawPenumbraText(c, drawDate, l.anchorX + dx, l.dateY, dateCol, alpha, u, textPaint)
         textPaint.letterSpacing = 0f
     }
 
-    private fun drawCinemaStyle(
-        c: Canvas, time: String, date: String, l: UiDesignSpec.AmbientSafeSpec, alpha: Int, night: Boolean
-    ) {
+    private fun drawCinemaStyle(c: Canvas, time: String, date: String, l: UiDesignSpec.AmbientSafeSpec, alpha: Int, night: Boolean) {
         val u = l.u
         textPaint.textAlign = if (l.rightAligned) Paint.Align.RIGHT else Paint.Align.LEFT
-        textPaint.typeface = tfMedium
-        textPaint.textSize = 142f * u
-        textPaint.letterSpacing = 0.02f
-        textPaint.fontFeatureSettings = "tnum"
+        textPaint.typeface = tfMedium; textPaint.textSize = 142f * u; textPaint.letterSpacing = 0.02f; textPaint.fontFeatureSettings = "tnum"
         val mainCol = if (night) UiDesignSpec.AMBIENT_TIME_TEXT_NIGHT else 0xF5FFF5E6.toInt()
         val dateCol = if (night) UiDesignSpec.AMBIENT_DATE_TEXT_NIGHT else UiDesignSpec.AMBIENT_DATE_TEXT
         UiVectorIcons.drawPenumbraText(c, time, l.anchorX, l.anchorY, mainCol, alpha, u, textPaint)
-
         val leftOff = if (l.rightAligned) 0f else min(4f * u, l.maxTextWidth.coerceAtLeast(0f))
         val lineW = min(140f * u, (l.maxTextWidth - leftOff).coerceAtLeast(0f))
         if (lineW > 0f) {
@@ -268,11 +265,7 @@ internal class AmbientClockRenderer {
             tmpRect.set(lineLeft, l.anchorY + 17f * u, lineLeft + lineW, l.anchorY + 21f * u)
             c.drawRoundRect(tmpRect, 2f * u, 2f * u, fillPaint)
         }
-
-        textPaint.fontFeatureSettings = null
-        textPaint.typeface = tfLight
-        textPaint.textSize = 29f * u
-        textPaint.letterSpacing = 0.10f
+        textPaint.fontFeatureSettings = null; textPaint.typeface = tfLight; textPaint.textSize = 29f * u; textPaint.letterSpacing = 0.10f
         val drawDate = getCachedDate(date, AmbientClockStyle.CINEMA, l.maxTextWidth, u, 0.10f)
         UiVectorIcons.drawPenumbraText(c, drawDate, l.anchorX, l.dateY, dateCol, alpha, u, textPaint)
         textPaint.letterSpacing = 0f
@@ -281,17 +274,11 @@ internal class AmbientClockRenderer {
     private fun drawMinimalStyle(c: Canvas, time: String, date: String, l: UiDesignSpec.AmbientSafeSpec, alpha: Int, night: Boolean) {
         val u = l.u
         textPaint.textAlign = if (l.rightAligned) Paint.Align.RIGHT else Paint.Align.LEFT
-        textPaint.typeface = tfLight
-        textPaint.textSize = 98f * u
-        textPaint.letterSpacing = 0.01f
-        textPaint.fontFeatureSettings = "tnum"
+        textPaint.typeface = tfLight; textPaint.textSize = 98f * u; textPaint.letterSpacing = 0.01f; textPaint.fontFeatureSettings = "tnum"
         val timeCol = if (night) UiDesignSpec.AMBIENT_TIME_TEXT_NIGHT else UiDesignSpec.AMBIENT_TIME_TEXT
         val dateCol = if (night) UiDesignSpec.AMBIENT_DATE_TEXT_NIGHT else UiDesignSpec.AMBIENT_DATE_TEXT
         UiVectorIcons.drawPenumbraText(c, time, l.anchorX, l.anchorY, timeCol, alpha, u, textPaint)
-
-        textPaint.fontFeatureSettings = null
-        textPaint.textSize = 26f * u
-        textPaint.letterSpacing = 0.03f
+        textPaint.fontFeatureSettings = null; textPaint.textSize = 26f * u; textPaint.letterSpacing = 0.03f
         val drawDate = getCachedDate(date, AmbientClockStyle.MINIMAL, l.maxTextWidth, u, 0.03f)
         UiVectorIcons.drawPenumbraText(c, drawDate, l.anchorX, l.dateY, dateCol, alpha, u, textPaint)
         textPaint.letterSpacing = 0f
@@ -463,6 +450,14 @@ internal class AmbientClockRenderer {
         }
     }
 
+    private fun formatAmbientWeatherCredit(raw: String): String {
+        if (cachedCreditKey == raw) cachedCreditVal?.let { return it }
+        val clean = raw.trim()
+        val out = if (clean.isEmpty() || clean.contains("Open-Meteo")) clean else clean + AMBIENT_WEATHER_CREDIT
+        cachedCreditKey = raw; cachedCreditVal = out
+        return out
+    }
+
     private fun drawAmbientMeta(c: Canvas, overlay: AmbientOverlayData, l: UiDesignSpec.AmbientSafeSpec, alpha: Int) {
         val u = l.u
         val hasWeather = overlay.weatherSummary.isNotBlank() && !overlay.blackout
@@ -473,7 +468,8 @@ internal class AmbientClockRenderer {
         textPaint.fontFeatureSettings = "tnum"
         if (hasWeather || hasSleep) {
             val weatherIcon = overlay.weatherIcon
-            fitMetaRow(hasWeather, weatherIcon != null, overlay.weatherSummary, hasSleep, overlay.sleepBadge, l.maxTextWidth, u)
+            val weatherText = if (hasWeather) formatAmbientWeatherCredit(overlay.weatherSummary) else ""
+            fitMetaRow(hasWeather, weatherIcon != null, weatherText, hasSleep, overlay.sleepBadge, l.maxTextWidth, u)
             if (metaShowWeather || metaShowSleep) {
                 val sleepCol = UiVectorIcons.scaleAlpha(UiDesignSpec.AMBIENT_PIN_GOLD, alpha)
                 val moonR = 7.5f * u
@@ -555,37 +551,38 @@ internal class AmbientClockRenderer {
     }
 
     private fun getCachedDate(raw: String, style: AmbientClockStyle, maxW: Float, u: Float, spacing: Float): String {
-        if (cachedDateKey != raw || cachedDateStyle != style || cachedDateMaxW != maxW ||
-            cachedDateU != u || cachedDateSpacing != spacing
-        ) {
-            val formatted = if (style == AmbientClockStyle.CINEMA) raw.uppercase(LOCALE_RU) else raw
-            cachedDateDraw = UiVectorIcons.ellipsize(formatted, textPaint, maxW)
-            cachedDateKey = raw; cachedDateStyle = style; cachedDateMaxW = maxW
-            cachedDateU = u; cachedDateSpacing = spacing
+        if (cachedDateKey != raw || cachedDateStyle != style || cachedDateMaxW != maxW || cachedDateU != u || cachedDateSpacing != spacing) {
+            cachedDateDraw = UiVectorIcons.ellipsize(if (style == AmbientClockStyle.CINEMA) raw.uppercase(LOCALE_RU) else raw, textPaint, maxW)
+            cachedDateKey = raw; cachedDateStyle = style; cachedDateMaxW = maxW; cachedDateU = u; cachedDateSpacing = spacing
         }
         return cachedDateDraw
     }
 
     private fun getCachedWeather(raw: String, maxW: Float, u: Float): String {
         if (cachedWeatherKey != raw || cachedWeatherMaxW != maxW || cachedWeatherU != u) {
-            cachedWeatherDraw = UiVectorIcons.ellipsize(raw, textPaint, maxW)
-            cachedWeatherKey = raw; cachedWeatherMaxW = maxW; cachedWeatherU = u
+            var out = UiVectorIcons.ellipsize(raw, textPaint, maxW)
+            if (out != raw && raw.endsWith(AMBIENT_WEATHER_CREDIT)) {
+                val cw = textPaint.measureText(AMBIENT_WEATHER_CREDIT)
+                if (maxW >= cw + 36f * u) {
+                    val head = UiVectorIcons.ellipsize(raw.substring(0, raw.length - AMBIENT_WEATHER_CREDIT.length), textPaint, maxW - cw)
+                    if (head.isNotEmpty() && textPaint.measureText(head + AMBIENT_WEATHER_CREDIT) <= maxW + 0.001f) out = head + AMBIENT_WEATHER_CREDIT
+                }
+            }
+            cachedWeatherDraw = out; cachedWeatherKey = raw; cachedWeatherMaxW = maxW; cachedWeatherU = u
         }
         return cachedWeatherDraw
     }
 
     private fun getCachedSleep(raw: String, maxW: Float, u: Float): String {
         if (cachedSleepKey != raw || cachedSleepMaxW != maxW || cachedSleepU != u) {
-            cachedSleepDraw = UiVectorIcons.ellipsize(raw, textPaint, maxW)
-            cachedSleepKey = raw; cachedSleepMaxW = maxW; cachedSleepU = u
+            cachedSleepDraw = UiVectorIcons.ellipsize(raw, textPaint, maxW); cachedSleepKey = raw; cachedSleepMaxW = maxW; cachedSleepU = u
         }
         return cachedSleepDraw
     }
 
     private fun getCachedNp(raw: String, maxW: Float, u: Float): String {
         if (cachedNpKey != raw || cachedNpMaxW != maxW || cachedNpU != u) {
-            cachedNpDraw = UiVectorIcons.ellipsize(raw, textPaint, maxW)
-            cachedNpKey = raw; cachedNpMaxW = maxW; cachedNpU = u
+            cachedNpDraw = UiVectorIcons.ellipsize(raw, textPaint, maxW); cachedNpKey = raw; cachedNpMaxW = maxW; cachedNpU = u
         }
         return cachedNpDraw
     }

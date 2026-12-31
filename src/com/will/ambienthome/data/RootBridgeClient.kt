@@ -25,6 +25,8 @@ object RootBridgeClient {
     private const val MAX_LINE_BYTES = 129
     private const val MAX_FORCESTOP_PKG_LEN = 118
     private const val MAX_EINTR_ATTEMPTS = 3
+    private const val FIRST_APPLICATION_UID = 10_000
+    private const val PER_USER_UID_RANGE = 100_000
     private val ALLOWED_AFR_FPS = intArrayOf(0, 24, 25, 30, 50, 60)
     private val AFR_RATE_STR_REGEX = Regex("^([1-9][0-9]{1,2})(?:\\.([0-9]{1,6}))?$")
     private val STRICT_PUBLIC_VOL_REGEX = Regex("^public:[0-9]{1,10}[,_][0-9]{1,10}$")
@@ -42,7 +44,7 @@ object RootBridgeClient {
         "HEALTH",
         "TRIM_CACHES"
     )
-    private val PROTECTED_PACKAGES = setOf(
+    internal val PROTECTED_PACKAGES = setOf(
         "android",
         "system",
         "com.android.systemui",
@@ -51,6 +53,8 @@ object RootBridgeClient {
         "com.android.shell",
         "com.android.networkstack",
         "com.android.networkstack.tethering",
+        "com.google.android.networkstack",
+        "com.google.android.networkstack.tethering",
         "com.android.providers.settings",
         "com.android.wifi.resources",
         "com.android.keychain",
@@ -59,16 +63,23 @@ object RootBridgeClient {
         "com.example.changeled",
         "com.android.inputmethod.latin",
         "com.android.tv.settings",
+        "com.android.settings",
+        "com.rockchip.settings",
         "com.android.permissioncontroller",
-        "com.android.packageinstaller"
+        "com.google.android.permissioncontroller",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.android.phone",
+        "com.android.providers.telephony",
+        "com.android.providers.media.module"
     )
 
-    data class BridgeResult(
+    class BridgeResult(
         val ok: Boolean,
         val error: String = ""
     )
 
-    data class BridgeAvailability(
+    class BridgeAvailability(
         val available: Boolean,
         val errorCode: String?,
         val message: String = describeAvailabilityError(errorCode)
@@ -246,13 +257,22 @@ object RootBridgeClient {
     }
 
     fun sendForceStop(ctx: Context, packageName: String): BridgeResult =
-        sendForceStopToDir(safeFilesDir(ctx), packageName)
+        sendForceStopToDir(safeFilesDir(ctx), packageName, resolveInstalledAppUid(ctx, packageName))
 
-    internal fun sendForceStopToDir(filesDir: File?, packageName: String): BridgeResult {
-        if (hasControlChar(packageName) || packageName.length !in 3..MAX_FORCESTOP_PKG_LEN || !WebRemoteProtocol.isValidPackageName(packageName)) {
+    internal fun sendForceStopToDir(filesDir: File?, packageName: String, appUid: Int? = null): BridgeResult {
+        if (hasControlChar(packageName) || packageName.length !in 3..MAX_FORCESTOP_PKG_LEN) {
             return BridgeResult(false, "invalid_package")
         }
-        if (packageName.lowercase(Locale.ROOT) in PROTECTED_PACKAGES) return BridgeResult(false, "forbidden_package")
+        val lower = packageName.lowercase(Locale.ROOT)
+        if (lower in PROTECTED_PACKAGES) {
+            return BridgeResult(false, "forbidden_package")
+        }
+        if (!WebRemoteProtocol.isValidPackageName(packageName)) {
+            return BridgeResult(false, "invalid_package")
+        }
+        if (appUid != null && isPrivilegedAppUid(appUid)) {
+            return BridgeResult(false, "forbidden_package")
+        }
         return writeLineToDir(filesDir, "FORCESTOP $packageName")
     }
 
@@ -345,13 +365,31 @@ object RootBridgeClient {
     internal fun isValidVolumeId(vol: String): Boolean =
         AudioDeviceObserver.isValidExternalVolumeId(vol) && isValidExternalVolumeId(vol)
 
+    fun isPrivilegedAppUid(uid: Int): Boolean =
+        uid < 0 || (uid % PER_USER_UID_RANGE) < FIRST_APPLICATION_UID
+
+    private fun resolveInstalledAppUid(ctx: Context?, pkg: String): Int? = try {
+        val ai = ctx?.packageManager?.getApplicationInfo(pkg, 0)
+        if (ai == null || (ai.uid == 0 && ai.packageName == null && ai.sourceDir == null && ai.flags == 0)) null else ai.uid
+    } catch (_: Throwable) {
+        null
+    }
+
     fun canForceStop(pkg: String): Boolean = isAllowedForceStopPackage(pkg)
 
-    fun isAllowedForceStopPackage(pkg: String): Boolean {
+    fun canForceStop(ctx: Context?, pkg: String): Boolean =
+        isAllowedForceStopPackage(pkg, resolveInstalledAppUid(ctx, pkg))
+
+    fun canForceStop(pkg: String, appUid: Int?): Boolean = isAllowedForceStopPackage(pkg, appUid)
+
+    fun isAllowedForceStopPackage(pkg: String): Boolean = isAllowedForceStopPackage(pkg, null)
+
+    fun isAllowedForceStopPackage(pkg: String, appUid: Int?): Boolean {
         if (hasControlChar(pkg)) return false
         if (pkg.length !in 3..MAX_FORCESTOP_PKG_LEN) return false
         if (!WebRemoteProtocol.isValidPackageName(pkg)) return false
-        return pkg.lowercase(Locale.ROOT) !in PROTECTED_PACKAGES
+        if (pkg.lowercase(Locale.ROOT) in PROTECTED_PACKAGES) return false
+        return appUid == null || !isPrivilegedAppUid(appUid)
     }
 
     private fun writeLineToDir(filesDir: File?, line: String): BridgeResult {

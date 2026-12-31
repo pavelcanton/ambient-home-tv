@@ -486,8 +486,8 @@ export async function runWave42cSpecsSuite({ html, scriptSrc, check, checkEq }) 
       fcCss.includes('.wifi-bars .wb') && fcCss.includes('Highlight') && fcCss.includes('CanvasText'));
     check('[BUG-135] .mob-nav uses position:fixed anchored to viewport bottom',
       /\.mob-nav\{[^}]*position:fixed/.test(cssSrc) && /@media \(min-width:900px\)\{[^}]*\.mob-nav\{display:none!important\}/.test(cssSrc));
-    check('[BUG-141] .grid2 button truncates long unbroken wolName with ellipsis',
-      /\.grid2 button\{[^}]*overflow:hidden[^}]*text-overflow:ellipsis[^}]*white-space:nowrap/.test(cssSrc));
+    check('[BUG-141][UX-002] .grid2 button wraps long unbroken wolName cleanly without horizontal overflow',
+      /\.grid2 button\{[^}]*white-space:normal[^}]*overflow-wrap:anywhere/.test(cssSrc));
     check('[BUG-138] @media (max-width:360px) defines compact rules for .mob-nav & #macIn',
       /@media \(max-width:360px\)\{[^}]*\.mob-nav button/.test(cssSrc));
 
@@ -856,15 +856,15 @@ const WAVE42C1_CASES = {
     fullDef.resolve(makeJsonResponse(200, sampleValidStatus({ apps: [{ package: 'com.updated.app', label: 'UpdatedApp', virtual: false }] })));
     await refP; await h.flushMicrotasks();
     check('[CONCURRENCY-007] lite poll does not preempt full loadStatus app list', h.$('appsBox').textContent.includes('UpdatedApp'));
-    fullDef = 'DEFER'; const refOv1 = h.$('refreshBtn').click(); await h.flushMicrotasks();
-    liteDef = 'DEFER'; h.document.visibilityState = 'visible'; h.document.dispatchEvent({ type: 'visibilitychange' }); await h.flushMicrotasks();
+    liteDef = 'DEFER'; h.timers.fireAll(t => t.ms === 25000); await h.flushMicrotasks();
     const ovFail = liteDef; liteDef = null;
+    fullDef = 'DEFER'; const refOv1 = h.$('refreshBtn').click(); await h.flushMicrotasks();
     fullDef.resolve(makeJsonResponse(200, sampleValidStatus({ volume: { level: 13, max: 15, muted: false } }))); await refOv1; await h.flushMicrotasks();
     if (ovFail && ovFail.reject) { ovFail.reject(new TypeError('late overlap fail')); await h.flushMicrotasks(); }
     check('[CONCURRENCY-007] overlapping lite error after full loadStatus r.ok keeps UI online', h.$('offlineBanner').classList.contains('hidden') && h.$('badge').textContent !== 'Нет связи');
-    fullDef = 'DEFER'; const refOv2 = h.$('refreshBtn').click(); await h.flushMicrotasks();
-    liteDef = 'DEFER'; h.document.visibilityState = 'visible'; h.document.dispatchEvent({ type: 'visibilitychange' }); await h.flushMicrotasks();
+    liteDef = 'DEFER'; h.timers.fireAll(t => t.ms === 25000); await h.flushMicrotasks();
     const ovOk = liteDef; liteDef = null;
+    fullDef = 'DEFER'; const refOv2 = h.$('refreshBtn').click(); await h.flushMicrotasks();
     fullDef.resolve(makeJsonResponse(200, sampleValidStatus({ volume: { level: 13, max: 15, muted: false } }))); await refOv2; await h.flushMicrotasks();
     if (ovOk && ovOk.resolve) { ovOk.resolve(makeJsonResponse(200, { ok: true, volume: { level: 2, max: 15, muted: false } })); await h.flushMicrotasks(); }
     checkEq('[CONCURRENCY-007] overlapping lite 200 after full loadStatus r.ok does not overwrite fresh state', '13/15', h.$('volVal').textContent);
@@ -878,15 +878,17 @@ const WAVE42C1_CASES = {
     liteAbortMode = 'abort'; h.timers.fireAll(t => t.ms === 25000); await h.flushMicrotasks();
     h.document.visibilityState = 'hidden'; h.document.dispatchEvent({ type: 'visibilitychange' }); await h.flushMicrotasks();
     check('[CONCURRENCY-007] visibilitychange(hidden) abort does not trigger false #offlineBanner', h.$('offlineBanner').classList.contains('hidden') && h.$('badge').textContent !== 'Нет связи');
-    liteAbortMode = 'none'; liteDef = 'DEFER';
+    liteAbortMode = 'none'; fullDef = null;
     h.document.visibilityState = 'visible'; h.document.dispatchEvent({ type: 'visibilitychange' }); await h.flushMicrotasks();
-    const l1 = liteDef; liteDef = 'DEFER';
+    liteDef = 'DEFER'; h.timers.fireAll(t => t.ms === 25000); await h.flushMicrotasks();
+    const l1 = liteDef;
     h.document.visibilityState = 'hidden'; h.document.dispatchEvent({ type: 'visibilitychange' });
     h.document.visibilityState = 'visible'; h.document.dispatchEvent({ type: 'visibilitychange' }); await h.flushMicrotasks();
+    liteDef = 'DEFER'; h.timers.fireAll(t => t.ms === 25000); await h.flushMicrotasks();
     const l2 = liteDef; liteDef = null; const callsAfterL2 = liteCalls;
     if (l1 && l1.reject && l2 && l2.resolve) {
       l1.reject(mkAbortErr()); await h.flushMicrotasks();
-      h.document.dispatchEvent({ type: 'visibilitychange' }); await h.flushMicrotasks();
+      h.timers.fireAll(t => t.ms === 25000); await h.flushMicrotasks();
       checkEq('[CONCURRENCY-007] stale aborted lite poll does not clear active litePollInFlight', callsAfterL2, liteCalls);
       l2.resolve(makeJsonResponse(200, { ok: true })); await h.flushMicrotasks();
     } else check('[CONCURRENCY-007] stale aborted lite poll does not clear active litePollInFlight', false, 'lite polls did not arm');
@@ -1462,7 +1464,7 @@ const WAVE42C1_CASES = {
     });
     await h.flushMicrotasks();
     h.timers.fireAll(t => t.ms === 25000); await h.flushMicrotasks();
-    check('[PROTO-005] scope=lite uptimeSec=86400 updates #telHw Uptime to 1д 0ч', h.$('telHw').textContent.includes('Uptime 1д 0ч'), h.$('telHw').textContent);
+    check('[PROTO-005] scope=lite uptimeSec=86400 updates #telHw Аптайм to 1д 0ч', h.$('telHw').textContent.includes('Аптайм 1д 0ч'), h.$('telHw').textContent);
     await h.$('rebootBtn').click();
     await h.createdElements.filter(e => e.id === 'rebootConfirmBtn').pop().click(); await h.flushMicrotasks();
     rbMode = 'abort'; h.timers.fireAll(t => t.ms === 5000); await h.flushMicrotasks();

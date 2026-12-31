@@ -27,39 +27,53 @@ This folder provides an **optional** privileged companion daemon (`ambient_remot
 
 ## Installation (Rooted Android TV Devices Only)
 
-Requirements: rooted Android TV box (`adb root` or `su` / Magisk / KernelSU) with Ambient Home already installed. Run commands below from the **repository root**.
+Requirements: rooted Android TV box (`adb root` or `su` / Magisk / KernelSU) with Ambient Home already installed. Commands below auto-detect whether you run them from the standalone exported repository root (`extras/root-bridge/...`) or the monorepo root (`launcher/extras/root-bridge/...`).
 
 > **AVB / `dm-verity` Anti-Brick Warning:** On any device with Android Verified Boot (AVB) or `dm-verity` enforcing (`ro.boot.verifiedbootstate != orange` or `ro.boot.vbmeta.device_state != unlocked` or `verity` active), remounting `/` or `/system` read-write can corrupt `dm-verity` and boot-loop the device. **Prefer Option B (Magisk / KernelSU `service.d`, zero `/system` writes)** on all modern SAR / Magisk / KernelSU boxes. Only use Option A on boxes with unlocked/disabled `dm-verity` and writable `/system`.
 
+### Step 1 — Install Daemon Script to `/data/adb/ambient_remote_bridge.sh` (Required for Option B & Option A)
+
+Push `ambient_remote_bridge.sh` and install it into `/data/adb/ambient_remote_bridge.sh` (`0700` `0:0`) with automatic `EXIT` trap cleanup of `/data/local/tmp`:
+
+```bash
+RB_DIR="extras/root-bridge"; [ -d "$RB_DIR" ] || RB_DIR="launcher/extras/root-bridge"
+adb -s <TV_IP>:5555 push "$RB_DIR/ambient_remote_bridge.sh" /data/local/tmp/ambient_remote_bridge.sh
+adb -s <TV_IP>:5555 shell "su -c 'trap \"rm -f /data/local/tmp/ambient_remote_bridge.sh\" EXIT; mkdir -p /data/adb && chmod 700 /data/adb && cp /data/local/tmp/ambient_remote_bridge.sh /data/adb/ambient_remote_bridge.sh && chown 0:0 /data/adb/ambient_remote_bridge.sh && chmod 700 /data/adb/ambient_remote_bridge.sh'"
+```
+
 ### Option B — Magisk / KernelSU `service.d` Boot Script (Preferred — Zero `/system` Writes)
 
-If your system partition is read-only or protected by AVB/`dm-verity` (SAR / Magisk / KernelSU), skip `.rc` and launch the daemon from `/data/adb/service.d/`:
+After completing **Step 1** above (`/data/adb/ambient_remote_bridge.sh` installed as `0700` `0:0`), if your system partition is read-only or protected by AVB/`dm-verity` (SAR / Magisk / KernelSU), skip `.rc` and launch the daemon from `/data/adb/service.d/99-ambient-remote-bridge.sh` inside a detached `SIGHUP`-immune supervised respawn loop:
 
 ```sh
 #!/system/bin/sh
 export SCUDO_OPTIONS="hard_rss_limit_mb=128"
 ulimit -d 131072 2>/dev/null || true
-/system/bin/sh /data/adb/ambient_remote_bridge.sh </dev/null >/dev/null 2>&1 &
+(
+  trap '' HUP
+  while :; do
+    [ -x /data/adb/ambient_remote_bridge.sh ] || exit 1
+    /system/bin/sh /data/adb/ambient_remote_bridge.sh </dev/null >/dev/null 2>&1
+    sleep 2
+  done
+) </dev/null >/dev/null 2>&1 &
 ```
 
-Save as `/data/adb/service.d/99-ambient-remote-bridge.sh` with `chown 0:0` and `chmod 700`.
+Save as `/data/adb/service.d/99-ambient-remote-bridge.sh` with `chown 0:0` and `chmod 700` (`mkdir -p /data/adb/service.d && chown 0:0 /data/adb/service.d/99-ambient-remote-bridge.sh && chmod 700 /data/adb/service.d/99-ambient-remote-bridge.sh`), then reboot (or execute it once via `nohup /system/bin/sh /data/adb/service.d/99-ambient-remote-bridge.sh >/dev/null 2>&1 &`).
 
 ### Option A — Native Android `init` Service (Legacy Writable `/system` Boxes Only)
 
-First run the **AVB / `dm-verity` preflight check** (proceed ONLY if verified boot / `dm-verity` is disabled and `/` is writable; otherwise use Option B above):
+After completing **Step 1** above, first run the **AVB / `dm-verity` preflight check** (proceed ONLY if verified boot / `dm-verity` is disabled and `/` is writable; otherwise use Option B above):
 
 ```bash
 # 0. AVB / dm-verity preflight check (abort Option A if enforcing!)
 adb -s <TV_IP>:5555 shell "su -c 'getprop ro.boot.verifiedbootstate; getprop ro.boot.vbmeta.device_state; getprop ro.boot.veritymode; avbctl get-verity 2>/dev/null || true'"
 
-# 1. Push daemon script into /data/adb/ (0700 root:root) with EXIT trap cleanup
-adb -s <TV_IP>:5555 push launcher/extras/root-bridge/ambient_remote_bridge.sh /data/local/tmp/ambient_remote_bridge.sh
-adb -s <TV_IP>:5555 shell "su -c 'trap \"rm -f /data/local/tmp/ambient_remote_bridge.sh\" EXIT; mkdir -p /data/adb && chmod 700 /data/adb && cp /data/local/tmp/ambient_remote_bridge.sh /data/adb/ambient_remote_bridge.sh && chown 0:0 /data/adb/ambient_remote_bridge.sh && chmod 700 /data/adb/ambient_remote_bridge.sh'"
-
 # 2. Install init service definition (ONLY on boxes with verified disabled dm-verity & writable /system).
 #    Anti-brick guard: trap EXIT removes temp file, rolls back partial .rc on failure, syncs,
 #    and verifies `mount -o ro,remount /` exit status before you reboot!
-adb -s <TV_IP>:5555 push launcher/extras/root-bridge/ambient_remote_bridge.rc /data/local/tmp/ambient_remote_bridge.rc
+RB_DIR="extras/root-bridge"; [ -d "$RB_DIR" ] || RB_DIR="launcher/extras/root-bridge"
+adb -s <TV_IP>:5555 push "$RB_DIR/ambient_remote_bridge.rc" /data/local/tmp/ambient_remote_bridge.rc
 adb -s <TV_IP>:5555 shell "su -c 'rc=1; trap \"rm -f /data/local/tmp/ambient_remote_bridge.rc; [ \\\"\\\$rc\\\" -ne 0 ] && rm -f /system/etc/init/ambient_remote_bridge.rc; sync; mount -o ro,remount / || true\" EXIT; mount -o rw,remount / && cp /data/local/tmp/ambient_remote_bridge.rc /system/etc/init/ambient_remote_bridge.rc && chown 0:0 /system/etc/init/ambient_remote_bridge.rc && chmod 644 /system/etc/init/ambient_remote_bridge.rc && restorecon /system/etc/init/ambient_remote_bridge.rc && rc=0; [ \"\$rc\" -ne 0 ] && rm -f /system/etc/init/ambient_remote_bridge.rc; rm -f /data/local/tmp/ambient_remote_bridge.rc; sync; mount -o ro,remount /; ro_rc=\$?; [ \"\$rc\" -eq 0 ] && [ \"\$ro_rc\" -eq 0 ] || { echo \"ERR install rc=\$rc ro_remount_rc=\$ro_rc — DO NOT REBOOT UNTIL RESOLVED\"; exit 1; }'"
 
 # 3. ONLY after Step 2 exits 0 (ro remount verified), reboot and verify:

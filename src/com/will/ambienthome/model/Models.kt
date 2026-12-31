@@ -3,8 +3,9 @@ package com.will.ambienthome.model
 import android.content.ComponentName
 import android.graphics.Bitmap
 import java.text.Normalizer
+import java.util.concurrent.atomic.AtomicBoolean
 
-const val APP_VERSION: String = "3.2.1"
+const val APP_VERSION: String = "3.2.2"
 
 enum class HomeMode(val code: Int) {
     DOCK(0), GRID(1);
@@ -12,30 +13,20 @@ enum class HomeMode(val code: Int) {
 }
 
 enum class WallpaperSource(val code: Int, val label: String) {
-    BUILTIN(0, "Встроенные фото"),
-    CUSTOM(1, "Свои (/sdcard/Pictures)"),
-    GRADIENT(2, "Тёмный градиент"),
-    ALL(3, "Встроенные + свои"),
-    ONLINE_DAILY(4, "Фото дня — Bing / Wikimedia");
+    BUILTIN(0, "Встроенные фото"), CUSTOM(1, "Свои (/sdcard/Pictures)"), GRADIENT(2, "Тёмный градиент"),
+    ALL(3, "Встроенные + свои"), ONLINE_DAILY(4, "Фото дня — Bing / Wikimedia");
 
     fun requiresMediaPermission(): Boolean = this == CUSTOM || this == ALL
     fun requiresNetwork(): Boolean = this == ONLINE_DAILY
 
     companion object {
-        const val MAX_DECODE_PIXELS: Long = 8_000_000L
-        const val MAX_DECODED_AXIS: Long = 16_384L
-
+        const val MAX_DECODE_PIXELS: Long = 8_000_000L; const val MAX_DECODED_AXIS: Long = 16_384L
         fun fromCode(code: Int): WallpaperSource = entries.firstOrNull { it.code == code } ?: BUILTIN
-
         fun next(current: WallpaperSource): WallpaperSource = entries[(entries.indexOf(current) + 1) % entries.size]
 
         /** Безопасный шаг индекса обоев по кольцу (Long-арифметика без Int overflow). */
-        fun nextIndex(current: Int, count: Int, delta: Int): Int {
-            if (count <= 1) return 0
-            val mod = count.toLong()
-            val base = Math.floorMod(current.coerceAtLeast(0).toLong(), mod)
-            return Math.floorMod(base + delta.toLong(), mod).toInt()
-        }
+        fun nextIndex(current: Int, count: Int, delta: Int): Int =
+            if (count <= 1) 0 else Math.floorMod(Math.floorMod(current.coerceAtLeast(0).toLong(), count.toLong()) + delta.toLong(), count.toLong()).toInt()
 
         fun nextIndex(current: Int, count: Int, advance: Boolean = true): Int = nextIndex(current, count, if (advance) 1 else 0)
 
@@ -46,9 +37,7 @@ enum class WallpaperSource(val code: Int, val label: String) {
         private tailrec fun stepSample(srcW: Int, srcH: Int, targetW: Int, targetH: Int, sample: Int): Int {
             val next = sample * 2
             if (next <= 0 || srcW / next < 1 || srcH / next < 1) return sample
-            val sL = sample.toLong()
-            val sw = (srcW.toLong() + sL - 1L) / sL
-            val sh = (srcH.toLong() + sL - 1L) / sL
+            val sL = sample.toLong(); val sw = (srcW.toLong() + sL - 1L) / sL; val sh = (srcH.toLong() + sL - 1L) / sL
             val fitsTarget = srcW / next >= targetW && srcH / next >= targetH
             val exceedsCap = sw > MAX_DECODED_AXIS || sh > MAX_DECODED_AXIS || sw > MAX_DECODE_PIXELS / sh
             return if (fitsTarget || exceedsCap) stepSample(srcW, srcH, targetW, targetH, next) else sample
@@ -57,24 +46,14 @@ enum class WallpaperSource(val code: Int, val label: String) {
 }
 
 enum class TopAction(val tooltip: String) {
-    WEATHER("Погода и прогноз"),
-    BLUETOOTH("Bluetooth-аудио"),
-    SLEEP_TIMER("Таймер сна"),
-    WIFI("Сеть и Wi-Fi"),
-    QUICK_CONTROLS("Быстрые действия"),
-    ANDROID_SETTINGS("Настройки Android"),
+    WEATHER("Погода и прогноз · Open-Meteo (CC BY 4.0)"), BLUETOOTH("Bluetooth-аудио"), SLEEP_TIMER("Таймер сна"),
+    WIFI("Сеть и Wi-Fi"), QUICK_CONTROLS("Быстрые действия"), ANDROID_SETTINGS("Настройки Android"),
     LAUNCHER_SETTINGS("Настройки лаунчера")
 }
 
 data class AppEntry(
-    val packageName: String,
-    val className: String,
-    val label: String,
-    val isTvApp: Boolean,
-    val lastUpdateTime: Long,
-    val tileBitmap: Bitmap? = null,
-    val accentColor: Int = DEFAULT_ACCENT,
-    val isVirtual: Boolean = false
+    val packageName: String, val className: String, val label: String, val isTvApp: Boolean,
+    val lastUpdateTime: Long, val tileBitmap: Bitmap? = null, val accentColor: Int = DEFAULT_ACCENT, val isVirtual: Boolean = false
 ) {
     val component: ComponentName get() = ComponentName(packageName, className)
     val cacheKey: String get() = "$packageName:$lastUpdateTime"
@@ -82,60 +61,35 @@ data class AppEntry(
 }
 
 data class AppearanceState(
-    val homeMode: HomeMode = HomeMode.DOCK,
-    val wallpaperSource: WallpaperSource = WallpaperSource.BUILTIN,
-    val wallpaperIndices: Map<WallpaperSource, Int> = emptyMap(),
-    val wallpaperIntervalMin: Int = DEFAULT_WP_INTERVAL_MIN,
-    val dimPercent: Int = DEFAULT_DIM_PERCENT,
-    val showClock: Boolean = true,
-    val ambientTimeoutMin: Int = DEFAULT_AMBIENT_MIN,
-    val clockStyle: AmbientClockStyle = AmbientClockStyle.THIN,
-    val wallpaperLocked: Boolean = false,
-    val dockPinnedOnly: Boolean = false
+    val homeMode: HomeMode = HomeMode.DOCK, val wallpaperSource: WallpaperSource = WallpaperSource.BUILTIN,
+    val wallpaperIndices: Map<WallpaperSource, Int> = emptyMap(), val wallpaperIntervalMin: Int = DEFAULT_WP_INTERVAL_MIN,
+    val dimPercent: Int = DEFAULT_DIM_PERCENT, val showClock: Boolean = true,
+    val ambientTimeoutMin: Int = DEFAULT_AMBIENT_MIN, val clockStyle: AmbientClockStyle = AmbientClockStyle.THIN,
+    val wallpaperLocked: Boolean = false, val dockPinnedOnly: Boolean = false
 ) {
-    fun wallpaperIndexFor(source: WallpaperSource = wallpaperSource): Int =
-        (wallpaperIndices[source] ?: 0).coerceAtLeast(0)
-
-    fun withWallpaperIndex(source: WallpaperSource, index: Int): AppearanceState =
-        copy(wallpaperIndices = wallpaperIndices + (source to index.coerceAtLeast(0)))
-
+    fun wallpaperIndexFor(source: WallpaperSource = wallpaperSource): Int = (wallpaperIndices[source] ?: 0).coerceAtLeast(0)
+    fun withWallpaperIndex(source: WallpaperSource, index: Int): AppearanceState = copy(wallpaperIndices = wallpaperIndices + (source to index.coerceAtLeast(0)))
     companion object {
-        const val DEFAULT_WP_INTERVAL_MIN = 15
-        const val MAX_WP_INTERVAL_MIN = 1440
-        const val DEFAULT_DIM_PERCENT = 22
-        const val DEFAULT_AMBIENT_MIN = 5
-        const val MAX_AMBIENT_MIN = 240
+        const val DEFAULT_WP_INTERVAL_MIN = 15; const val MAX_WP_INTERVAL_MIN = 1440; const val DEFAULT_DIM_PERCENT = 22
+        const val DEFAULT_AMBIENT_MIN = 5; const val MAX_AMBIENT_MIN = 240
+        val WALLPAPER_INTERVAL_PRESETS: IntArray = intArrayOf(0, 1, 2, 5, 10, 15, 30, 60, 120, 240, 360, 720, 1440)
+        val DAY_DIM_PRESETS: IntArray = intArrayOf(0, 15, 22, 35, 50, 70)
+        val AMBIENT_TIMEOUT_PRESETS: IntArray = intArrayOf(0, 1, 2, 3, 5, 10, 15, 30, 60)
     }
 }
 
-data class AppsLayoutState(
-    val dockOrder: List<String> = emptyList(),
-    val pinnedPackages: List<String> = emptyList(),
-    val hiddenPackages: Set<String> = emptySet()
-)
+data class AppsLayoutState(val dockOrder: List<String> = emptyList(), val pinnedPackages: List<String> = emptyList(), val hiddenPackages: Set<String> = emptySet())
 
 data class FeatureState(
-    val night: NightConfig = NightConfig(),
-    val sleepHdmiOff: Boolean = true,
-    val weather: WeatherConfig = WeatherConfig(),
-    val bootAutoLaunch: BootAutoLaunchConfig = BootAutoLaunchConfig(),
-    val wol: WolTarget = WolTarget(),
-    val webRemote: WebRemoteConfig = WebRemoteConfig()
+    val night: NightConfig = NightConfig(), val sleepHdmiOff: Boolean = true, val weather: WeatherConfig = WeatherConfig(),
+    val bootAutoLaunch: BootAutoLaunchConfig = BootAutoLaunchConfig(), val wol: WolTarget = WolTarget(), val webRemote: WebRemoteConfig = WebRemoteConfig()
 )
 
-data class LauncherState(
-    val appearance: AppearanceState = AppearanceState(),
-    val layout: AppsLayoutState = AppsLayoutState(),
-    val features: FeatureState = FeatureState()
-)
+data class LauncherState(val appearance: AppearanceState = AppearanceState(), val layout: AppsLayoutState = AppsLayoutState(), val features: FeatureState = FeatureState())
 
 data class SystemStatus(
-    val wifiConnected: Boolean = false,
-    val ethernetConnected: Boolean = false,
-    val ssid: String = "",
-    val ip: String = "",
-    val rssi: Int = -127,
-    val linkSpeedMbps: Int = 0
+    val wifiConnected: Boolean = false, val ethernetConnected: Boolean = false,
+    val ssid: String = "", val ip: String = "", val rssi: Int = -127, val linkSpeedMbps: Int = 0
 ) {
     val isOnline: Boolean get() = wifiConnected || ethernetConnected
     val shortLabel: String get() = when {
@@ -144,15 +98,11 @@ data class SystemStatus(
         wifiConnected -> "Wi-Fi"
         else -> "Нет сети"
     }
-    /** 0..4 bars based on RSSI */
     val signalBars: Int get() = when { !wifiConnected -> 0; rssi >= -55 -> 4; rssi >= -67 -> 3; rssi >= -77 -> 2; else -> 1 }
-
-    /** Визуальный ключ кэша пилюли Wi-Fi/LAN (исключает rssi/linkSpeedMbps от лишних перерисовок). */
     data class WifiPillVisualKey(val wifiConnected: Boolean, val ethernetConnected: Boolean, val shortLabel: String, val signalBars: Int)
     fun visualKey(): WifiPillVisualKey = WifiPillVisualKey(wifiConnected, ethernetConnected, shortLabel, signalBars)
 
     companion object {
-        /** Очищает сырой SSID из Android WifiInfo от кавычек, управляющих/BiDi/суррогатов и плейсхолдеров. */
         fun cleanSsid(raw: String?): String {
             if (raw.isNullOrEmpty()) return ""
             var s = 0; var e = raw.length
@@ -174,20 +124,11 @@ data class SystemStatus(
 }
 
 data class DiagnosticsSnapshot(
-    val socTempC: Float?,
-    val memAvailMb: Long,
-    val memTotalMb: Long,
-    val uptimeSec: Long,
-    val cpuGov: String,
-    val cpuFreqMhz: Int,
-    val gpuFreqMhz: Int,
-    val status: SystemStatus,
-    val storageAvailMb: Long = 0L,
-    val storageTotalMb: Long = 0L,
-    val torrServeUp: Boolean? = null,
-    val torrServeInstalled: Boolean = false
+    val socTempC: Float?, val memAvailMb: Long, val memTotalMb: Long, val uptimeSec: Long,
+    val cpuGov: String, val cpuFreqMhz: Int, val gpuFreqMhz: Int, val status: SystemStatus,
+    val storageAvailMb: Long = 0L, val storageTotalMb: Long = 0L,
+    val torrServeUp: Boolean? = null, val torrServeInstalled: Boolean = false
 ) {
-    /** Форматирует компактную строку телеметрии, скрывая недоступные/ограниченные Android датчики. */
     fun formatHardwareLine(): String {
         val parts = ArrayList<String>(6)
         socTempC?.takeIf { it.isFinite() }?.let { raw ->
@@ -203,23 +144,28 @@ data class DiagnosticsSnapshot(
         if (gpuFreqMhz > 0) parts.add("GPU: $gpuFreqMhz МГц")
         if (memTotalMb > 0L) parts.add("RAM: ${memAvailMb.coerceIn(0L, memTotalMb)}/$memTotalMb МБ")
         if (storageTotalMb > 0L) {
-            val avGb = storageAvailMb.coerceIn(0L, storageTotalMb) / 1024.0
-            val totGb = storageTotalMb / 1024.0
-            parts.add(String.format(java.util.Locale.US, "Flash: %.1f/%.1f ГБ", avGb, totGb))
+            parts.add(String.format(java.util.Locale.US, "Flash: %.1f/%.1f ГБ", storageAvailMb.coerceIn(0L, storageTotalMb) / 1024.0, storageTotalMb / 1024.0))
         }
         if (uptimeSec > 0L) parts.add("Uptime: ${uptimeSec / 3600L}ч ${(uptimeSec % 3600L) / 60L}м")
         return if (parts.isEmpty()) "Системные датчики ограничены Android" else parts.joinToString("  ·  ")
     }
 }
 
-data class WifiActionResult(val success: Boolean, val message: String, val status: SystemStatus? = null)
+class WifiActionResult(val success: Boolean, val message: String, val status: SystemStatus? = null)
 
 /** Типизированные события синхронизации LAN Web-пульта (M4 -> M5) без «магических» строк. */
 enum class RemoteEvent(val actionCode: String) {
     NEXT_WALLPAPER("next_wallpaper"), PREV_WALLPAPER("prev_wallpaper"), AMBIENT_NOW("ambient_now"),
     AUDIO_BLACKOUT("audio_blackout"), WALLPAPER_UPLOADED("wallpaper_uploaded"), STATE_CHANGED("state_changed");
     val requiresStateReload: Boolean get() = this == STATE_CHANGED || this == WALLPAPER_UPLOADED
-    companion object { fun fromActionCode(code: String): RemoteEvent? = entries.firstOrNull { it.actionCode == code } }
+    companion object {
+        const val ACTION_HDMI_WAKE: String = "hdmi_wake"
+        private val pendingHdmiWake = AtomicBoolean(false)
+        fun fromActionCode(code: String): RemoteEvent? = entries.firstOrNull { it.actionCode == code }
+        fun markHdmiWakeEvent(): RemoteEvent { pendingHdmiWake.set(true); return STATE_CHANGED }
+        fun consumePendingHdmiWake(): Boolean = pendingHdmiWake.getAndSet(false)
+        fun hasPendingHdmiWake(): Boolean = pendingHdmiWake.get()
+    }
 }
 
 private fun isForbiddenUnicodeControl(c: Int): Boolean =
@@ -230,14 +176,11 @@ private fun isGraphemeExtend(cp: Int): Boolean = when (Character.getType(cp)) {
     else -> cp in 0xFE00..0xFE0F || cp in 0xE0100..0xE01EF || cp in 0x1F3FB..0x1F3FF || cp in 0xE0020..0xE007F || cp == 0x200C
 }
 
-private fun isEmojiJoinTarget(cp: Int): Boolean =
-    cp == 0x00A9 || cp == 0x00AE || cp in 0x203C..0x3299 || cp in 0x1F000..0x1FAFF
+private fun isEmojiJoinTarget(cp: Int): Boolean = cp == 0x00A9 || cp == 0x00AE || cp in 0x203C..0x3299 || cp in 0x1F000..0x1FAFF
 
 private fun nextGraphemeEnd(s: String, start: Int): Int {
-    val len = s.length
-    if (start >= len) return len
-    val first = s.codePointAt(start)
-    var i = start + Character.charCount(first)
+    val len = s.length; if (start >= len) return len
+    val first = s.codePointAt(start); var i = start + Character.charCount(first)
     if (first == '\r'.code && i < len && s[i] == '\n') return i + 1
     if (first == '\r'.code || first == '\n'.code) return i
     if (first in 0x1F1E6..0x1F1FF && i < len) {
@@ -248,11 +191,7 @@ private fun nextGraphemeEnd(s: String, start: Int): Int {
         val cp = s.codePointAt(i)
         if (isGraphemeExtend(cp)) { i += Character.charCount(cp); continue }
         if (cp == 0x200D) {
-            i++
-            if (i < len) {
-                val after = s.codePointAt(i)
-                if (isEmojiJoinTarget(after)) i += Character.charCount(after)
-            }
+            i++; if (i < len) { val after = s.codePointAt(i); if (isEmojiJoinTarget(after)) i += Character.charCount(after) }
             continue
         }
         break
@@ -260,20 +199,14 @@ private fun nextGraphemeEnd(s: String, start: Int): Int {
     return i
 }
 
-/** Откатывает индекс UTF-16 к ближайшей границе extended grapheme cluster <= maxUtf16Len (UAX #29). */
 fun snapToGraphemeBoundary(text: String, maxUtf16Len: Int): Int {
     if (maxUtf16Len <= 0 || text.isEmpty()) return 0
     if (maxUtf16Len >= text.length) return text.length
     var pos = 0
-    while (pos < text.length) {
-        val next = nextGraphemeEnd(text, pos)
-        if (next > maxUtf16Len) break
-        pos = next
-    }
+    while (pos < text.length) { val next = nextGraphemeEnd(text, pos); if (next > maxUtf16Len) break; pos = next }
     return pos
 }
 
-/** Обрезает строку до maxClusters графемных кластеров без разрыва combining/ZWJ/RI/VS16/skin-tone. */
 fun truncateGraphemes(text: String, maxClusters: Int): String {
     if (maxClusters <= 0 || text.isEmpty()) return ""
     var pos = 0; var clusters = 0
@@ -293,7 +226,7 @@ fun sanitizeAndTruncateText(raw: String, maxUtf16Len: Int): String {
     if (maxUtf16Len <= 0 || raw.isEmpty()) return ""
     val safeMax = maxUtf16Len.coerceAtMost(1_048_576)
     val collectCap = minOf(safeMax.toLong() * 4L + 32L, maxOf(4096L, safeMax.toLong() + 64L)).toInt()
-    val scanLimit = minOf(raw.length.toLong(), maxOf(collectCap.toLong() * 4L, 2048L)).toInt()
+    val scanLimit = minOf(raw.length.toLong(), maxOf(collectCap.toLong() * 4L, 4096L)).toInt()
     val sb = StringBuilder(minOf(scanLimit, safeMax + 16))
     var i = 0; var marksRun = 0
     while (i < scanLimit && sb.length < collectCap) {
@@ -308,7 +241,7 @@ fun sanitizeAndTruncateText(raw: String, maxUtf16Len: Int): String {
             } else i++
             ch.isLowSurrogate() -> i++
             else -> {
-                if (sb.isEmpty() && ch <= ' ') { i++; continue }
+                if (sb.isEmpty() && (ch <= ' ' || ch.isWhitespace())) { i++; continue }
                 if (isCombiningMark(ch.code)) { if (marksRun < MAX_COMBINING_MARKS_PER_BASE) { marksRun++; sb.append(ch) } }
                 else { marksRun = 0; sb.append(ch) }
                 i++
@@ -317,27 +250,27 @@ fun sanitizeAndTruncateText(raw: String, maxUtf16Len: Int): String {
     }
     val stripped = sb.toString()
     val normalized = if (Normalizer.isNormalized(stripped, Normalizer.Form.NFC)) stripped else Normalizer.normalize(stripped, Normalizer.Form.NFC)
-    val trimmed = normalized.trim()
-    return if (trimmed.length <= safeMax) trimmed else trimmed.substring(0, snapToGraphemeBoundary(trimmed, safeMax)).trim()
+    val trimmed = normalized.trim { it <= ' ' || it.isWhitespace() }
+    return if (trimmed.length <= safeMax) trimmed else trimmed.substring(0, snapToGraphemeBoundary(trimmed, safeMax)).trim { it <= ' ' || it.isWhitespace() }
 }
 
 /** Чистый JSON-кодек схемы бэкапа Ambient Home (0 Android/I/O зависимостей, parse-once). */
 internal object BackupSchemaCodec {
-
     const val SCHEMA_VERSION = 3
     private const val SELF_PACKAGE = "com.will.ambienthome"
     private const val MAX_LAYOUT_ITEMS = 512
+    private const val MAX_RAW_LAYOUT_SCAN = 4096
 
-    private val KNOWN_SECTION_KEYS: Map<String, Set<String>> = mapOf(
-        "appearance" to setOf("homeMode", "wallpaperSource", "wallpaperIntervalMin", "dimPercent", "showClock", "ambientTimeoutMin", "clockStyle", "wallpaperLocked", "dockPinnedOnly"),
-        "layout" to setOf("pinnedPackages", "dockOrder", "hiddenPackages"),
-        "night" to setOf("mode", "startHour", "endHour", "nightDimPercent"),
-        "sleep" to setOf("hdmiOff"),
-        "weather" to setOf("cityName", "latitude", "longitude"),
-        "bootAutoLaunch" to setOf("enabled", "packageName"),
-        "wol" to setOf("name", "mac", "broadcastIp"),
-        "webRemote" to setOf("enabled", "port")
-    )
+    data class FieldDiff(val key: String, val label: String, val before: String, val after: String) {
+        fun formatLine(): String = "$label: $before → $after"
+    }
+    class BackupDiffReport(val changes: List<FieldDiff>, val warnings: List<String>, val disablesWebRemote: Boolean, val webRemotePortChanged: Boolean) {
+        val hasChanges: Boolean get() = changes.isNotEmpty()
+    }
+
+    fun localizeSectionKey(key: String): String = BackupLabelsRu.localizeSectionKey(key)
+    fun localizeWarningPath(path: String): String = BackupLabelsRu.localizeWarningPath(path)
+    fun localizeWarnings(warnings: List<String>): List<String> = BackupLabelsRu.localizeWarnings(warnings)
 
     fun sanitizePackageName(raw: String): String? {
         if (WebRemoteProtocol.hasForbiddenTextChar(raw)) return null
@@ -345,13 +278,32 @@ internal object BackupSchemaCodec {
         return if (WebRemoteProtocol.isValidPackageName(trimmed)) trimmed else null
     }
 
+    private fun sanitizeNonSelfPkg(raw: String?): String =
+        raw?.let(::sanitizePackageName)?.takeUnless(::isSelfPkg).orEmpty()
+
     fun sanitizePackageList(items: Iterable<*>, maxItems: Int = MAX_LAYOUT_ITEMS): List<String> {
         if (maxItems <= 0) return emptyList()
+        val scanCap = maxOf(MAX_RAW_LAYOUT_SCAN, maxItems.coerceAtMost(MAX_RAW_LAYOUT_SCAN) * 4)
         val seen = LinkedHashSet<String>()
+        var scanned = 0
         for (item in items) {
-            val clean = (item as? String)?.let { sanitizePackageName(it) } ?: continue
+            if (scanned++ >= scanCap) break
+            val clean = (item as? String)?.let(::sanitizePackageName) ?: continue
             seen.add(clean)
             if (seen.size >= maxItems) break
+        }
+        return seen.toList()
+    }
+
+    private fun sanitizeLayoutList(items: Iterable<*>, exclude: Set<String> = emptySet()): List<String> {
+        val seen = LinkedHashSet<String>()
+        var scanned = 0
+        for (item in items) {
+            if (scanned++ >= MAX_RAW_LAYOUT_SCAN) break
+            val clean = (item as? String)?.let(::sanitizePackageName) ?: continue
+            if (isSelfPkg(clean) || clean in exclude) continue
+            seen.add(clean)
+            if (seen.size >= MAX_LAYOUT_ITEMS) break
         }
         return seen.toList()
     }
@@ -369,10 +321,32 @@ internal object BackupSchemaCodec {
         else -> false
     }
 
-    fun encode(state: LauncherState): String {
-        val ap = state.appearance; val ft = state.features
+    private fun normalizeForExport(state: LauncherState): LauncherState {
+        val ap = state.appearance; val ft = state.features; val hidden = sanitizeLayoutList(state.layout.hiddenPackages).toSet()
         val cleanCity = sanitizeAndTruncateText(ft.weather.cityName, 64)
         val weatherOk = ft.weather.isConfigured && cleanCity.isNotEmpty()
+        val bootPkg = sanitizeNonSelfPkg(ft.bootAutoLaunch.packageName)
+        val cleanMac = if (WebRemoteProtocol.hasForbiddenTextChar(ft.wol.mac)) "" else CustomShortcuts.normalizeMac(ft.wol.mac.trim { it == ' ' }).orEmpty()
+        return LauncherState(
+            appearance = ap.copy(
+                wallpaperIntervalMin = ap.wallpaperIntervalMin.coerceIn(0, AppearanceState.MAX_WP_INTERVAL_MIN),
+                dimPercent = ap.dimPercent.coerceIn(0, 70),
+                ambientTimeoutMin = ap.ambientTimeoutMin.coerceIn(0, AppearanceState.MAX_AMBIENT_MIN)
+            ),
+            layout = AppsLayoutState(sanitizeLayoutList(state.layout.dockOrder, hidden), sanitizeLayoutList(state.layout.pinnedPackages, hidden), hidden),
+            features = ft.copy(
+                night = ft.night.copy(startHour = ft.night.startHour.coerceIn(0, 23), endHour = ft.night.endHour.coerceIn(0, 23), nightDimPercent = ft.night.nightDimPercent.coerceIn(30, 82)),
+                weather = if (weatherOk) WeatherConfig(cleanCity, ft.weather.latitude, ft.weather.longitude) else WeatherConfig(),
+                bootAutoLaunch = ft.bootAutoLaunch.copy(enabled = ft.bootAutoLaunch.enabled && bootPkg.isNotEmpty(), packageName = bootPkg),
+                wol = WolTarget(sanitizeAndTruncateText(ft.wol.name, 32).ifEmpty { WolTarget.DEFAULT_NAME }, cleanMac, CustomShortcuts.normalizeLanBroadcastIp(ft.wol.broadcastIp)),
+                webRemote = ft.webRemote.copy(port = ft.webRemote.port.coerceIn(1024, 65535))
+            )
+        )
+    }
+
+    fun encode(state: LauncherState): String {
+        val norm = normalizeForExport(state)
+        val ap = norm.appearance; val ft = norm.features; val weatherOk = ft.weather.isConfigured
         val root = linkedMapOf<String, Any?>(
             "schemaVersion" to SCHEMA_VERSION,
             "appearance" to mapOf(
@@ -382,10 +356,10 @@ internal object BackupSchemaCodec {
                 "clockStyle" to ap.clockStyle.name, "wallpaperLocked" to ap.wallpaperLocked,
                 "dockPinnedOnly" to ap.dockPinnedOnly
             ),
-            "layout" to mapOf("pinnedPackages" to state.layout.pinnedPackages, "dockOrder" to state.layout.dockOrder, "hiddenPackages" to state.layout.hiddenPackages.sorted()),
-            "night" to mapOf("mode" to ft.night.mode.name, "startHour" to ft.night.startHour, "endHour" to ft.night.endHour, "nightDimPercent" to ft.night.nightDimPercent),
+            "layout" to mapOf("pinnedPackages" to norm.layout.pinnedPackages, "dockOrder" to norm.layout.dockOrder, "hiddenPackages" to norm.layout.hiddenPackages.sorted()),
+            "night" to mapOf("mode" to ft.night.mode.name, "startHour" to ft.night.startHour, "endHour" to ft.night.endHour, "nightDimPercent" to ft.night.nightDimPercent, "useSunSchedule" to ft.night.useSunSchedule),
             "sleep" to mapOf("hdmiOff" to ft.sleepHdmiOff),
-            "weather" to mapOf("cityName" to if (weatherOk) cleanCity else "", "latitude" to if (weatherOk) ft.weather.latitude else null, "longitude" to if (weatherOk) ft.weather.longitude else null),
+            "weather" to mapOf("cityName" to if (weatherOk) ft.weather.cityName else "", "latitude" to if (weatherOk) ft.weather.latitude else null, "longitude" to if (weatherOk) ft.weather.longitude else null),
             "bootAutoLaunch" to mapOf("enabled" to ft.bootAutoLaunch.enabled, "packageName" to ft.bootAutoLaunch.packageName),
             "wol" to mapOf("name" to ft.wol.name, "mac" to ft.wol.mac, "broadcastIp" to ft.wol.broadcastIp),
             "webRemote" to mapOf("enabled" to ft.webRemote.enabled, "port" to ft.webRemote.port)
@@ -393,11 +367,67 @@ internal object BackupSchemaCodec {
         return MiniJson.stringify(root, pretty = true) + "\n"
     }
 
+    private fun fmtBoolRu(v: Boolean): String = if (v) "Вкл" else "Выкл"
+    private fun fmtMinRu(m: Int): String = when { m <= 0 -> "Выкл"; m % 60 == 0 && m >= 120 -> "${m / 60} ч"; else -> "$m мин" }
+    private fun fmtLayoutPair(a: List<String>, b: List<String>): Pair<String, String> = when {
+        a.size != b.size -> "${a.size} прил." to "${b.size} прил."
+        a.size <= 3 -> "${a.size} прил. (${a.joinToString(", ")})" to "${b.size} прил. (${b.joinToString(", ")})"
+        else -> a.indices.first { a[it] != b[it] }.let { "${a.size} прил. (№${it + 1}: ${a[it]})" to "${b.size} прил. (№${it + 1}: ${b[it]})" }
+    }
+    private fun fmtWeatherPair(a: WeatherConfig, b: WeatherConfig): Pair<String, String> {
+        if (!a.isConfigured || !b.isConfigured || a.cityName != b.cityName || a == b) return a.cityName.ifEmpty { "Выкл" } to b.cityName.ifEmpty { "Выкл" }
+        val fa = String.format(java.util.Locale.US, "%s (%.4f, %.4f)", a.cityName, a.latitude, a.longitude)
+        val fb = String.format(java.util.Locale.US, "%s (%.4f, %.4f)", b.cityName, b.latitude, b.longitude)
+        return if (fa != fb) fa to fb else "${a.cityName} (${a.latitude}, ${a.longitude})" to "${b.cityName} (${b.latitude}, ${b.longitude})"
+    }
+
+    fun diffStates(current: LauncherState, candidate: LauncherState, skippedWarnings: List<String> = emptyList()): BackupDiffReport {
+        val cur = normalizeForExport(current); val next = normalizeForExport(mergeRestoredState(candidate, current))
+        val diffs = ArrayList<FieldDiff>()
+        fun addIfDiff(key: String, a: String, b: String) { if (a != b) diffs.add(FieldDiff(key, localizeWarningPath(key), a, b)) }
+        fun addPairIfDiff(key: String, p: Pair<String, String>) = addIfDiff(key, p.first, p.second)
+        val ca = cur.appearance; val na = next.appearance; val cf = cur.features; val nf = next.features
+        addIfDiff("appearance.homeMode", if (ca.homeMode == HomeMode.DOCK) "Док" else "Сетка", if (na.homeMode == HomeMode.DOCK) "Док" else "Сетка")
+        addIfDiff("appearance.wallpaperSource", ca.wallpaperSource.label, na.wallpaperSource.label)
+        addIfDiff("appearance.wallpaperIntervalMin", fmtMinRu(ca.wallpaperIntervalMin), fmtMinRu(na.wallpaperIntervalMin))
+        addIfDiff("appearance.dimPercent", "${ca.dimPercent}%", "${na.dimPercent}%")
+        addIfDiff("appearance.showClock", fmtBoolRu(ca.showClock), fmtBoolRu(na.showClock))
+        addIfDiff("appearance.ambientTimeoutMin", fmtMinRu(ca.ambientTimeoutMin), fmtMinRu(na.ambientTimeoutMin))
+        addIfDiff("appearance.clockStyle", ca.clockStyle.label, na.clockStyle.label)
+        addIfDiff("appearance.wallpaperLocked", fmtBoolRu(ca.wallpaperLocked), fmtBoolRu(na.wallpaperLocked))
+        addIfDiff("appearance.dockPinnedOnly", fmtBoolRu(ca.dockPinnedOnly), fmtBoolRu(na.dockPinnedOnly))
+        if (cur.layout.pinnedPackages != next.layout.pinnedPackages) addPairIfDiff("layout.pinnedPackages", fmtLayoutPair(cur.layout.pinnedPackages, next.layout.pinnedPackages))
+        if (cur.layout.dockOrder != next.layout.dockOrder) addPairIfDiff("layout.dockOrder", fmtLayoutPair(cur.layout.dockOrder, next.layout.dockOrder))
+        if (cur.layout.hiddenPackages != next.layout.hiddenPackages) addPairIfDiff("layout.hiddenPackages", fmtLayoutPair(cur.layout.hiddenPackages.sorted(), next.layout.hiddenPackages.sorted()))
+        addIfDiff("night.mode", cf.night.mode.label, nf.night.mode.label)
+        addIfDiff("night.startHour", "${cf.night.startHour}:00", "${nf.night.startHour}:00")
+        addIfDiff("night.endHour", "${cf.night.endHour}:00", "${nf.night.endHour}:00")
+        addIfDiff("night.nightDimPercent", "${cf.night.nightDimPercent}%", "${nf.night.nightDimPercent}%")
+        addIfDiff("night.useSunSchedule", fmtBoolRu(cf.night.useSunSchedule), fmtBoolRu(nf.night.useSunSchedule))
+        addIfDiff("sleep.hdmiOff", fmtBoolRu(cf.sleepHdmiOff), fmtBoolRu(nf.sleepHdmiOff))
+        addPairIfDiff("weather.cityName", fmtWeatherPair(cf.weather, nf.weather))
+        addIfDiff("bootAutoLaunch.enabled", fmtBoolRu(cf.bootAutoLaunch.enabled), fmtBoolRu(nf.bootAutoLaunch.enabled))
+        addIfDiff("bootAutoLaunch.packageName", cf.bootAutoLaunch.packageName.ifEmpty { "—" }, nf.bootAutoLaunch.packageName.ifEmpty { "—" })
+        addIfDiff("wol.name", cf.wol.name, nf.wol.name)
+        addIfDiff("wol.mac", cf.wol.mac.ifEmpty { "—" }, nf.wol.mac.ifEmpty { "—" })
+        addIfDiff("wol.broadcastIp", cf.wol.broadcastIp, nf.wol.broadcastIp)
+        addIfDiff("webRemote.enabled", fmtBoolRu(cf.webRemote.enabled), fmtBoolRu(nf.webRemote.enabled))
+        addIfDiff("webRemote.port", cf.webRemote.port.toString(), nf.webRemote.port.toString())
+
+        val warns = ArrayList<String>()
+        val disablesWr = cf.webRemote.enabled && !nf.webRemote.enabled
+        val portChanged = cf.webRemote.port != nf.webRemote.port
+        if (disablesWr) warns.add("Внимание: импорт отключит LAN Web-пульт")
+        if (portChanged) warns.add("Внимание: порт LAN Web-пульта изменится (${cf.webRemote.port} → ${nf.webRemote.port})")
+        if (skippedWarnings.isNotEmpty()) warns.add("Пропущены некорректные поля: ${localizeWarnings(skippedWarnings).joinToString(", ")}")
+        return BackupDiffReport(diffs, warns, disablesWr, portChanged)
+    }
+
     fun decodeParsed(root: Map<String, Any?>, fallback: LauncherState = LauncherState()): LauncherState? {
         val ver = MiniJson.asInt(root["schemaVersion"]) ?: return null
         if (ver !in 1..SCHEMA_VERSION) return null
         var hasKnownKey = false
-        for ((secKey, allowedKeys) in KNOWN_SECTION_KEYS) {
+        for ((secKey, allowedKeys) in BackupLabelsRu.KNOWN_SECTION_KEYS) {
             if (!root.containsKey(secKey)) continue
             val secVal = root[secKey] as? Map<*, *> ?: return null
             if (secVal.keys.any { it is String && it in allowedKeys }) hasKnownKey = true
@@ -430,13 +460,14 @@ internal object BackupSchemaCodec {
             if (m.containsKey("startHour") && MiniJson.asInt(m["startHour"]) == null) w.add("night.startHour")
             if (m.containsKey("endHour") && MiniJson.asInt(m["endHour"]) == null) w.add("night.endHour")
             if (m.containsKey("nightDimPercent") && MiniJson.asInt(m["nightDimPercent"]) == null) w.add("night.nightDimPercent")
+            if (m.containsKey("useSunSchedule") && m["useSunSchedule"] !is Boolean) w.add("night.useSunSchedule")
         }
         (root["sleep"] as? Map<*, *>)?.let { m -> if (m.containsKey("hdmiOff") && m["hdmiOff"] !is Boolean) w.add("sleep.hdmiOff") }
         (root["bootAutoLaunch"] as? Map<*, *>)?.let { m ->
             if (m.containsKey("enabled") && m["enabled"] !is Boolean) w.add("bootAutoLaunch.enabled")
             if (m.containsKey("packageName")) {
                 val p = m["packageName"] as? String
-                val ok = p != null && (p.isEmpty() || (sanitizePackageName(p)?.let { !isSelfPkg(it) } == true))
+                val ok = p != null && (p.isEmpty() || sanitizeNonSelfPkg(p).isNotEmpty())
                 if (!ok) w.add("bootAutoLaunch.packageName")
             }
         }
@@ -456,17 +487,30 @@ internal object BackupSchemaCodec {
         return w
     }
 
-    fun mergeRestoredState(restored: LauncherState, cur: LauncherState): LauncherState {
-        val hidden = sanitizePackageList(restored.layout.hiddenPackages).filterNot(::isSelfPkg).toSet()
+    fun resolveRestoredBootConfig(restored: BootAutoLaunchConfig, cur: BootAutoLaunchConfig, currentBootId: String = ""): BootAutoLaunchConfig {
+        val pkg = sanitizeNonSelfPkg(restored.packageName)
+        val enabled = restored.enabled && pkg.isNotEmpty()
+        val curPkg = sanitizeNonSelfPkg(cur.packageName)
+        val curEnabled = cur.enabled && curPkg.isNotEmpty()
+        val cleanBootId = sanitizeAndTruncateText(currentBootId, 64)
+        val transitioned = enabled && (!curEnabled || pkg != curPkg)
+        val bootIdToKeep = if (transitioned && cleanBootId.isNotEmpty()) cleanBootId else sanitizeAndTruncateText(cur.lastHandledBootId, 64)
+        return BootAutoLaunchConfig(enabled = enabled, packageName = pkg, lastHandledBootId = bootIdToKeep)
+    }
+
+    fun mergeRestoredState(restored: LauncherState, cur: LauncherState): LauncherState = mergeRestoredState(restored, cur, "")
+
+    fun mergeRestoredState(restored: LauncherState, cur: LauncherState, currentBootId: String): LauncherState {
+        val hidden = sanitizeLayoutList(restored.layout.hiddenPackages).toSet()
+        val keepSolar = restored.features.weather.isConfigured && restored.features.weather == cur.features.weather
+        val mergedNight = if (keepSolar) restored.features.night.copy(sunriseMin = cur.features.night.sunriseMin, sunsetMin = cur.features.night.sunsetMin)
+        else restored.features.night.copy(sunriseMin = NightConfig.UNSET_SOLAR_MIN, sunsetMin = NightConfig.UNSET_SOLAR_MIN)
         return LauncherState(
             appearance = restored.appearance.copy(wallpaperIndices = cur.appearance.wallpaperIndices),
-            layout = AppsLayoutState(
-                dockOrder = sanitizePackageList(restored.layout.dockOrder).filterNot { isSelfPkg(it) || it in hidden },
-                pinnedPackages = sanitizePackageList(restored.layout.pinnedPackages).filterNot { isSelfPkg(it) || it in hidden },
-                hiddenPackages = hidden
-            ),
+            layout = AppsLayoutState(sanitizeLayoutList(restored.layout.dockOrder, hidden), sanitizeLayoutList(restored.layout.pinnedPackages, hidden), hidden),
             features = restored.features.copy(
-                bootAutoLaunch = restored.features.bootAutoLaunch.copy(lastHandledBootId = cur.features.bootAutoLaunch.lastHandledBootId),
+                night = mergedNight,
+                bootAutoLaunch = resolveRestoredBootConfig(restored.features.bootAutoLaunch, cur.features.bootAutoLaunch, currentBootId),
                 webRemote = restored.features.webRemote.copy(pin = cur.features.webRemote.pin)
             )
         )
@@ -486,35 +530,27 @@ internal object BackupSchemaCodec {
 
     private fun decodeLayout(map: Map<*, *>?, base: AppsLayoutState): AppsLayoutState {
         if (map == null) return base
-        val hidden = (readStrList(map["hiddenPackages"]) ?: base.hiddenPackages.toList()).filterNot(::isSelfPkg).toSet()
-        return AppsLayoutState(
-            pinnedPackages = (readStrList(map["pinnedPackages"]) ?: base.pinnedPackages).filterNot { isSelfPkg(it) || it in hidden },
-            dockOrder = (readStrList(map["dockOrder"]) ?: base.dockOrder).filterNot { isSelfPkg(it) || it in hidden },
-            hiddenPackages = hidden
-        )
+        val hidden = sanitizeLayoutList((map["hiddenPackages"] as? List<*>) ?: base.hiddenPackages.toList()).toSet()
+        return AppsLayoutState(dockOrder = sanitizeLayoutList((map["dockOrder"] as? List<*>) ?: base.dockOrder, hidden), pinnedPackages = sanitizeLayoutList((map["pinnedPackages"] as? List<*>) ?: base.pinnedPackages, hidden), hiddenPackages = hidden)
     }
 
     private fun decodeFeatures(root: Map<String, Any?>, base: FeatureState): FeatureState? {
         val weather = decodeWeather(root["weather"] as? Map<*, *>, base.weather) ?: return null
         val wol = decodeWol(root["wol"] as? Map<*, *>, base.wol) ?: return null
-        val nightMap = root["night"] as? Map<*, *>
-        val night = if (nightMap == null) base.night else NightConfig(
-            mode = parseEnum(nightMap["mode"] as? String, NightMode.entries) ?: base.night.mode,
-            startHour = (MiniJson.asInt(nightMap["startHour"]) ?: base.night.startHour).coerceIn(0, 23),
-            endHour = (MiniJson.asInt(nightMap["endHour"]) ?: base.night.endHour).coerceIn(0, 23),
-            nightDimPercent = (MiniJson.asInt(nightMap["nightDimPercent"]) ?: base.night.nightDimPercent).coerceIn(30, 82)
-        )
-        val wrMap = root["webRemote"] as? Map<*, *>
-        val webRemote = if (wrMap == null) base.webRemote else WebRemoteConfig(
-            enabled = (wrMap["enabled"] as? Boolean) ?: base.webRemote.enabled,
-            port = (MiniJson.asInt(wrMap["port"]) ?: base.webRemote.port).coerceIn(1024, 65535),
-            pin = base.webRemote.pin
-        )
-        return FeatureState(
-            night = night, sleepHdmiOff = ((root["sleep"] as? Map<*, *>)?.get("hdmiOff") as? Boolean) ?: base.sleepHdmiOff,
-            weather = weather, bootAutoLaunch = decodeBoot(root["bootAutoLaunch"] as? Map<*, *>, base.bootAutoLaunch),
-            wol = wol, webRemote = webRemote
-        )
+        val bn = if (weather.isConfigured && weather == base.weather) base.night else base.night.copy(sunriseMin = NightConfig.UNSET_SOLAR_MIN, sunsetMin = NightConfig.UNSET_SOLAR_MIN)
+        val night = (root["night"] as? Map<*, *>)?.let { nm ->
+            bn.copy(
+                mode = parseEnum(nm["mode"] as? String, NightMode.entries) ?: bn.mode,
+                startHour = (MiniJson.asInt(nm["startHour"]) ?: bn.startHour).coerceIn(0, 23),
+                endHour = (MiniJson.asInt(nm["endHour"]) ?: bn.endHour).coerceIn(0, 23),
+                nightDimPercent = (MiniJson.asInt(nm["nightDimPercent"]) ?: bn.nightDimPercent).coerceIn(30, 82),
+                useSunSchedule = (nm["useSunSchedule"] as? Boolean) ?: bn.useSunSchedule
+            )
+        } ?: bn
+        val webRemote = (root["webRemote"] as? Map<*, *>)?.let { wm ->
+            WebRemoteConfig((wm["enabled"] as? Boolean) ?: base.webRemote.enabled, (MiniJson.asInt(wm["port"]) ?: base.webRemote.port).coerceIn(1024, 65535), base.webRemote.pin)
+        } ?: base.webRemote
+        return FeatureState(night, ((root["sleep"] as? Map<*, *>)?.get("hdmiOff") as? Boolean) ?: base.sleepHdmiOff, weather, decodeBoot(root["bootAutoLaunch"] as? Map<*, *>, base.bootAutoLaunch), wol, webRemote)
     }
 
     private fun decodeWeather(map: Map<*, *>?, base: WeatherConfig): WeatherConfig? {
@@ -529,11 +565,13 @@ internal object BackupSchemaCodec {
     }
 
     private fun decodeBoot(map: Map<*, *>?, base: BootAutoLaunchConfig): BootAutoLaunchConfig {
-        if (map == null) return base
-        val rawPkg = map["packageName"] as? String
-        val cleanPkg = if (rawPkg != null) sanitizePackageName(rawPkg).orEmpty() else base.packageName
-        val finalPkg = if (isSelfPkg(cleanPkg)) "" else cleanPkg
-        return base.copy(enabled = if (finalPkg.isEmpty()) false else (map["enabled"] as? Boolean) ?: base.enabled, packageName = finalPkg)
+        val safeBasePkg = sanitizeNonSelfPkg(base.packageName)
+        if (map == null) return base.copy(enabled = base.enabled && safeBasePkg.isNotEmpty(), packageName = safeBasePkg)
+        if (map.containsKey("packageName")) {
+            val clean = (map["packageName"] as? String)?.takeIf { it.isNotEmpty() }?.let(::sanitizeNonSelfPkg).orEmpty()
+            return if (clean.isEmpty()) base.copy(enabled = false, packageName = "") else base.copy(enabled = (map["enabled"] as? Boolean) ?: base.enabled, packageName = clean)
+        }
+        return base.copy(enabled = if (safeBasePkg.isEmpty()) false else ((map["enabled"] as? Boolean) ?: base.enabled), packageName = safeBasePkg)
     }
 
     private fun decodeWol(map: Map<*, *>?, base: WolTarget): WolTarget? {
@@ -541,21 +579,12 @@ internal object BackupSchemaCodec {
         val cleanMac = if (map.containsKey("mac")) {
             val rawMac = map["mac"] as? String ?: return null
             if (WebRemoteProtocol.hasForbiddenTextChar(rawMac)) return null
-            val trimmed = rawMac.trim { it == ' ' }
-            if (trimmed.isEmpty()) "" else CustomShortcuts.normalizeMac(trimmed) ?: return null
+            rawMac.trim { it == ' ' }.let { if (it.isEmpty()) "" else CustomShortcuts.normalizeMac(it) ?: return null }
         } else base.mac
         val rawName = map["name"] as? String
-        val bcast = if (map.containsKey("broadcastIp")) {
-            (map["broadcastIp"] as? String)?.let { CustomShortcuts.normalizeLanBroadcastIp(it) } ?: WolTarget.DEFAULT_BROADCAST
-        } else base.broadcastIp
-        return WolTarget(
-            name = if (rawName != null) sanitizeAndTruncateText(rawName, 32).ifEmpty { WolTarget.DEFAULT_NAME } else base.name,
-            mac = cleanMac,
-            broadcastIp = bcast
-        )
+        val bcast = if (map.containsKey("broadcastIp")) (map["broadcastIp"] as? String)?.let(CustomShortcuts::normalizeLanBroadcastIp) ?: WolTarget.DEFAULT_BROADCAST else base.broadcastIp
+        return WolTarget(if (rawName != null) sanitizeAndTruncateText(rawName, 32).ifEmpty { WolTarget.DEFAULT_NAME } else base.name, cleanMac, bcast)
     }
-
-    private fun readStrList(raw: Any?): List<String>? = (raw as? List<*>)?.let { sanitizePackageList(it, MAX_LAYOUT_ITEMS) }
 
     private fun <T : Enum<T>> parseEnum(name: String?, entries: List<T>): T? {
         if (name == null || WebRemoteProtocol.hasForbiddenTextChar(name)) return null

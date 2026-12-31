@@ -13,8 +13,12 @@ import com.will.ambienthome.model.snapToGraphemeBoundary
 import java.text.BreakIterator
 import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.acos
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
+import kotlin.math.tan
 
 /**
  * Shared zero-alloc Canvas vector glyph helpers, monochrome dialog icon drawables,
@@ -23,94 +27,171 @@ import kotlin.math.sin
  */
 internal object UiVectorIcons {
 
+    private const val MAX_COMBINING_MARKS_RUN = 8
+    private const val MAX_FINITE_ELLIPSIZE_CLUSTERS = 512
     private val SLIDER_OFFSETS = floatArrayOf(-0.34f, 0f, 0.34f)
     private val SLIDER_KNOBS = floatArrayOf(-0.22f, 0.25f, -0.10f)
     private val QUICK_SIGNS = floatArrayOf(-1f, 1f)
+    private val CHAR_BREAK_ITERATOR = object : ThreadLocal<BreakIterator>() {
+        override fun initialValue(): BreakIterator = BreakIterator.getCharacterInstance(Locale.ROOT)
+    }
+    internal val STAR_UNIT_X = FloatArray(10) { i -> (cos(Math.toRadians(i * 36.0 - 90.0)) * if (i % 2 == 0) 1.0 else 0.44).toFloat() }
+    internal val STAR_UNIT_Y = FloatArray(10) { i -> (sin(Math.toRadians(i * 36.0 - 90.0)) * if (i % 2 == 0) 1.0 else 0.44).toFloat() }
+    internal val MOON_BEZIER_XY: FloatArray = buildUnitCrescentBeziers()
+
+    private fun buildUnitCrescentBeziers(): FloatArray {
+        val dx = 0.44; val dy = -0.22; val r2 = 0.80; val d = hypot(dx, dy); val theta0 = atan2(dy, dx)
+        val alpha1 = acos(((1.0 + d * d - r2 * r2) / (2.0 * d)).coerceIn(-1.0, 1.0))
+        val tStart = theta0 + alpha1; val sweep1 = 2.0 * Math.PI - 2.0 * alpha1
+        val p1x = cos(tStart); val p1y = sin(tStart); val p2x = cos(tStart + sweep1); val p2y = sin(tStart + sweep1)
+        val phi2 = atan2(p2y - dy, p2x - dx); val phi1 = atan2(p1y - dy, p1x - dx)
+        var sweep2 = phi1 - phi2
+        while (sweep2 > 0.0) sweep2 -= 2.0 * Math.PI
+        while (sweep2 <= -2.0 * Math.PI) sweep2 += 2.0 * Math.PI
+        val mid = phi2 + sweep2 * 0.5
+        if (hypot(dx + r2 * cos(mid), dy + r2 * sin(mid)) > 1.0) sweep2 += 2.0 * Math.PI
+        val out = FloatArray(38); out[0] = p1x.toFloat(); out[1] = p1y.toFloat(); var o = 2
+        fun appendArc(cx: Double, cy: Double, r: Double, a0: Double, totalSweep: Double) {
+            val seg = totalSweep / 3.0; val k = (4.0 / 3.0) * tan(seg * 0.25)
+            for (s in 0 until 3) {
+                val a = a0 + s * seg; val b = a + seg; val ca = cos(a); val sa = sin(a); val cb = cos(b); val sb = sin(b)
+                out[o++] = (cx + r * (ca - k * sa)).toFloat(); out[o++] = (cy + r * (sa + k * ca)).toFloat()
+                out[o++] = (cx + r * (cb + k * sb)).toFloat(); out[o++] = (cy + r * (sb - k * cb)).toFloat()
+                out[o++] = (cx + r * cb).toFloat(); out[o++] = (cy + r * sb).toFloat()
+            }
+        }
+        appendArc(0.0, 0.0, 1.0, tStart, sweep1); appendArc(dx, dy, r2, phi2, sweep2)
+        return out
+    }
 
     enum class DialogGlyph {
-        ARROW_LEFT, ARROW_RIGHT, STAR_FILLED, STAR_OUTLINE, INFO, HIDE, MOON, WALLPAPER,
-        CINEMA, PHONE, WIFI, EJECT, REFRESH, PIN_LOC, SEARCH, KEY,
-        PLAY, STOP, GEAR, RETURN_ARROW, CLOSE, CHECK, CLOCK
+        ARROW_LEFT, ARROW_RIGHT, CHEVRON_SWAP, STAR_FILLED, STAR_OUTLINE, INFO, HIDE, MOON, WALLPAPER,
+        CINEMA, PHONE, WIFI, EJECT, REFRESH, PIN_LOC, SEARCH, KEY, PLAY, STOP, GEAR, RETURN_ARROW, CLOSE, CHECK, CLOCK
     }
 
     fun scaleAlpha(argb: Int, masterAlpha: Int): Int {
         val m = masterAlpha.coerceIn(0, 255)
-        val outA = (((argb ushr 24) and 0xFF) * m) / 255
-        return (outA shl 24) or (argb and 0x00FFFFFF)
+        return ((((argb ushr 24) and 0xFF) * m / 255) shl 24) or (argb and 0x00FFFFFF)
     }
-
-    internal fun combineAlpha(paintAlpha: Int, masterAlpha: Int): Int =
-        (paintAlpha.coerceIn(0, 255) * masterAlpha.coerceIn(0, 255)) / 255
-
-    internal fun weatherTintColor(baseArgb: Int, paintAlpha: Int, masterAlpha: Int = 255): Int =
-        scaleAlpha(baseArgb, combineAlpha(paintAlpha, masterAlpha))
+    internal fun combineAlpha(paintAlpha: Int, masterAlpha: Int): Int = (paintAlpha.coerceIn(0, 255) * masterAlpha.coerceIn(0, 255)) / 255
+    internal fun weatherTintColor(baseArgb: Int, paintAlpha: Int, masterAlpha: Int = 255): Int = scaleAlpha(baseArgb, combineAlpha(paintAlpha, masterAlpha))
+    private fun isFastSingleUnitChar(c: Char): Boolean = c in '\u0020'..'\u007E'
+    private fun isCombiningChar(cp: Int): Boolean = when (Character.getType(cp)) {
+        Character.NON_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt() -> true
+        else -> false
+    }
 
     internal fun snapGraphemeIndex(text: String, maxUtf16Len: Int): Int {
         if (maxUtf16Len <= 0 || text.isEmpty()) return 0
         if (maxUtf16Len >= text.length) return text.length
+        if (isFastSingleUnitChar(text[maxUtf16Len - 1]) && text[maxUtf16Len] < '\u0300' && text[maxUtf16Len] != '\n') {
+            var asciiPrefix = true
+            for (i in 0 until maxUtf16Len) if (!isFastSingleUnitChar(text[i])) { asciiPrefix = false; break }
+            if (asciiPrefix) return maxUtf16Len
+        }
         val rulePos = snapToGraphemeBoundary(text, maxUtf16Len)
         if (rulePos <= 0) return 0
-        val bi = BreakIterator.getCharacterInstance(Locale.ROOT)
-        bi.setText(text)
-        var pos = if (bi.isBoundary(rulePos)) rulePos else bi.preceding(rulePos).coerceAtLeast(0)
-        while (pos > 0 && (text[pos - 1] == '\u200D' || Character.isHighSurrogate(text[pos - 1]))) {
-            pos--
+        val bi = CHAR_BREAK_ITERATOR.get()!!
+        return try {
+            bi.setText(text)
+            var pos = if (bi.isBoundary(rulePos)) rulePos else bi.preceding(rulePos).coerceAtLeast(0)
+            while (pos > 0 && (text[pos - 1] == '\u200D' || Character.isHighSurrogate(text[pos - 1]))) pos--
+            pos
+        } finally {
+            bi.setText("")
         }
-        return pos
+    }
+
+    private fun capInputForEllipsize(text: String, capClusters: Boolean): Pair<String, Boolean> {
+        val len = text.length
+        var allBelow300 = true; var marksRun = 0; var needsCopy = false; var clusters = 0; var cutAt = len
+        var i = 0
+        while (i < len) {
+            val c = text[i]
+            if (c >= '\u0300') allBelow300 = false
+            val cp = if (c.isHighSurrogate() && i + 1 < len && text[i + 1].isLowSurrogate()) Character.toCodePoint(c, text[i + 1]) else c.code
+            val step = if (cp > 0xFFFF) 2 else 1
+            if (isCombiningChar(cp)) {
+                marksRun++
+                if (marksRun > MAX_COMBINING_MARKS_RUN) needsCopy = true
+            } else {
+                if (capClusters && clusters >= MAX_FINITE_ELLIPSIZE_CLUSTERS) { cutAt = i; break }
+                marksRun = 0; clusters++
+            }
+            i += step
+        }
+        val truncated = cutAt < len
+        if (!needsCopy && !truncated) return text to false
+        if (!needsCopy) return text.substring(0, cutAt) to true
+        val sb = StringBuilder(minOf(cutAt, 2048))
+        var j = 0; marksRun = 0
+        while (j < cutAt) {
+            val c = text[j]
+            val cp = if (c.isHighSurrogate() && j + 1 < cutAt && text[j + 1].isLowSurrogate()) Character.toCodePoint(c, text[j + 1]) else c.code
+            val step = if (cp > 0xFFFF) 2 else 1
+            if (isCombiningChar(cp)) {
+                if (marksRun < MAX_COMBINING_MARKS_RUN) { marksRun++; sb.append(text, j, j + step) }
+            } else {
+                marksRun = 0; sb.append(text, j, j + step)
+            }
+            j += step
+        }
+        return sb.toString() to (truncated || allBelow300.not() && false)
     }
 
     fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
-        if (text.isEmpty() || !maxWidth.isFinite() || maxWidth <= 0f) return if (text.isEmpty()) "" else "…"
-        val src = if (Normalizer.isNormalized(text, Normalizer.Form.NFC)) text else Normalizer.normalize(text, Normalizer.Form.NFC)
-        if (paint.measureText(src) <= maxWidth) return src
+        if (text.isEmpty()) return ""
+        if (maxWidth.isNaN() || maxWidth <= 0f) return "…"
+        val infiniteW = maxWidth == Float.POSITIVE_INFINITY
+        val (bounded, preCut) = capInputForEllipsize(text, capClusters = !infiniteW)
+        var hasHigh = false
+        for (i in 0 until bounded.length) if (bounded[i] >= '\u0300') { hasHigh = true; break }
+        val src = if (!hasHigh || Normalizer.isNormalized(bounded, Normalizer.Form.NFC)) bounded
+        else Normalizer.normalize(bounded, Normalizer.Form.NFC)
+        if (infiniteW) return src
+        if (!preCut && paint.measureText(src) <= maxWidth) return src
         val ellipsis = "…"
-        val avail = (maxWidth - paint.measureText(ellipsis)).coerceAtLeast(0f)
+        val ellipsisW = paint.measureText(ellipsis)
+        val avail = (maxWidth - ellipsisW).coerceAtLeast(0f)
         val rawCount = paint.breakText(src, true, avail, null).coerceIn(0, src.length)
-        val count = snapGraphemeIndex(src, rawCount)
+        var count = snapGraphemeIndex(src, rawCount)
         if (count <= 0) return ellipsis
-        return src.substring(0, count) + ellipsis
+        var out = src.substring(0, count) + ellipsis
+        while (count > 0 && paint.measureText(out) > maxWidth + 0.01f) {
+            count = snapGraphemeIndex(src, count - 1)
+            if (count <= 0) return ellipsis
+            out = src.substring(0, count) + ellipsis
+        }
+        return out
     }
 
-    fun drawPenumbraText(
-        c: Canvas,
-        text: String,
-        x: Float,
-        y: Float,
-        color: Int,
-        alpha: Int,
-        u: Float,
-        paint: Paint
-    ) {
-        paint.color = scaleAlpha(0x38000000, alpha)
-        c.drawText(text, x, y + 3.5f * u, paint)
-        paint.color = scaleAlpha(0x6E000000, alpha)
-        c.drawText(text, x, y + 1.4f * u, paint)
-        paint.color = scaleAlpha(color, alpha)
-        c.drawText(text, x, y, paint)
+    fun drawPenumbraText(c: Canvas, text: String, x: Float, y: Float, color: Int, alpha: Int, u: Float, paint: Paint) {
+        paint.color = scaleAlpha(0x38000000, alpha); c.drawText(text, x, y + 3.5f * u, paint)
+        paint.color = scaleAlpha(0x6E000000, alpha); c.drawText(text, x, y + 1.4f * u, paint)
+        paint.color = scaleAlpha(color, alpha); c.drawText(text, x, y, paint)
     }
 
-    /** Closed filled crescent moon (zero disconnected arcs). */
-    fun drawCrescentMoon(c: Canvas, cx: Float, cy: Float, r: Float, color: Int, fillPaint: Paint, path: Path, tmpPath: Path) {
+    /** Closed 2-arc Bezier crescent moon (zero Skia CSG Path.op(DIFFERENCE), zero per-frame trig). */
+    @JvmOverloads
+    fun drawCrescentMoon(c: Canvas, cx: Float, cy: Float, r: Float, color: Int, fillPaint: Paint, path: Path, @Suppress("UNUSED_PARAMETER") tmpPath: Path = path) {
         path.reset()
-        tmpPath.reset()
-        path.addCircle(cx, cy, r, Path.Direction.CW)
-        tmpPath.addCircle(cx + r * 0.44f, cy - r * 0.22f, r * 0.80f, Path.Direction.CW)
-        path.op(tmpPath, Path.Op.DIFFERENCE)
+        val xy = MOON_BEZIER_XY
+        path.moveTo(cx + r * xy[0], cy + r * xy[1])
+        var i = 2
+        while (i < xy.size) {
+            path.cubicTo(cx + r * xy[i], cy + r * xy[i + 1], cx + r * xy[i + 2], cy + r * xy[i + 3], cx + r * xy[i + 4], cy + r * xy[i + 5])
+            i += 6
+        }
+        path.close()
         fillPaint.color = color
         c.drawPath(path, fillPaint)
     }
 
-    /** Crisp 5-point vector star (for pinned apps in Dock title capsule & dialogs). */
+    /** Crisp 5-point vector star using precomputed unit-circle vertices (0 per-frame trig). */
     fun drawStar(c: Canvas, cx: Float, cy: Float, outerR: Float, color: Int, fillPaint: Paint, path: Path) {
         path.reset()
-        val innerR = outerR * 0.44f
-        for (i in 0 until 10) {
-            val ang = Math.toRadians(i * 36.0 - 90.0)
-            val rad = if (i % 2 == 0) outerR else innerR
-            val px = cx + (cos(ang) * rad).toFloat()
-            val py = cy + (sin(ang) * rad).toFloat()
-            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
-        }
+        path.moveTo(cx + outerR * STAR_UNIT_X[0], cy + outerR * STAR_UNIT_Y[0])
+        for (i in 1 until 10) path.lineTo(cx + outerR * STAR_UNIT_X[i], cy + outerR * STAR_UNIT_Y[i])
         path.close()
         fillPaint.color = color
         c.drawPath(path, fillPaint)
@@ -118,48 +199,32 @@ internal object UiVectorIcons {
 
     /** Crisp vector eighth-note (replaces raw Unicode/emoji ♫ in NowPlaying & Ambient). */
     fun drawMusicNote(c: Canvas, cx: Float, cy: Float, r: Float, color: Int, fillPaint: Paint, strokePaint: Paint) {
-        fillPaint.color = color
-        strokePaint.color = color
-        strokePaint.strokeWidth = (r * 0.24f).coerceAtLeast(1.4f)
-        strokePaint.strokeCap = Paint.Cap.ROUND
-        val stemX = cx + r * 0.16f
-        val headY = cy + r * 0.48f
+        fillPaint.color = color; strokePaint.color = color
+        strokePaint.strokeWidth = (r * 0.24f).coerceAtLeast(1.4f); strokePaint.strokeCap = Paint.Cap.ROUND
+        val stemX = cx + r * 0.16f; val headY = cy + r * 0.48f
         c.drawCircle(cx - r * 0.22f, headY, r * 0.36f, fillPaint)
         c.drawLine(stemX, headY - r * 0.10f, stemX, cy - r * 0.72f, strokePaint)
         c.drawLine(stemX, cy - r * 0.72f, stemX + r * 0.56f, cy - r * 0.34f, strokePaint)
     }
 
     fun drawPlayGlyph(c: Canvas, cx: Float, cy: Float, r: Float, color: Int, fillPaint: Paint, path: Path) {
-        val ox = r * 0.14f
-        path.reset()
-        path.moveTo(cx - r * 0.62f + ox, cy - r * 0.78f)
-        path.lineTo(cx + r * 0.86f + ox, cy)
-        path.lineTo(cx - r * 0.62f + ox, cy + r * 0.78f)
-        path.close()
-        fillPaint.color = color
-        c.drawPath(path, fillPaint)
+        val ox = r * 0.14f; path.reset()
+        path.moveTo(cx - r * 0.62f + ox, cy - r * 0.78f); path.lineTo(cx + r * 0.86f + ox, cy)
+        path.lineTo(cx - r * 0.62f + ox, cy + r * 0.78f); path.close()
+        fillPaint.color = color; c.drawPath(path, fillPaint)
     }
 
     fun drawPauseGlyph(c: Canvas, cx: Float, cy: Float, r: Float, color: Int, fillPaint: Paint, tmpRect: RectF) {
         fillPaint.color = color
-        val barW = r * 0.44f
-        val halfH = r * 0.78f
-        val gap = r * 0.26f
-        val rad = barW * 0.35f
-        tmpRect.set(cx - gap - barW, cy - halfH, cx - gap, cy + halfH)
-        c.drawRoundRect(tmpRect, rad, rad, fillPaint)
-        tmpRect.set(cx + gap, cy - halfH, cx + gap + barW, cy + halfH)
-        c.drawRoundRect(tmpRect, rad, rad, fillPaint)
+        val barW = r * 0.44f; val halfH = r * 0.78f; val gap = r * 0.26f; val rad = barW * 0.35f
+        tmpRect.set(cx - gap - barW, cy - halfH, cx - gap, cy + halfH); c.drawRoundRect(tmpRect, rad, rad, fillPaint)
+        tmpRect.set(cx + gap, cy - halfH, cx + gap + barW, cy + halfH); c.drawRoundRect(tmpRect, rad, rad, fillPaint)
     }
 
     fun drawNextGlyph(c: Canvas, cx: Float, cy: Float, r: Float, color: Int, fillPaint: Paint, path: Path, tmpRect: RectF) {
-        fillPaint.color = color
-        path.reset()
-        path.moveTo(cx - r * 0.76f, cy - r * 0.72f)
-        path.lineTo(cx + r * 0.34f, cy)
-        path.lineTo(cx - r * 0.76f, cy + r * 0.72f)
-        path.close()
-        c.drawPath(path, fillPaint)
+        fillPaint.color = color; path.reset()
+        path.moveTo(cx - r * 0.76f, cy - r * 0.72f); path.lineTo(cx + r * 0.34f, cy)
+        path.lineTo(cx - r * 0.76f, cy + r * 0.72f); path.close(); c.drawPath(path, fillPaint)
         val barW = r * 0.32f
         tmpRect.set(cx + r * 0.44f, cy - r * 0.70f, cx + r * 0.44f + barW, cy + r * 0.70f)
         c.drawRoundRect(tmpRect, barW * 0.35f, barW * 0.35f, fillPaint)
@@ -167,70 +232,45 @@ internal object UiVectorIcons {
 
     /** Connected 8-tooth mechanical cogwheel (unmistakably Settings, NEVER looks like a Sun). */
     fun drawGearIcon(c: Canvas, cx: Float, cy: Float, r: Float, color: Int, u: Float, strokePaint: Paint) {
-        strokePaint.color = color
-        strokePaint.strokeCap = Paint.Cap.BUTT
-        strokePaint.strokeWidth = 3.2f * u
-        c.drawCircle(cx, cy, r * 0.64f, strokePaint)
-        strokePaint.strokeWidth = 4.2f * u
-        val inner = r * 0.68f
-        val outer = r * 1.06f
+        strokePaint.color = color; strokePaint.strokeCap = Paint.Cap.BUTT; strokePaint.strokeWidth = 3.2f * u
+        c.drawCircle(cx, cy, r * 0.64f, strokePaint); strokePaint.strokeWidth = 4.2f * u
+        val inner = r * 0.68f; val outer = r * 1.06f
         for (i in 0 until 8) {
-            val ang = i * (Math.PI / 4.0)
-            val ca = cos(ang).toFloat()
-            val sa = sin(ang).toFloat()
+            val ang = i * (Math.PI / 4.0); val ca = cos(ang).toFloat(); val sa = sin(ang).toFloat()
             c.drawLine(cx + ca * inner, cy + sa * inner, cx + ca * outer, cy + sa * outer, strokePaint)
         }
         strokePaint.strokeCap = Paint.Cap.ROUND
     }
 
     fun drawSlidersIcon(c: Canvas, cx: Float, cy: Float, size: Float, color: Int, u: Float, fillPaint: Paint, strokePaint: Paint) {
-        val half = size * 0.5f
-        strokePaint.strokeWidth = 2.5f * u
-        strokePaint.strokeCap = Paint.Cap.ROUND
-        strokePaint.color = color
-        fillPaint.color = color
+        val half = size * 0.5f; strokePaint.strokeWidth = 2.5f * u; strokePaint.strokeCap = Paint.Cap.ROUND
+        strokePaint.color = color; fillPaint.color = color
         for (i in 0..2) {
             val y = cy + SLIDER_OFFSETS[i] * size
-            c.drawLine(cx - half, y, cx + half, y, strokePaint)
-            c.drawCircle(cx + SLIDER_KNOBS[i] * size, y, 4.0f * u, fillPaint)
+            c.drawLine(cx - half, y, cx + half, y, strokePaint); c.drawCircle(cx + SLIDER_KNOBS[i] * size, y, 4.0f * u, fillPaint)
         }
     }
 
     fun drawHeadphonesIcon(c: Canvas, cx: Float, cy: Float, r: Float, color: Int, u: Float, fillPaint: Paint, strokePaint: Paint, tmpRect: RectF) {
-        strokePaint.strokeWidth = 2.6f * u
-        strokePaint.strokeCap = Paint.Cap.ROUND
-        strokePaint.color = color
-        tmpRect.set(cx - r, cy - r * 0.85f, cx + r, cy + r * 0.85f)
-        c.drawArc(tmpRect, 180f, 180f, false, strokePaint)
+        strokePaint.strokeWidth = 2.6f * u; strokePaint.strokeCap = Paint.Cap.ROUND; strokePaint.color = color
+        tmpRect.set(cx - r, cy - r * 0.85f, cx + r, cy + r * 0.85f); c.drawArc(tmpRect, 180f, 180f, false, strokePaint)
         fillPaint.color = color
-        tmpRect.set(cx - r - 2f * u, cy, cx - r + 4.5f * u, cy + r * 0.9f)
-        c.drawRoundRect(tmpRect, 2.5f * u, 2.5f * u, fillPaint)
-        tmpRect.set(cx + r - 4.5f * u, cy, cx + r + 2f * u, cy + r * 0.9f)
-        c.drawRoundRect(tmpRect, 2.5f * u, 2.5f * u, fillPaint)
+        tmpRect.set(cx - r - 2f * u, cy, cx - r + 4.5f * u, cy + r * 0.9f); c.drawRoundRect(tmpRect, 2.5f * u, 2.5f * u, fillPaint)
+        tmpRect.set(cx + r - 4.5f * u, cy, cx + r + 2f * u, cy + r * 0.9f); c.drawRoundRect(tmpRect, 2.5f * u, 2.5f * u, fillPaint)
     }
 
     fun drawQuickIcon(c: Canvas, cx: Float, cy: Float, r: Float, color: Int, u: Float, fillPaint: Paint, tmpRect: RectF) {
-        fillPaint.color = color
-        val gap = r * 0.56f
-        val box = r * 0.42f
-        for (sx in QUICK_SIGNS) {
-            for (sy in QUICK_SIGNS) {
-                val ox = sx * gap
-                val oy = sy * gap
-                tmpRect.set(cx + ox - box, cy + oy - box, cx + ox + box, cy + oy + box)
-                c.drawRoundRect(tmpRect, 3f * u, 3f * u, fillPaint)
-            }
+        fillPaint.color = color; val gap = r * 0.56f; val box = r * 0.42f
+        for (sx in QUICK_SIGNS) for (sy in QUICK_SIGNS) {
+            val ox = sx * gap; val oy = sy * gap
+            tmpRect.set(cx + ox - box, cy + oy - box, cx + ox + box, cy + oy + box); c.drawRoundRect(tmpRect, 3f * u, 3f * u, fillPaint)
         }
     }
 
     fun drawEthernetIcon(c: Canvas, cx: Float, cy: Float, size: Float, u: Float, strokePaint: Paint, tmpRect: RectF) {
-        strokePaint.strokeWidth = 2.2f * u
-        strokePaint.strokeCap = Paint.Cap.ROUND
-        strokePaint.color = 0xFFFFFFFF.toInt()
-        val half = size * 0.72f
-        val box = size * 0.24f
-        tmpRect.set(cx - box, cy - half, cx + box, cy - half + box * 1.8f)
-        c.drawRoundRect(tmpRect, 2f * u, 2f * u, strokePaint)
+        strokePaint.strokeWidth = 2.2f * u; strokePaint.strokeCap = Paint.Cap.ROUND; strokePaint.color = 0xFFFFFFFF.toInt()
+        val half = size * 0.72f; val box = size * 0.24f
+        tmpRect.set(cx - box, cy - half, cx + box, cy - half + box * 1.8f); c.drawRoundRect(tmpRect, 2f * u, 2f * u, strokePaint)
         c.drawLine(cx, cy - half + box * 1.8f, cx, cy, strokePaint)
         c.drawLine(cx - half * 0.75f, cy, cx + half * 0.75f, cy, strokePaint)
         c.drawLine(cx - half * 0.75f, cy, cx - half * 0.75f, cy + half * 0.45f, strokePaint)
@@ -243,18 +283,8 @@ internal object UiVectorIcons {
 
     /** Wi-Fi arcs; when offline draws dim arcs + crisp coral diagonal slash (fixes dead offline branch). */
     fun drawWifiIcon(
-        c: Canvas,
-        cx: Float,
-        bottomY: Float,
-        radius: Float,
-        bars: Int,
-        online: Boolean,
-        u: Float,
-        fillPaint: Paint,
-        strokePaint: Paint,
-        tmpRect: RectF,
-        activeColor: Int = 0xFFFFFFFF.toInt(),
-        masterAlpha: Int = 255
+        c: Canvas, cx: Float, bottomY: Float, radius: Float, bars: Int, online: Boolean, u: Float,
+        fillPaint: Paint, strokePaint: Paint, tmpRect: RectF, activeColor: Int = 0xFFFFFFFF.toInt(), masterAlpha: Int = 255
     ) {
         val actCol = scaleAlpha(activeColor, masterAlpha)
         val dimCol = scaleAlpha(0x78FFFFFF, masterAlpha)
@@ -276,19 +306,8 @@ internal object UiVectorIcons {
     }
 
     fun drawWeatherIcon(
-        c: Canvas,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        icon: WeatherIcon,
-        u: Float,
-        fillPaint: Paint,
-        strokePaint: Paint,
-        path: Path,
-        tmpRect: RectF,
-        isDay: Boolean = true,
-        tmpPath2: Path? = null,
-        masterAlpha: Int = 255
+        c: Canvas, cx: Float, cy: Float, r: Float, icon: WeatherIcon, u: Float, fillPaint: Paint, strokePaint: Paint,
+        path: Path, tmpRect: RectF, isDay: Boolean = true, tmpPath2: Path? = null, masterAlpha: Int = 255
     ) {
         val origFillA = fillPaint.alpha
         val origStrokeA = strokePaint.alpha
@@ -373,21 +392,16 @@ internal object UiVectorIcons {
         }
     }
 
-    fun dialogDrawable(ctx: Context, glyph: DialogGlyph, color: Int, sizeDp: Int = 20): Drawable {
-        val sz = Math.round(sizeDp * ctx.resources.displayMetrics.density).coerceAtLeast(12)
-        return DialogGlyphDrawable(glyph, color, sz)
-    }
+    fun dialogDrawable(ctx: Context, glyph: DialogGlyph, color: Int, sizeDp: Int = 20): Drawable =
+        DialogGlyphDrawable(glyph, color, Math.round(sizeDp * ctx.resources.displayMetrics.density).coerceAtLeast(12))
 
-    fun weatherDrawable(ctx: Context, icon: WeatherIcon, isDay: Boolean = true, sizeDp: Int = 22): Drawable {
-        val sz = Math.round(sizeDp * ctx.resources.displayMetrics.density).coerceAtLeast(12)
-        return WeatherGlyphDrawable(icon, isDay, sz)
-    }
+    fun rowAffordanceDrawable(ctx: Context, cyclic: Boolean, color: Int = 0xB8FFFFFF.toInt(), sizeDp: Int = 18): Drawable =
+        dialogDrawable(ctx, if (cyclic) DialogGlyph.CHEVRON_SWAP else DialogGlyph.ARROW_RIGHT, color, sizeDp)
 
-    private class WeatherGlyphDrawable(
-        private val icon: WeatherIcon,
-        private val isDay: Boolean,
-        private val sizePx: Int
-    ) : Drawable() {
+    fun weatherDrawable(ctx: Context, icon: WeatherIcon, isDay: Boolean = true, sizeDp: Int = 22): Drawable =
+        WeatherGlyphDrawable(icon, isDay, Math.round(sizeDp * ctx.resources.displayMetrics.density).coerceAtLeast(12))
+
+    private class WeatherGlyphDrawable(private val icon: WeatherIcon, private val isDay: Boolean, private val sizePx: Int) : Drawable() {
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val p1 = Path(); private val p2 = Path(); private val rf = RectF()
@@ -399,39 +413,24 @@ internal object UiVectorIcons {
         override fun getColorFilter(): ColorFilter? = drawableCf
         override fun draw(c: Canvas) {
             if (drawableAlpha <= 0) return
-            val b = bounds
-            if (b.isEmpty) return
+            val b = bounds; if (b.isEmpty) return
             val s = minOf(b.width(), b.height()).toFloat().coerceAtLeast(1f)
             fill.alpha = 255; stroke.alpha = 255
             drawWeatherIcon(c, b.exactCenterX(), b.exactCenterY(), s * 0.42f, icon, s / 24f, fill, stroke, p1, rf, isDay, p2, drawableAlpha)
         }
-        override fun setAlpha(alpha: Int) {
-            val next = alpha.coerceIn(0, 255)
-            if (drawableAlpha == next) return
-            drawableAlpha = next; invalidateSelf()
-        }
-        override fun setColorFilter(cf: ColorFilter?) {
-            if (drawableCf == cf) return
-            drawableCf = cf; fill.colorFilter = cf; stroke.colorFilter = cf; invalidateSelf()
-        }
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        override fun setAlpha(alpha: Int) { val next = alpha.coerceIn(0, 255); if (drawableAlpha != next) { drawableAlpha = next; invalidateSelf() } }
+        override fun setColorFilter(cf: ColorFilter?) { if (drawableCf != cf) { drawableCf = cf; fill.colorFilter = cf; stroke.colorFilter = cf; invalidateSelf() } }
+        @Deprecated("Deprecated in Java") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
-    private class DialogGlyphDrawable(
-        private val glyph: DialogGlyph,
-        private val color: Int,
-        private val sizePx: Int
-    ) : Drawable() {
+    private class DialogGlyphDrawable(private val glyph: DialogGlyph, private val color: Int, private val sizePx: Int) : Drawable() {
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; this.color = this@DialogGlyphDrawable.color }
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
-            this.color = this@DialogGlyphDrawable.color
+            style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; this.color = this@DialogGlyphDrawable.color
         }
         private val p1 = Path(); private val p2 = Path(); private val rf = RectF()
         private var drawableAlpha: Int = 255
         private var drawableCf: ColorFilter? = null
-
         override fun getIntrinsicWidth(): Int = sizePx
         override fun getIntrinsicHeight(): Int = sizePx
         override fun getAlpha(): Int = drawableAlpha
@@ -439,17 +438,15 @@ internal object UiVectorIcons {
 
         override fun draw(c: Canvas) {
             if (drawableAlpha <= 0) return
-            val b = bounds
-            if (b.isEmpty) return
+            val b = bounds; if (b.isEmpty) return
             val cx = b.exactCenterX(); val cy = b.exactCenterY()
-            val s = minOf(b.width(), b.height()).toFloat().coerceAtLeast(1f)
-            val r = s * 0.38f; val u = s / 20f
+            val s = minOf(b.width(), b.height()).toFloat().coerceAtLeast(1f); val r = s * 0.38f; val u = s / 20f
             val effCol = scaleAlpha(color, drawableAlpha)
-            fill.color = effCol; stroke.color = effCol
-            stroke.strokeWidth = (1.9f * u).coerceAtLeast(1.5f)
+            fill.color = effCol; stroke.color = effCol; stroke.strokeWidth = (1.9f * u).coerceAtLeast(1.5f)
             when (glyph) {
                 DialogGlyph.ARROW_LEFT -> drawChevron(c, cx, cy, r, -1f)
                 DialogGlyph.ARROW_RIGHT -> drawChevron(c, cx, cy, r, 1f)
+                DialogGlyph.CHEVRON_SWAP -> { drawChevron(c, cx - r * 0.48f, cy, r * 0.72f, -1f); drawChevron(c, cx + r * 0.48f, cy, r * 0.72f, 1f) }
                 DialogGlyph.STAR_FILLED -> drawStar(c, cx, cy, r * 1.08f, effCol, fill, p1)
                 DialogGlyph.STAR_OUTLINE -> drawStarOutline(c, cx, cy, r * 1.02f)
                 DialogGlyph.INFO -> {
@@ -560,14 +557,8 @@ internal object UiVectorIcons {
 
         private fun drawStarOutline(c: Canvas, cx: Float, cy: Float, outerR: Float) {
             p1.reset()
-            val innerR = outerR * 0.44f
-            for (i in 0 until 10) {
-                val ang = Math.toRadians(i * 36.0 - 90.0)
-                val rad = if (i % 2 == 0) outerR else innerR
-                val px = cx + (cos(ang) * rad).toFloat()
-                val py = cy + (sin(ang) * rad).toFloat()
-                if (i == 0) p1.moveTo(px, py) else p1.lineTo(px, py)
-            }
+            p1.moveTo(cx + outerR * STAR_UNIT_X[0], cy + outerR * STAR_UNIT_Y[0])
+            for (i in 1 until 10) p1.lineTo(cx + outerR * STAR_UNIT_X[i], cy + outerR * STAR_UNIT_Y[i])
             p1.close()
             c.drawPath(p1, stroke)
         }

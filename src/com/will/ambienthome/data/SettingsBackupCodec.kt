@@ -1,10 +1,7 @@
 package com.will.ambienthome.data
 
-import android.content.ContentUris
-import android.content.ContentValues
-import android.content.Context
-import android.os.Build
-import android.os.Environment
+import android.content.*
+import android.os.*
 import android.provider.MediaStore
 import android.util.Log
 import com.will.ambienthome.model.*
@@ -14,30 +11,21 @@ import java.nio.channels.FileChannel
 import java.nio.file.*
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.SecureRandom
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.*
 
-private val ATOMIC_TMP_SEQ = AtomicLong(0L)
-private val ATOMIC_TMP_RNG = SecureRandom()
-private val TRUSTED_OS_SYMLINK_ROOTS = setOf("/sdcard", "/mnt/sdcard", "/data/user/0", "/storage/self/primary")
+private val ATOMIC_TMP_SEQ = AtomicLong(0L); private val ATOMIC_TMP_RNG = SecureRandom()
+private val TRUSTED_OS_SYMLINK_ROOTS = setOf("/sdcard", "/mnt/sdcard", "/data/data", "/data/user/0", "/storage/self/primary")
 
 @Volatile internal var isSymlinkPath: (Path) -> Boolean = { Files.isSymbolicLink(it) }
 @Volatile internal var atomicWriteForce: (FileChannel) -> Unit = { it.force(true) }
 
-private fun isSymlinkOrJunction(p: Path): Boolean {
-    if (isSymlinkPath(p) || WebRemoteProtocol.isSymlinkPath(p)) return true
-    return try {
-        val a = Files.readAttributes(p, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-        a.isSymbolicLink || (a.isDirectory && a.isOther)
-    } catch (_: Exception) { false }
-}
+private fun isSymlinkOrJunction(p: Path): Boolean = isSymlinkPath(p) || WebRemoteProtocol.isSymlinkPath(p) || try {
+    val a = Files.readAttributes(p, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS); a.isSymbolicLink || (a.isDirectory && a.isOther)
+} catch (_: Exception) { false }
 
 private fun walkSymlinksToStop(startDir: Path, stopRoot: Path): Boolean {
     var cur: Path? = startDir
-    while (cur != null) {
-        if (isSymlinkOrJunction(cur)) return true
-        if (cur == stopRoot) return false
-        cur = cur.parent
-    }
+    while (cur != null) { if (isSymlinkOrJunction(cur)) return true; if (cur == stopRoot) return false; cur = cur.parent }
     return true
 }
 
@@ -63,15 +51,11 @@ private fun hasSymlinkDirectoryAncestor(dir: Path, trustedRoot: Path? = null): B
     return false
 }
 
-internal fun safeLogWarn(tag: String, msg: String, t: Throwable? = null) {
-    try { if (t != null) Log.w(tag, msg, t) else Log.w(tag, msg) } catch (_: Throwable) {}
-}
-
+internal fun safeLogWarn(tag: String, msg: String, t: Throwable? = null) { try { if (t != null) Log.w(tag, msg, t) else Log.w(tag, msg) } catch (_: Throwable) {} }
 internal fun safeLogInfo(tag: String, msg: String) { try { Log.i(tag, msg) } catch (_: Throwable) {} }
 
 internal fun atomicMoveReplace(tmp: File, target: File) {
-    val src = tmp.toPath(); val dst = target.toPath()
-    var lastErr: Throwable? = null
+    val src = tmp.toPath(); val dst = target.toPath(); var lastErr: Throwable? = null
     for (attempt in 0 until 16) {
         try {
             try { Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE) }
@@ -79,8 +63,7 @@ internal fun atomicMoveReplace(tmp: File, target: File) {
             catch (_: UnsupportedOperationException) { Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING) }
             return
         } catch (e: FileSystemException) {
-            lastErr = e
-            if (target.isDirectory || attempt == 15) throw e
+            lastErr = e; if (target.isDirectory || attempt == 15) throw e
             try { Thread.sleep(3L * (attempt + 1)) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); throw e }
         }
     }
@@ -89,7 +72,19 @@ internal fun atomicMoveReplace(tmp: File, target: File) {
 
 internal fun atomicWriteUtf8(target: File, content: String) = atomicWriteUtf8(target, content, null)
 
-internal fun atomicWriteUtf8(target: File, content: String, trustedRoot: Path?) {
+private class StagedAtomicFile(val tmp: File, val safeTarget: File, val trustedRoot: Path?) {
+    fun finish(promote: Boolean): Boolean {
+        val tmpPath = tmp.toPath()
+        if (!promote) { try { Files.deleteIfExists(tmpPath) } catch (_: Throwable) {}; return false }
+        return try {
+            val pPath = safeTarget.parentFile?.toPath()
+            if (isSymlinkOrJunction(safeTarget.toPath()) || (pPath != null && hasSymlinkDirectoryAncestor(pPath, trustedRoot))) throw FileSystemException(safeTarget.path, null, "Target became unsafe before promote")
+            atomicMoveReplace(tmp, safeTarget); true
+        } finally { try { Files.deleteIfExists(tmpPath) } catch (_: Throwable) {} }
+    }
+}
+
+private fun stageAtomicWriteUtf8Throwing(target: File, content: String, trustedRoot: Path?): StagedAtomicFile {
     val rawPath = target.toPath()
     if (hasDotDotSegment(rawPath)) throw FileSystemException(target.path, null, "Target escapes parent directory")
     if (isSymlinkOrJunction(rawPath)) throw FileSystemException(target.path, null, "Refusing to overwrite symlink")
@@ -97,113 +92,83 @@ internal fun atomicWriteUtf8(target: File, content: String, trustedRoot: Path?) 
     val rawParentPath = absPath.parent ?: throw FileSystemException(target.path, null, "Target escapes parent directory")
     val targetName = absPath.fileName?.toString() ?: throw FileSystemException(target.path, null, "Target escapes parent directory")
     if (targetName == "." || targetName == "..") throw FileSystemException(target.path, null, "Target escapes parent directory")
-    if (hasSymlinkDirectoryAncestor(rawParentPath, trustedRoot)) {
-        throw FileSystemException(rawParentPath.toString(), null, "Refusing to write inside symlink directory")
-    }
-    val parentFile = rawParentPath.toFile()
-    if (!parentFile.exists()) parentFile.mkdirs()
-    val parentCanon = parentFile.canonicalFile
-    val normalized = File(parentCanon, targetName).toPath().normalize()
-    if (normalized.parent != parentCanon.toPath() || isSymlinkOrJunction(normalized)) {
-        throw FileSystemException(target.path, null, "Target escapes parent directory")
-    }
+    if (hasSymlinkDirectoryAncestor(rawParentPath, trustedRoot)) throw FileSystemException(rawParentPath.toString(), null, "Refusing to write inside symlink directory")
+    val parentFile = rawParentPath.toFile(); if (!parentFile.exists()) parentFile.mkdirs()
+    val parentCanon = parentFile.canonicalFile; val normalized = File(parentCanon, targetName).toPath().normalize()
+    if (normalized.parent != parentCanon.toPath() || isSymlinkOrJunction(normalized)) throw FileSystemException(target.path, null, "Target escapes parent directory")
     if (trustedRoot != null) {
         val rootCanon = try { trustedRoot.toFile().canonicalFile.toPath() } catch (_: Exception) { trustedRoot.toAbsolutePath().normalize() }
         if (!normalized.startsWith(rootCanon)) throw FileSystemException(target.path, null, "Target escapes trusted root")
     }
-    val safeTarget = normalized.toFile()
+    val safeTarget = normalized.toFile(); if (safeTarget.isDirectory) throw FileSystemException(safeTarget.path, null, "Target is a directory")
     val bytes = content.toByteArray(Charsets.UTF_8)
     val tmpParent = safeTarget.parentFile ?: safeTarget.toPath().toAbsolutePath().parent?.toFile()
     var lastExists: FileAlreadyExistsException? = null
     for (attempt in 0 until 4) {
         val nonce = java.lang.Long.toUnsignedString(ATOMIC_TMP_RNG.nextLong(), 16)
-        val tmp = File(tmpParent, ".${safeTarget.name}.${ATOMIC_TMP_SEQ.incrementAndGet()}.$nonce.tmp")
-        val tmpPath = tmp.toPath()
+        val tmp = File(tmpParent, ".${safeTarget.name}.${ATOMIC_TMP_SEQ.incrementAndGet()}.$nonce.tmp"); val tmpPath = tmp.toPath()
         if (isSymlinkOrJunction(tmpPath)) throw FileSystemException(tmp.path, null, "Refusing to write temp symlink")
-        var created = false; var moved = false
+        var created = false; var staged = false
         try {
             FileChannel.open(tmpPath, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { ch ->
-                created = true
-                val buf = ByteBuffer.wrap(bytes)
-                while (buf.hasRemaining()) ch.write(buf)
-                atomicWriteForce(ch)
+                created = true; val buf = ByteBuffer.wrap(bytes); while (buf.hasRemaining()) ch.write(buf); atomicWriteForce(ch)
             }
-            atomicMoveReplace(tmp, safeTarget)
-            moved = true
-            return
-        } catch (e: FileAlreadyExistsException) {
-            lastExists = e
-        } finally {
-            if (created && !moved) try { Files.deleteIfExists(tmpPath) } catch (_: Throwable) {}
-        }
+            staged = true; return StagedAtomicFile(tmp, safeTarget, trustedRoot)
+        } catch (e: FileAlreadyExistsException) { lastExists = e
+        } finally { if (created && !staged) try { Files.deleteIfExists(tmpPath) } catch (_: Throwable) {} }
     }
     throw lastExists ?: FileSystemException(safeTarget.path, null, "Failed to allocate exclusive temp file")
 }
 
-/**
- * Человекочитаемый JSON экспорт, импорт и атомарный откат настроек Ambient Home 3.2.1.
- * Чистый JSON-кодек вынесен в BackupSchemaCodec (model/); здесь — durable I/O, MediaStore и блокировки.
- */
-object SettingsBackupCodec {
+internal fun atomicWriteUtf8(target: File, content: String, trustedRoot: Path?) {
+    val staged = stageAtomicWriteUtf8Throwing(target, content, trustedRoot); var promoted = false
+    try {
+        val pPath = staged.safeTarget.parentFile?.toPath()
+        if (isSymlinkOrJunction(staged.safeTarget.toPath()) || (pPath != null && hasSymlinkDirectoryAncestor(pPath, trustedRoot))) throw FileSystemException(staged.safeTarget.path, null, "Target became unsafe before promote")
+        atomicMoveReplace(staged.tmp, staged.safeTarget); promoted = true
+    } finally { if (!promoted) try { Files.deleteIfExists(staged.tmp.toPath()) } catch (_: Throwable) {} }
+}
 
+/** Человекочитаемый JSON экспорт, импорт и атомарный откат настроек Ambient Home 3.2.2. */
+object SettingsBackupCodec {
     private const val TAG = "AmbientHome"
-    internal const val BACKUP_FILENAME = "ambient_home_backup.json"
-    private const val UNDO_FILENAME = "pre_import_undo.json"
-    private const val MIN_BACKUP_BYTES = 10
-    internal const val MAX_BACKUP_BYTES = 262_144
+    internal const val BACKUP_FILENAME = "ambient_home_backup.json"; private const val UNDO_FILENAME = "pre_import_undo.json"
+    private const val MIN_BACKUP_BYTES = 10; internal const val MAX_BACKUP_BYTES = 262_144
     private const val MSG_FUTURE_SCHEMA = "Бэкап создан в более новой версии приложения"
     private const val MEDIASTORE_DL_SEL = "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH} IN (?, ?)"
     private val BACKUP_IO_LOCK = Any()
+    private class UndoStatCache(val normPath: String, val mtimeMs: Long, val size: Long, val fileKey: Any?, val parsedRoot: Map<String, Any?>?, val savedAtMs: Long)
+    @Volatile private var undoStatCache: UndoStatCache? = null
+    @Volatile internal var bootIdProvider: () -> String = { try { File("/proc/sys/kernel/random/boot_id").takeIf { it.isFile && it.canRead() }?.bufferedReader()?.use { it.readLine()?.trim() }.orEmpty() } catch (_: Throwable) { "" } }
+    internal val undoDiskReadCountForTest = AtomicInteger(0)
 
     enum class ImportStatus { APPLIED, NO_OP, INVALID_JSON, UNSUPPORTED_FUTURE_SCHEMA, UNDO_WRITE_FAILED }
-
-    data class ImportApplyResult(val status: ImportStatus, val beforeState: LauncherState? = null, val afterState: LauncherState? = null, val warnings: List<String> = emptyList())
-
-    data class BackupResult(
-        val success: Boolean, val message: String, val state: LauncherState? = null, val sourceFile: File? = null,
-        val mirrored: Boolean = false, val rawJson: String? = null, val notFound: Boolean = false,
-        val unsupportedFutureSchema: Boolean = false, val previousState: LauncherState? = null
-    )
+    data class ImportApplyResult(val status: ImportStatus, val beforeState: LauncherState? = null, val afterState: LauncherState? = null, val warnings: List<String> = emptyList(), val commitFailed: Boolean = false)
+    class PreImportUndoInfo(val available: Boolean, val summary: String = "", val savedAtMs: Long = 0L, val webRemote: WebRemoteConfig? = null, val changeCount: Int = 0)
+    class BackupResult(val success: Boolean, val message: String, val state: LauncherState? = null, val sourceFile: File? = null, val mirrored: Boolean = false, val rawJson: String? = null, val notFound: Boolean = false, val unsupportedFutureSchema: Boolean = false, val previousState: LauncherState? = null)
 
     internal fun <T> withBackupIoLock(block: () -> T): T = synchronized(BACKUP_IO_LOCK, block)
-
     fun encode(state: LauncherState): String = BackupSchemaCodec.encode(state)
-
-    internal fun isUnsupportedFutureSchema(json: String): Boolean =
-        MiniJson.parseObject(json)?.let { BackupSchemaCodec.isUnsupportedFutureSchemaRoot(it) } ?: false
-
-    fun decode(json: String, fallback: LauncherState = LauncherState()): LauncherState? =
-        MiniJson.parseObject(json)?.let { BackupSchemaCodec.decodeParsed(it, fallback) }
-
-    internal fun collectImportWarnings(json: String): List<String> =
-        MiniJson.parseObject(json)?.let { BackupSchemaCodec.collectImportWarningsParsed(it) } ?: emptyList()
-
-    fun mergeRestoredState(restored: LauncherState, cur: LauncherState): LauncherState =
-        BackupSchemaCodec.mergeRestoredState(restored, cur)
-
+    internal fun isUnsupportedFutureSchema(json: String): Boolean = MiniJson.parseObject(json)?.let { BackupSchemaCodec.isUnsupportedFutureSchemaRoot(it) } ?: false
+    fun decode(json: String, fallback: LauncherState = LauncherState()): LauncherState? = MiniJson.parseObject(json)?.let { BackupSchemaCodec.decodeParsed(it, fallback) }
+    internal fun collectImportWarnings(json: String): List<String> = MiniJson.parseObject(json)?.let { BackupSchemaCodec.collectImportWarningsParsed(it) } ?: emptyList()
+    fun mergeRestoredState(restored: LauncherState, cur: LauncherState): LauncherState = BackupSchemaCodec.mergeRestoredState(restored, cur, bootIdProvider())
     internal fun shouldUseMediaStoreDownloads(sdkInt: Int): Boolean = sdkInt >= 29
 
     fun exportToOutputStream(out: OutputStream, state: LauncherState): Boolean = try {
-        out.write(encode(state).toByteArray(Charsets.UTF_8))
-        out.flush()
+        out.write(encode(state).toByteArray(Charsets.UTF_8)); out.flush()
         if (out is FileOutputStream) try { out.fd.sync() } catch (_: Throwable) {}
         true
     } catch (t: Throwable) { safeLogWarn(TAG, "exportToOutputStream failed", t); false }
 
     fun importFromInputStream(input: InputStream, current: LauncherState, sourceLabel: String = "SAF"): BackupResult {
         return try {
-            val raw = readBoundedStrictUtf8Stream(input, MIN_BACKUP_BYTES, MAX_BACKUP_BYTES)
-                ?: return BackupResult(false, "Некорректный JSON бэкапа")
+            val raw = readBoundedStrictUtf8Stream(input, MIN_BACKUP_BYTES, MAX_BACKUP_BYTES) ?: return BackupResult(false, "Некорректный JSON бэкапа")
             val root = MiniJson.parseObject(raw) ?: return BackupResult(false, "Некорректный JSON бэкапа")
-            if (BackupSchemaCodec.isUnsupportedFutureSchemaRoot(root)) {
-                return BackupResult(false, MSG_FUTURE_SCHEMA, rawJson = raw, unsupportedFutureSchema = true)
-            }
+            if (BackupSchemaCodec.isUnsupportedFutureSchemaRoot(root)) return BackupResult(false, MSG_FUTURE_SCHEMA, rawJson = raw, unsupportedFutureSchema = true)
             val decoded = BackupSchemaCodec.decodeParsed(root, current) ?: return BackupResult(false, "Некорректный JSON бэкапа")
             BackupResult(true, "Импортировано из $sourceLabel", decoded, sourceFile = null, rawJson = raw)
-        } catch (t: Throwable) {
-            safeLogWarn(TAG, "importFromInputStream failed", t)
-            BackupResult(false, "Ошибка чтения бэкапа")
-        }
+        } catch (t: Throwable) { safeLogWarn(TAG, "importFromInputStream failed", t); BackupResult(false, "Ошибка чтения бэкапа") }
     }
 
     fun exportToDisk(ctx: Context, state: LauncherState): BackupResult = synchronized(BACKUP_IO_LOCK) {
@@ -280,11 +245,11 @@ object SettingsBackupCodec {
         for (old in oldIds) if (old != newId) {
             if (!(try { deleteId(old) } catch (t: Throwable) { safeLogWarn(TAG, "MediaStore delete old $old failed", t); false })) allDeleted = false
         }
-        if (!allDeleted) return false
-        if (oldIds.isNotEmpty() && !(try { renameToFinal(newId) } catch (t: Throwable) { safeLogWarn(TAG, "MediaStore rename failed", t); false })) return false
-        if (queryDisplayName != null) {
-            val finalName = try { queryDisplayName(newId) } catch (t: Throwable) { safeLogWarn(TAG, "MediaStore name check failed", t); null }
-            if (finalName != BACKUP_FILENAME) return false
+        val renamed = oldIds.isEmpty() || (try { renameToFinal(newId) } catch (t: Throwable) { safeLogWarn(TAG, "MediaStore rename failed", t); false })
+        val finalName = if (queryDisplayName == null) BACKUP_FILENAME else try { queryDisplayName(newId) } catch (t: Throwable) { safeLogWarn(TAG, "MediaStore name check failed", t); null }
+        if (!allDeleted || !renamed || finalName != BACKUP_FILENAME) {
+            try { deleteId(newId) } catch (t: Throwable) { safeLogWarn(TAG, "MediaStore orphan delete failed", t) }
+            return false
         }
         return true
     }
@@ -354,7 +319,7 @@ object SettingsBackupCodec {
     fun savePreImportUndo(ctx: Context, current: LauncherState): Boolean = synchronized(BACKUP_IO_LOCK) {
         val (target, root) = resolveUndoFileLocked(ctx, migrateLegacy = false) ?: return@synchronized false
         val saved = savePreImportUndoToFile(target, current, root)
-        if (saved) deleteLegacyExternalUndoLocked(ctx, root)
+        if (saved) { undoStatCache = null; deleteLegacyExternalUndoLocked(ctx, root) }
         saved
     }
 
@@ -363,17 +328,37 @@ object SettingsBackupCodec {
         hasPreImportUndoFile(target, root)
     }
 
-    internal fun inspectPreImportUndo(ctx: Context, current: LauncherState): Pair<Boolean, WebRemoteConfig?> = synchronized(BACKUP_IO_LOCK) {
-        val (target, root) = resolveUndoFileLocked(ctx, migrateLegacy = true) ?: return@synchronized (false to null)
-        if (!hasPreImportUndoFile(target, root)) return@synchronized (false to null)
-        val wr = try {
+    fun inspectPreImportUndo(ctx: Context): Pair<Boolean, WebRemoteConfig?> = inspectPreImportUndo(ctx, LauncherState())
+
+    fun inspectPreImportUndo(ctx: Context, current: LauncherState): Pair<Boolean, WebRemoteConfig?> {
+        val info = inspectPreImportUndoDetailed(ctx, current)
+        return info.available to info.webRemote
+    }
+
+    @JvmOverloads
+    fun inspectPreImportUndoDetailed(ctx: Context, current: LauncherState = LauncherState()): PreImportUndoInfo = synchronized(BACKUP_IO_LOCK) {
+        val (target, root) = resolveUndoFileLocked(ctx, migrateLegacy = true) ?: return@synchronized PreImportUndoInfo(false)
+        val cached = readUndoParsedCachedLocked(target, root) ?: return@synchronized PreImportUndoInfo(false)
+        val parsed = cached.parsedRoot ?: return@synchronized PreImportUndoInfo(true, savedAtMs = cached.savedAtMs)
+        val decoded = BackupSchemaCodec.decodeParsed(parsed, current) ?: return@synchronized PreImportUndoInfo(true, savedAtMs = cached.savedAtMs)
+        val diff = BackupSchemaCodec.diffStates(current, decoded)
+        PreImportUndoInfo(true, formatBackupSummary(decoded), cached.savedAtMs, decoded.features.webRemote.copy(pin = ""), diff.changes.size)
+    }
+
+    private fun readUndoParsedCachedLocked(target: File, root: Path?): UndoStatCache? {
+        if (!hasPreImportUndoFile(target, root)) { undoStatCache = null; return null }
+        val p = try { target.toPath() } catch (_: Exception) { undoStatCache = null; return null }
+        val attrs = try { Files.readAttributes(p, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { undoStatCache = null; return null }
+        val norm = try { p.toAbsolutePath().normalize().toString() } catch (_: Exception) { return null }
+        val mt = attrs.lastModifiedTime().toMillis(); val sz = attrs.size(); val fk = attrs.fileKey()
+        val hit = undoStatCache
+        if (hit != null && hit.normPath == norm && hit.mtimeMs == mt && hit.size == sz && hit.fileKey == fk) return hit
+        undoDiskReadCountForTest.incrementAndGet()
+        val parsed = try {
             val raw = readBoundedStrictUtf8(target, MIN_BACKUP_BYTES, MAX_BACKUP_BYTES, root)
-            val parsed = raw?.let { MiniJson.parseObject(it) }
-            if (parsed != null && !BackupSchemaCodec.isUnsupportedFutureSchemaRoot(parsed)) {
-                BackupSchemaCodec.decodeParsed(parsed, current)?.features?.webRemote?.copy(pin = "")
-            } else null
+            raw?.let { MiniJson.parseObject(it) }?.takeIf { !BackupSchemaCodec.isUnsupportedFutureSchemaRoot(it) }
         } catch (_: Throwable) { null }
-        true to wr
+        return UndoStatCache(norm, mt, sz, fk, parsed, mt.coerceAtLeast(1L)).also { undoStatCache = it }
     }
 
     internal fun hasPreImportUndoFile(file: File): Boolean = hasPreImportUndoFile(file, null)
@@ -402,12 +387,14 @@ object SettingsBackupCodec {
             }
             if (BackupSchemaCodec.decodeParsed(parsedRoot, LauncherState()) == null) return BackupResult(false, "Некорректный JSON отката")
             var decodeOk = false
+            val curBootId = bootIdProvider()
             val (committed, before, applied) = store.replaceStateCommit { cur ->
                 val fresh = BackupSchemaCodec.decodeParsed(parsedRoot, cur) ?: return@replaceStateCommit null
-                decodeOk = true; BackupSchemaCodec.mergeRestoredState(fresh, cur)
+                decodeOk = true; BackupSchemaCodec.mergeRestoredState(fresh, cur, curBootId)
             }
             if (!decodeOk) return BackupResult(false, "Некорректный JSON отката")
             if (!committed) return BackupResult(false, "Ошибка записи отката")
+            undoStatCache = null
             try { if (Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(file.toPath()) }
             catch (t: Throwable) { safeLogWarn(TAG, "consume pre_import_undo failed", t) }
             BackupResult(true, "Настройки откачены", applied, file, rawJson = raw, previousState = before)
@@ -457,20 +444,40 @@ object SettingsBackupCodec {
 
     internal fun isSafeRegularBackupFile(file: File, trustedRoot: Path? = null): Boolean = try {
         val p = file.toPath(); val parent = p.toAbsolutePath().parent
-        val baseOk = !hasDotDotSegment(p) && !isSymlinkOrJunction(p) && parent != null &&
-            !hasSymlinkDirectoryAncestor(parent, trustedRoot) &&
+        val baseOk = !hasDotDotSegment(p) && !isSymlinkOrJunction(p) && parent != null && !hasSymlinkDirectoryAncestor(parent, trustedRoot) &&
             Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) && file.canRead()
-        if (!baseOk) false
-        else if (trustedRoot == null) true
-        else {
-            val rootCanon = trustedRoot.toFile().canonicalFile.toPath()
-            file.canonicalFile.toPath().startsWith(rootCanon)
-        }
+        if (!baseOk) false else if (trustedRoot == null) true else file.canonicalFile.toPath().startsWith(trustedRoot.toFile().canonicalFile.toPath())
     } catch (_: Exception) { false }
 
     internal fun savePreImportUndoToFile(target: File, current: LauncherState, trustedRoot: Path? = null): Boolean = try {
-        atomicWriteUtf8(target, encode(current), trustedRoot); true
+        atomicWriteUtf8(target, encode(current), trustedRoot); undoStatCache = null; true
     } catch (t: Throwable) { safeLogWarn(TAG, "savePreImportUndo failed", t); false }
+
+    private fun stagePreImportUndoToFile(target: File, stagedBefore: LauncherState, trustedRoot: Path?): ((LauncherState, Boolean) -> Boolean)? {
+        val tp = try { target.toPath() } catch (_: Exception) { return null }
+        val hadTarget = Files.exists(tp, LinkOption.NOFOLLOW_LINKS)
+        val prevRaw = if (!hadTarget) null else try {
+            if (!Files.isRegularFile(tp, LinkOption.NOFOLLOW_LINKS) || isSymlinkOrJunction(tp)) return null
+            readBoundedStrictUtf8(target, 1, MAX_BACKUP_BYTES, trustedRoot)
+        } catch (t: Throwable) { safeLogWarn(TAG, "readPrevPreImportUndo failed", t); return null }
+        val staged = try { stageAtomicWriteUtf8Throwing(target, encode(stagedBefore), trustedRoot) } catch (t: Throwable) { safeLogWarn(TAG, "stagePreImportUndo failed", t); return null }
+        var promoted = false
+        return { liveBefore: LauncherState, promote: Boolean ->
+            try {
+                if (promote) {
+                    val ok = if (liveBefore != stagedBefore) {
+                        staged.finish(false); savePreImportUndoToFile(target, liveBefore, trustedRoot)
+                    } else staged.finish(true)
+                    if (ok) { promoted = true; undoStatCache = null }
+                    ok
+                } else if (promoted) {
+                    promoted = false; undoStatCache = null
+                    if (prevRaw != null) { atomicWriteUtf8(target, prevRaw, trustedRoot); true }
+                    else { Files.deleteIfExists(tp); true }
+                } else staged.finish(false)
+            } catch (t: Throwable) { safeLogWarn(TAG, "promotePreImportUndo failed", t); false }
+        }
+    }
 
     fun formatBackupSummary(state: LauncherState): String {
         val mode = if (state.appearance.homeMode == HomeMode.DOCK) "Док" else "Сетка"
@@ -490,41 +497,49 @@ object SettingsBackupCodec {
     }
 
     fun applyImportedJsonDetailed(store: LauncherStore, rawJson: String, undoFile: File? = null): ImportApplyResult {
-        val (parsedRoot, errStatus, warnings) = parseAndValidateOnce(rawJson)
+        val (parsedRoot, defDecoded, errStatus, warnings) = parseAndValidateOnce(rawJson)
         if (parsedRoot == null) return ImportApplyResult(errStatus)
+        val defBase = LauncherState()
         return synchronized(BACKUP_IO_LOCK) {
-            applyCandidateLocked(store, warnings, undoFile, null) { cur -> BackupSchemaCodec.decodeParsed(parsedRoot, cur) }
+            applyCandidateLocked(store, warnings, undoFile, null) { cur -> if (cur == defBase) defDecoded else BackupSchemaCodec.decodeParsed(parsedRoot, cur) }
         }
     }
 
     fun applyImportedJsonWithContext(ctx: Context, store: LauncherStore, rawJson: String): ImportApplyResult {
-        val (parsedRoot, errStatus, warnings) = parseAndValidateOnce(rawJson)
+        val (parsedRoot, defDecoded, errStatus, warnings) = parseAndValidateOnce(rawJson)
         if (parsedRoot == null) return ImportApplyResult(errStatus)
+        val defBase = LauncherState()
         return synchronized(BACKUP_IO_LOCK) {
             val resolved = resolveUndoFileLocked(ctx, migrateLegacy = false) ?: return@synchronized ImportApplyResult(ImportStatus.UNDO_WRITE_FAILED)
-            val res = applyCandidateLocked(store, warnings, resolved.first, resolved.second) { cur -> BackupSchemaCodec.decodeParsed(parsedRoot, cur) }
+            val res = applyCandidateLocked(store, warnings, resolved.first, resolved.second) { cur -> if (cur == defBase) defDecoded else BackupSchemaCodec.decodeParsed(parsedRoot, cur) }
             if (res.status == ImportStatus.APPLIED) deleteLegacyExternalUndoLocked(ctx, resolved.second)
             res
         }
     }
 
-    private fun parseAndValidateOnce(rawJson: String): Triple<Map<String, Any?>?, ImportStatus, List<String>> {
-        val root = MiniJson.parseObject(rawJson) ?: return Triple(null, ImportStatus.INVALID_JSON, emptyList())
-        if (BackupSchemaCodec.isUnsupportedFutureSchemaRoot(root)) return Triple(null, ImportStatus.UNSUPPORTED_FUTURE_SCHEMA, emptyList())
-        if (BackupSchemaCodec.decodeParsed(root, LauncherState()) == null) return Triple(null, ImportStatus.INVALID_JSON, emptyList())
-        return Triple(root, ImportStatus.APPLIED, BackupSchemaCodec.collectImportWarningsParsed(root))
+    private class ParsedBackupOnce(val root: Map<String, Any?>?, val defDecoded: LauncherState?, val err: ImportStatus, val warnings: List<String>) {
+        operator fun component1() = root; operator fun component2() = defDecoded; operator fun component3() = err; operator fun component4() = warnings
+    }
+
+    private fun parseAndValidateOnce(rawJson: String): ParsedBackupOnce {
+        val root = MiniJson.parseObject(rawJson) ?: return ParsedBackupOnce(null, null, ImportStatus.INVALID_JSON, emptyList())
+        if (BackupSchemaCodec.isUnsupportedFutureSchemaRoot(root)) return ParsedBackupOnce(null, null, ImportStatus.UNSUPPORTED_FUTURE_SCHEMA, emptyList())
+        val decoded = BackupSchemaCodec.decodeParsed(root, LauncherState()) ?: return ParsedBackupOnce(null, null, ImportStatus.INVALID_JSON, emptyList())
+        return ParsedBackupOnce(root, decoded, ImportStatus.APPLIED, BackupSchemaCodec.collectImportWarningsParsed(root))
     }
 
     private fun applyCandidateLocked(store: LauncherStore, warnings: List<String>, undoFile: File?, undoRoot: Path?, resolveTarget: (LauncherState) -> LauncherState?): ImportApplyResult {
+        val curBootId = bootIdProvider()
         val (code, before, after) = store.replaceStateIfChanged(
-            resolveCandidate = { cur -> resolveTarget(cur)?.let { BackupSchemaCodec.mergeRestoredState(it, cur) } },
-            beforeCommit = { cur -> undoFile == null || savePreImportUndoToFile(undoFile, cur, undoRoot) },
-            syncCommit = true
+            resolveCandidate = { cur -> resolveTarget(cur)?.let { BackupSchemaCodec.mergeRestoredState(it, cur, curBootId) } },
+            syncCommit = true,
+            stageBeforeCommit = if (undoFile != null) ({ cur -> stagePreImportUndoToFile(undoFile, cur, undoRoot) }) else null
         )
         return when (code) {
             1 -> ImportApplyResult(ImportStatus.APPLIED, before, after, warnings)
             0 -> ImportApplyResult(ImportStatus.NO_OP, before, after, warnings)
-            -2 -> ImportApplyResult(ImportStatus.UNDO_WRITE_FAILED, before, before)
+            -3 -> ImportApplyResult(ImportStatus.UNDO_WRITE_FAILED, before, before, commitFailed = true)
+            -2 -> ImportApplyResult(ImportStatus.UNDO_WRITE_FAILED, before, before, commitFailed = false)
             else -> ImportApplyResult(ImportStatus.INVALID_JSON, before, before)
         }
     }

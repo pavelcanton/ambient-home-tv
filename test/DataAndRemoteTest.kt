@@ -134,6 +134,13 @@ object DataAndRemoteTest {
                 "CC7-BUG-009" -> testCc7Bug009OpenAppInfoValidatesPackageAndInstalled()
                 "CC7-PERF-001" -> testCc7Perf001ScanResistantTileCacheAndStaleEpochRetainAll()
                 "CC7-SEC-010" -> testCc7Sec010WolDupBroadcastVpnFilterAndNetZeroParity()
+                "CC7P42_BUG_056" -> testCc7P42Bug056AppRepositoryRealVsVirtualWolPartialLoad()
+                "CC7P42_CONCURRENCY_004" -> testCc7P42Concurrency004SleepTimerUserWakeAbortsActiveFade()
+                "CC7P42_CONCURRENCY_009" -> testCc7P42Concurrency009SleepTimerAtomicFocusNoLeakRace()
+                "CC7P42_CONCURRENCY_023" -> testCc7P42Concurrency023SleepTimerLiveEmitStateNeverClobbersNewArm()
+                "CC7P42_BUG_018" -> testCc7P42Bug018SleepTriggerRestoreGuardsPostSleepWindow()
+                "CC7P42_BUG_019" -> testCc7P42Bug019SleepIoRejectionClearsBlackoutAndRoutesHdmiSleep()
+                "CC7P42_PROTO_018" -> testCc7P42Proto018WolRejectsSlash24ZeroAndBindsPhysicalLan()
                 else -> {
                     System.err.println("Unknown --only target: $only")
                     System.exit(2)
@@ -200,6 +207,13 @@ object DataAndRemoteTest {
         testCc7Bug009OpenAppInfoValidatesPackageAndInstalled()
         testCc7Perf001ScanResistantTileCacheAndStaleEpochRetainAll()
         testCc7Sec010WolDupBroadcastVpnFilterAndNetZeroParity()
+        testCc7P42Bug056AppRepositoryRealVsVirtualWolPartialLoad()
+        testCc7P42Concurrency004SleepTimerUserWakeAbortsActiveFade()
+        testCc7P42Concurrency009SleepTimerAtomicFocusNoLeakRace()
+        testCc7P42Concurrency023SleepTimerLiveEmitStateNeverClobbersNewArm()
+        testCc7P42Bug018SleepTriggerRestoreGuardsPostSleepWindow()
+        testCc7P42Bug019SleepIoRejectionClearsBlackoutAndRoutesHdmiSleep()
+        testCc7P42Proto018WolRejectsSlash24ZeroAndBindsPhysicalLan()
 
         println("DataAndRemoteTest: passed=$passed failed=$failed")
         if (failed > 0) System.exit(1)
@@ -1991,6 +2005,7 @@ object DataAndRemoteTest {
                     nowMs = 400_000L
                     SleepTimerController.armFromRemote(ctx, 1) // 460_000L
                     nowMs = 460_000L
+                    setField(SleepTimerController, "ioDispatcher", null) // async sleepIo so stallGate doesn't block caller
                     alarmFinisherM.invoke(SleepTimerController, ctx, {
                         anrFinishCount.incrementAndGet()
                         anrFinishLatch.countDown()
@@ -2002,6 +2017,7 @@ object DataAndRemoteTest {
                     checkEq("[CONCURRENCY-003] ANR guard + late HDMI completion finishes PendingResult strictly once", 1, anrFinishCount.get())
 
                     // 4. Defensive identity guard (L403 & L328): stale Alarm #1 cleanupTask / finishSleepLocked MUST NOT finish Alarm #2's PendingResult!
+                    setField(SleepTimerController, "ioDispatcher", { r: () -> Unit -> r() })
                     setField(SleepTimerController, "broadcastAnrGuardMs", 5_000L)
                     setField(SleepTimerController, "restoreDelayMs", 500L)
                     val capturedDelayed = CopyOnWriteArrayList<Runnable>()
@@ -2034,6 +2050,7 @@ object DataAndRemoteTest {
                     nowMs = 700_000L
                     SleepTimerController.armFromRemote(ctx, 1) // 760_000L
                     nowMs = 760_000L
+                    setField(SleepTimerController, "ioDispatcher", null) // async sleepIo so hdmi2Gate doesn't block caller
                     alarmFinisherM.invoke(SleepTimerController, ctx, { fin2Count.incrementAndGet(); fin2Latch.countDown(); Unit }, null)
                     check("[CONCURRENCY-003] Alarm #2 HDMI worker active", hdmi2Entered.await(3, TimeUnit.SECONDS))
                     checkEq("[CONCURRENCY-003] Alarm #1 finisher already completed once", 1, fin1Count.get())
@@ -4429,7 +4446,7 @@ object DataAndRemoteTest {
         }
     }
 
-    private class FakeAppInfoPm : PackageManager() {
+    private open class FakeAppInfoPm : PackageManager() {
         var queriedPkg: String? = null
         var installedPkgs: Set<String> = emptySet()
         override fun getApplicationInfo(packageName: String, flags: Int): android.content.pm.ApplicationInfo {
@@ -4535,6 +4552,7 @@ object DataAndRemoteTest {
     private class FakeAppInfoCtx : ContextWrapper(null) {
         lateinit var pm: PackageManager
         var startedCount: Int = 0
+        override fun getPackageName(): String = "com.will.ambienthome"
         override fun getPackageManager(): PackageManager = pm
         override fun startActivity(intent: android.content.Intent?) { startedCount++ }
     }
@@ -4703,6 +4721,486 @@ object DataAndRemoteTest {
         // Base LAN network-zero explicit broadcastIps also rejected aligned with CustomShortcuts.normalizeLanBroadcastIpOrNull
         for (baseZero in listOf("10.0.0.0", "172.16.0.0", "192.168.0.0", "169.254.0.0")) {
             checkEq("[SEC-010] parseAllowedIpv4Bytes rejects base LAN network-zero '$baseZero'", null, WolSender.parseAllowedIpv4Bytes(baseZero))
+        }
+    }
+
+    private interface PmQueryHook { fun query(intent: android.content.Intent, flags: Int): MutableList<ResolveInfo> }
+    private class HookableFakeAppInfoPm : FakeAppInfoPm() {
+        var queryHook: PmQueryHook? = null
+        override fun queryIntentActivities(intent: android.content.Intent, flags: Int): MutableList<ResolveInfo> =
+            queryHook?.query(intent, flags) ?: ArrayList()
+    }
+
+    private fun testCc7P42Bug056AppRepositoryRealVsVirtualWolPartialLoad() {
+        val lightField = AppRepository::class.java.declaredFields.firstOrNull { it.name == "lightAppCache" }?.apply { isAccessible = true }
+        lightField?.set(AppRepository, null)
+        AppRepository.clearTileCache()
+        try {
+            val hasRealM = AppRepository::class.java.declaredMethods.firstOrNull {
+                it.name == "hasRealApps" && it.parameterCount == 1
+            }?.apply { isAccessible = true }
+            check("[BUG-056] AppRepository exposes hasRealApps(entries)", hasRealM != null)
+            val wolOnly = listOf(AppEntry(
+                packageName = CustomShortcuts.WOL_PACKAGE,
+                className = CustomShortcuts.WOL_CLASS,
+                label = "Включить ПК",
+                isTvApp = true,
+                lastUpdateTime = 1L,
+                isVirtual = true
+            ))
+            val mixed = wolOnly + AppEntry(
+                packageName = "org.smarttube.stable",
+                className = ".MainActivity",
+                label = "SmartTube",
+                isTvApp = true,
+                lastUpdateTime = 2L,
+                isVirtual = false
+            )
+            if (hasRealM != null) {
+                checkEq("[BUG-056] hasRealApps([WolEntry]) == false", false, hasRealM.invoke(AppRepository, wolOnly))
+                checkEq("[BUG-056] hasRealApps([WolEntry, realApp]) == true", true, hasRealM.invoke(AppRepository, mixed))
+            }
+
+            // When BOTH Leanback & Standard PackageManager queries throw (queryComplete == false, 0 real apps),
+            // loadAllWithStatus MUST NOT return [WolEntry] to fool partial-load fallback!
+            val throwingPm = unsafeAlloc(HookableFakeAppInfoPm::class.java).apply {
+                queryHook = object : PmQueryHook {
+                    override fun query(intent: android.content.Intent, flags: Int): MutableList<ResolveInfo> {
+                        throw RuntimeException("PackageManager binder dead during cold boot")
+                    }
+                }
+            }
+            val failCtx = unsafeAlloc(FakeAppInfoCtx::class.java).apply { pm = throwingPm }
+            val wol = WolTarget("Gaming PC", "AA:BB:CC:DD:EE:FF", "192.168.50.255")
+            val (failedEntries, failedComplete) = AppRepository.loadAllWithStatus(failCtx, wol)
+            checkEq("[BUG-056] total PM failure returns queryComplete=false", false, failedComplete)
+            checkEq("[BUG-056] total PM failure with configured WOL returns emptyList (0 phantom WOL entries)",
+                true, failedEntries.isEmpty())
+
+            // Positive control: when PackageManager queries succeed (even with 0 installed 3rd-party apps, or >=1 real app), WOL shortcut IS included!
+            val healthyEmptyPm = unsafeAlloc(HookableFakeAppInfoPm::class.java).apply {
+                queryHook = object : PmQueryHook {
+                    override fun query(intent: android.content.Intent, flags: Int): MutableList<ResolveInfo> = ArrayList()
+                }
+            }
+            val okEntries = AppRepository.loadLightweightWith(wol) {
+                Triple(true, true, emptyList())
+            }
+            val okCtx = unsafeAlloc(FakeAppInfoCtx::class.java).apply { pm = healthyEmptyPm }
+            val (okFullEntries, okComplete) = AppRepository.loadAllWithStatus(okCtx, wol)
+            checkEq("[BUG-056] healthy PM query returns queryComplete=true", true, okComplete)
+            checkEq("[BUG-056] healthy PM query retains configured WOL virtual shortcut",
+                listOf(CustomShortcuts.WOL_PACKAGE), okFullEntries.map { it.packageName })
+            checkEq("[BUG-056] loadLightweightWith retains configured WOL virtual shortcut",
+                listOf(CustomShortcuts.WOL_PACKAGE), okEntries.map { it.packageName })
+        } finally {
+            lightField?.set(AppRepository, null)
+            AppRepository.clearTileCache()
+        }
+    }
+
+    private fun testCc7P42Concurrency004SleepTimerUserWakeAbortsActiveFade() {
+        val tmp = Files.createTempDirectory("cc7_conc004_").toFile()
+        val origClock = SleepTimerController.elapsedClockMs
+        val origIo = SleepTimerController.ioDispatcher
+        val origPost = SleepTimerController.postHook
+        val origPostDel = SleepTimerController.postDelayedHook
+        val origRem = SleepTimerController.removeCallbackHook
+        val origSched = SleepTimerController.alarmSchedulerHook
+        val origCancel = SleepTimerController.alarmCancellerHook
+        val origPrefs = SleepTimerController.prefsHook
+        val origBoot = SleepTimerController.bootIdHook
+        val origVolGet = SleepTimerController.audioVolGetter
+        val origVolSet = SleepTimerController.audioVolSetter
+        val origAbandon = SleepTimerController.audioFocusAbandoner
+        val origPause = SleepTimerController.sleepPauseDispatcher
+        val origHdmi = SleepTimerController.hdmiSleepDispatcher
+        try {
+            var nowMs = 100_000L
+            val delayedQueue = ArrayList<Runnable>()
+            val restoredVols = ArrayList<Int>()
+            val focusAbandoned = AtomicInteger(0)
+            val pauseCalls = AtomicInteger(0)
+            val blackoutCalls = AtomicInteger(0)
+            val hdmiCalls = AtomicInteger(0)
+            val emittedStates = ArrayList<SleepTimerState>()
+            val sp = R1MemPrefs()
+            val ctx = unsafeAlloc(TestSleepContext::class.java).init(tmp, sp)
+
+            SleepTimerController.elapsedClockMs = { nowMs }
+            SleepTimerController.ioDispatcher = { it() }
+            SleepTimerController.postHook = { r -> r.run(); true }
+            SleepTimerController.postDelayedHook = { r, _ -> delayedQueue.add(r); true }
+            SleepTimerController.removeCallbackHook = { r -> delayedQueue.remove(r) }
+            SleepTimerController.alarmSchedulerHook = { _, _, _ -> }
+            SleepTimerController.alarmCancellerHook = { }
+            SleepTimerController.prefsHook = { sp }
+            SleepTimerController.bootIdHook = { "boot-conc004" }
+            SleepTimerController.audioVolGetter = { 14 }
+            SleepTimerController.audioVolSetter = { _, v -> restoredVols.add(v) }
+            SleepTimerController.audioFocusAbandoner = { focusAbandoned.incrementAndGet() }
+            SleepTimerController.sleepPauseDispatcher = { pauseCalls.incrementAndGet(); true }
+            SleepTimerController.hdmiSleepDispatcher = { hdmiCalls.incrementAndGet(); true to "" }
+            SleepTimerController.attachListeners(
+                onState = { emittedStates.add(it) },
+                onBlackout = { blackoutCalls.incrementAndGet() }
+            )
+
+            // 1. During normal armed countdown (before fade starts), onUserWake MUST remain a no-op (false)!
+            SleepTimerController.startTimer(ctx, 15)
+            checkEq("[CONCURRENCY-004] onUserWake during normal armed countdown is false", false, SleepTimerController.onUserWake(ctx))
+            checkEq("[CONCURRENCY-004] timer remains active after wake during normal countdown", true, SleepTimerController.currentState().active)
+
+            // 2. Advance clock to deadline and fire alarm -> enters 5-step volume fade (step 1 of 5 queued in delayedQueue)!
+            val genField = SleepTimerController::class.java.getDeclaredField("triggerState").apply { isAccessible = true }
+            val ts = genField.get(SleepTimerController) as SleepTriggerState
+            val armedGen = ts.currentGeneration()
+            nowMs += 15L * 60_000L
+            delayedQueue.clear()
+            restoredVols.clear()
+            val finisherCalled = AtomicInteger(0)
+            val fireM = findMethod(SleepTimerController::class.java, "onAlarmFired", 3)
+                ?: SleepTimerController::class.java.declaredMethods.first {
+                    it.name.startsWith("onAlarmFired") && it.parameterCount == 3
+                }.apply { isAccessible = true }
+            fireM.invoke(SleepTimerController, ctx, null, armedGen)
+            check("[CONCURRENCY-004] fade step 1 lowered volume & queued step 2", delayedQueue.isNotEmpty() && restoredVols.isNotEmpty())
+
+            // Capture stale fade runnable BEFORE user wakes mid-fade
+            val staleFadeTasks = delayedQueue.toList()
+            restoredVols.clear()
+            val wokeMidFade = SleepTimerController.onUserWake(ctx)
+            checkEq("[CONCURRENCY-004] onUserWake mid-fade returns true", true, wokeMidFade)
+            checkEq("[CONCURRENCY-004] onUserWake mid-fade removed pendingFadeTask from queue", true, delayedQueue.isEmpty())
+            checkEq("[CONCURRENCY-004] onUserWake mid-fade immediately restored original volume=14", listOf(14), restoredVols)
+            check("[CONCURRENCY-004] onUserWake mid-fade abandoned focus",
+                focusAbandoned.get() >= 1)
+            checkEq("[CONCURRENCY-004] onUserWake mid-fade emitted inactive SleepTimerState", false, emittedStates.lastOrNull()?.active)
+
+            // Running any stale captured fade runnable MUST produce 0 pause, 0 blackout, and 0 HDMI SLEEP!
+            for (stale in staleFadeTasks) stale.run()
+            checkEq("[CONCURRENCY-004] 0 media pause calls after mid-fade wake", 0, pauseCalls.get())
+            checkEq("[CONCURRENCY-004] 0 blackout calls after mid-fade wake", 0, blackoutCalls.get())
+            checkEq("[CONCURRENCY-004] 0 HDMI SLEEP calls after mid-fade wake", 0, hdmiCalls.get())
+        } finally {
+            SleepTimerController.detachListeners()
+            SleepTimerController.elapsedClockMs = origClock
+            SleepTimerController.ioDispatcher = origIo
+            SleepTimerController.postHook = origPost
+            SleepTimerController.postDelayedHook = origPostDel
+            SleepTimerController.removeCallbackHook = origRem
+            SleepTimerController.alarmSchedulerHook = origSched
+            SleepTimerController.alarmCancellerHook = origCancel
+            SleepTimerController.prefsHook = origPrefs
+            SleepTimerController.bootIdHook = origBoot
+            SleepTimerController.audioVolGetter = origVolGet
+            SleepTimerController.audioVolSetter = origVolSet
+            SleepTimerController.audioFocusAbandoner = origAbandon
+            SleepTimerController.sleepPauseDispatcher = origPause
+            SleepTimerController.hdmiSleepDispatcher = origHdmi
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Concurrency009SleepTimerAtomicFocusNoLeakRace() {
+        val focusOpsField = SleepTimerController::class.java.declaredFields.firstOrNull {
+            it.name == "audioFocusOpsForTest"
+        }?.apply { isAccessible = true }
+        check("[CONCURRENCY-009] SleepTimerController exposes audioFocusOpsForTest adapter for atomic focus verification", focusOpsField != null)
+        if (focusOpsField == null) return
+
+        val tmp = Files.createTempDirectory("cc7_conc009_").toFile()
+        val origOps = focusOpsField.get(SleepTimerController)
+        val origClock = SleepTimerController.elapsedClockMs
+        val origIo = SleepTimerController.ioDispatcher
+        val origPost = SleepTimerController.postHook
+        val origPostDel = SleepTimerController.postDelayedHook
+        val origRem = SleepTimerController.removeCallbackHook
+        val origSched = SleepTimerController.alarmSchedulerHook
+        val origCancel = SleepTimerController.alarmCancellerHook
+        val origPrefs = SleepTimerController.prefsHook
+        val origBoot = SleepTimerController.bootIdHook
+        val origVolGet = SleepTimerController.audioVolGetter
+        val origVolSet = SleepTimerController.audioVolSetter
+        val origPause = SleepTimerController.sleepPauseDispatcher
+        val origHdmi = SleepTimerController.hdmiSleepDispatcher
+        try {
+            var nowMs = 50_000L
+            val sp = R1MemPrefs()
+            val ctx = unsafeAlloc(TestSleepContext::class.java).init(tmp, sp)
+            val requestedTokens = CopyOnWriteArrayList<Any>()
+            val abandonedTokens = CopyOnWriteArrayList<Any>()
+            val pauseAfterCancel = AtomicInteger(0)
+            val blackoutAfterCancel = AtomicInteger(0)
+            val canceledFlag = AtomicBoolean(false)
+
+            SleepTimerController.elapsedClockMs = { nowMs }
+            SleepTimerController.ioDispatcher = { it() }
+            SleepTimerController.postHook = { r -> r.run(); true }
+            SleepTimerController.postDelayedHook = { r, _ -> r.run(); true }
+            SleepTimerController.removeCallbackHook = { }
+            SleepTimerController.alarmSchedulerHook = { _, _, _ -> }
+            SleepTimerController.alarmCancellerHook = { }
+            SleepTimerController.prefsHook = { sp }
+            SleepTimerController.bootIdHook = { "boot-conc009" }
+            SleepTimerController.audioVolGetter = { 10 }
+            SleepTimerController.audioVolSetter = { _, _ -> }
+            SleepTimerController.hdmiSleepDispatcher = { true to "" }
+            SleepTimerController.sleepPauseDispatcher = {
+                if (canceledFlag.get()) pauseAfterCancel.incrementAndGet()
+                true
+            }
+            SleepTimerController.attachListeners(
+                onState = { },
+                onBlackout = { if (canceledFlag.get()) blackoutAfterCancel.incrementAndGet() }
+            )
+
+            // Inject deterministic interleaving: concurrent cancel() runs RIGHT WHILE requestFocus is in progress!
+            val pairOps: Pair<() -> Any, (Any) -> Unit> = Pair(
+                {
+                    val tok = Any()
+                    requestedTokens.add(tok)
+                    canceledFlag.set(true)
+                    val canceller = Thread { SleepTimerController.cancel(ctx) }.apply { isDaemon = true; start() }
+                    canceller.join(1_000L)
+                    tok
+                },
+                { tok: Any -> abandonedTokens.add(tok); Unit }
+            )
+            focusOpsField.set(SleepTimerController, pairOps)
+
+            val genField = SleepTimerController::class.java.getDeclaredField("triggerState").apply { isAccessible = true }
+            val ts = genField.get(SleepTimerController) as SleepTriggerState
+            val fireM = SleepTimerController::class.java.declaredMethods.first {
+                it.name.startsWith("onAlarmFired") && it.parameterCount == 3
+            }.apply { isAccessible = true }
+
+            repeat(16) {
+                canceledFlag.set(false)
+                SleepTimerController.startTimer(ctx, 5)
+                val gen = ts.currentGeneration()
+                nowMs += 5L * 60_000L
+                fireM.invoke(SleepTimerController, ctx, null, gen)
+            }
+
+            checkEq("[CONCURRENCY-009] requested 16 focus tokens across 16 race cycles", 16, requestedTokens.size)
+            check("[CONCURRENCY-009] EVERY requested focus token was abandoned (0 focus leaks: req=${requestedTokens.size} ab=${abandonedTokens.size})",
+                abandonedTokens.containsAll(requestedTokens))
+            checkEq("[CONCURRENCY-009] 0 post-cancel media pause calls", 0, pauseAfterCancel.get())
+            checkEq("[CONCURRENCY-009] 0 post-cancel blackout calls", 0, blackoutAfterCancel.get())
+        } finally {
+            focusOpsField.set(SleepTimerController, origOps)
+            SleepTimerController.detachListeners()
+            SleepTimerController.elapsedClockMs = origClock
+            SleepTimerController.ioDispatcher = origIo
+            SleepTimerController.postHook = origPost
+            SleepTimerController.postDelayedHook = origPostDel
+            SleepTimerController.removeCallbackHook = origRem
+            SleepTimerController.alarmSchedulerHook = origSched
+            SleepTimerController.alarmCancellerHook = origCancel
+            SleepTimerController.prefsHook = origPrefs
+            SleepTimerController.bootIdHook = origBoot
+            SleepTimerController.audioVolGetter = origVolGet
+            SleepTimerController.audioVolSetter = origVolSet
+            SleepTimerController.sleepPauseDispatcher = origPause
+            SleepTimerController.hdmiSleepDispatcher = origHdmi
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Concurrency023SleepTimerLiveEmitStateNeverClobbersNewArm() {
+        val tmp = Files.createTempDirectory("cc7_conc023_").toFile()
+        val origClock = SleepTimerController.elapsedClockMs
+        val origIo = SleepTimerController.ioDispatcher
+        val origPost = SleepTimerController.postHook
+        val origPostDel = SleepTimerController.postDelayedHook
+        val origRem = SleepTimerController.removeCallbackHook
+        val origSched = SleepTimerController.alarmSchedulerHook
+        val origCancel = SleepTimerController.alarmCancellerHook
+        val origPrefs = SleepTimerController.prefsHook
+        val origBoot = SleepTimerController.bootIdHook
+        try {
+            val nowMs = 200_000L
+            val sp = R1MemPrefs()
+            val ctx = unsafeAlloc(TestSleepContext::class.java).init(tmp, sp)
+            val mainQueue = ArrayList<Runnable>()
+            val emitted = ArrayList<SleepTimerState>()
+
+            SleepTimerController.elapsedClockMs = { nowMs }
+            SleepTimerController.ioDispatcher = { it() }
+            SleepTimerController.postHook = { r -> mainQueue.add(r); true }
+            SleepTimerController.postDelayedHook = { _, _ -> true }
+            SleepTimerController.removeCallbackHook = { }
+            SleepTimerController.alarmSchedulerHook = { _, _, _ -> }
+            SleepTimerController.alarmCancellerHook = { }
+            SleepTimerController.prefsHook = { sp }
+            SleepTimerController.bootIdHook = { "boot-conc023" }
+            SleepTimerController.attachListeners(onState = { emitted.add(it) }, onBlackout = { })
+
+            // 1. Worker thread calls cancel(ctx), queueing an emitState Runnable into mainQueue BEFORE main looper drains it
+            SleepTimerController.cancel(ctx)
+            check("[CONCURRENCY-023] cancel() queued emitState Runnable", mainQueue.isNotEmpty())
+            val delayedCancelEmit = mainQueue.removeAt(0)
+
+            // 2. Main thread immediately arms a new 30-minute timer (emitting active=true)
+            SleepTimerController.startTimer(ctx, 30)
+            while (mainQueue.isNotEmpty()) mainQueue.removeAt(0).run()
+            checkEq("[CONCURRENCY-023] newly armed timer emitted active=true", true, emitted.lastOrNull()?.active)
+
+            // 3. Now main looper runs the delayed emitState Runnable from the earlier cancel() -> MUST NOT regress UI to active=false!
+            delayedCancelEmit.run()
+            checkEq("[CONCURRENCY-023] delayed emitState Runnable evaluates live currentState() and stays active=true",
+                true, emitted.lastOrNull()?.active)
+
+            // 4. Positive control: genuine cancel() with no subsequent arm emits active=false
+            SleepTimerController.cancel(ctx)
+            while (mainQueue.isNotEmpty()) mainQueue.removeAt(0).run()
+            checkEq("[CONCURRENCY-023] genuine final cancel emits active=false", false, emitted.lastOrNull()?.active)
+        } finally {
+            SleepTimerController.detachListeners()
+            SleepTimerController.elapsedClockMs = origClock
+            SleepTimerController.ioDispatcher = origIo
+            SleepTimerController.postHook = origPost
+            SleepTimerController.postDelayedHook = origPostDel
+            SleepTimerController.removeCallbackHook = origRem
+            SleepTimerController.alarmSchedulerHook = origSched
+            SleepTimerController.alarmCancellerHook = origCancel
+            SleepTimerController.prefsHook = origPrefs
+            SleepTimerController.bootIdHook = origBoot
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Bug018SleepTriggerRestoreGuardsPostSleepWindow() {
+        // 1. Direct state-machine test: restore() MUST return -1L when postSleepActive == true!
+        val ts = SleepTriggerState()
+        val (armGen, _) = ts.arm(50_000L)
+        val fadeGen = ts.tryBeginSleep(armGen, 50_000L)
+        check("[BUG-018] entered fadeGen > 0", fadeGen > 0L)
+        ts.recordOriginalVolume(fadeGen, 12)
+        checkEq("[BUG-018] completeFade transitions to postSleepActive=true", true, ts.completeFade(fadeGen))
+        val restoreRes = ts.restore(99_000L, 1L)
+        checkEq("[BUG-018] restore() during postSleepActive returns -1L", -1L, restoreRes)
+        checkEq("[BUG-018] generation preserved for pendingRestoreTask", fadeGen, ts.currentGeneration())
+        checkEq("[BUG-018] savedVolume=12 preserved for pendingRestoreTask", 12, ts.consumeSavedVolume(fadeGen))
+
+        // 2. Once finishPostSleep completes, legitimate process-restart restore() succeeds!
+        ts.finishPostSleep(fadeGen)
+        val okRestoreGen = ts.restore(120_000L, fadeGen + 1L)
+        check("[BUG-018] restore() succeeds after finishPostSleep", okRestoreGen > 0L)
+    }
+
+    private fun testCc7P42Bug019SleepIoRejectionClearsBlackoutAndRoutesHdmiSleep() {
+        val tmp = Files.createTempDirectory("cc7_bug019_").toFile()
+        val origIo = SleepTimerController.ioDispatcher
+        val origClock = SleepTimerController.elapsedClockMs
+        val origPost = SleepTimerController.postHook
+        val origPostDel = SleepTimerController.postDelayedHook
+        val origRem = SleepTimerController.removeCallbackHook
+        val origSched = SleepTimerController.alarmSchedulerHook
+        val origCancel = SleepTimerController.alarmCancellerHook
+        val origPrefs = SleepTimerController.prefsHook
+        val origBoot = SleepTimerController.bootIdHook
+        try {
+            val nowMs = 300_000L
+            val sp = R1MemPrefs()
+            val ctx = unsafeAlloc(TestSleepContext::class.java).init(tmp, sp)
+            SleepTimerController.elapsedClockMs = { nowMs }
+            SleepTimerController.postHook = { r -> r.run(); true }
+            SleepTimerController.postDelayedHook = { _, _ -> true }
+            SleepTimerController.removeCallbackHook = { }
+            SleepTimerController.alarmSchedulerHook = { _, _, _ -> }
+            SleepTimerController.alarmCancellerHook = { }
+            SleepTimerController.prefsHook = { sp }
+            SleepTimerController.bootIdHook = { "boot-bug019" }
+
+            // Seed a stale deadline in SharedPreferences, then reject sleepIo on startTimer -> stale deadline MUST NOT survive!
+            sp.edit().putLong("deadline_ms", 111_111L).putString("boot_id", "boot-bug019").putLong("gen", 1L).commit()
+            SleepTimerController.ioDispatcher = { throw java.util.concurrent.RejectedExecutionException("sleepIo queue full") }
+
+            SleepTimerController.startTimer(ctx, 20)
+            check("[BUG-019] rejected sleepIo in armTimerLocked does NOT leave stale 111_111L deadline in SharedPreferences",
+                sp.getLong("deadline_ms", -1L) != 111_111L)
+
+            // (a) launchBlackoutHome when sleepIo rejects MUST clear bridgeBlackoutGen immediately!
+            val tsField = SleepTimerController::class.java.getDeclaredField("triggerState").apply { isAccessible = true }
+            val ts = tsField.get(SleepTimerController) as SleepTriggerState
+            val bridgeGenF = SleepTimerController::class.java.getDeclaredField("bridgeBlackoutGen").apply { isAccessible = true }
+            val curGen = ts.currentGeneration()
+            val launchM = SleepTimerController::class.java.getDeclaredMethod("launchBlackoutHome", Context::class.java, Long::class.javaPrimitiveType).apply { isAccessible = true }
+            launchM.invoke(SleepTimerController, ctx, curGen)
+            checkEq("[BUG-019] rejected sleepIo in launchBlackoutHome clears bridgeBlackoutGen to -1L", -1L, bridgeGenF.getLong(SleepTimerController))
+
+            // (c) dispatchHdmiSleepAsync routes through runSleepIo (honors ioDispatcher hook without bypassing to sleepIo, & returns false on rejection)!
+            val dispAsyncM = SleepTimerController::class.java.declaredMethods.first {
+                it.name.startsWith("dispatchHdmiSleepAsync")
+            }.apply { isAccessible = true }
+            val asyncSubmitted = dispAsyncM.invoke(SleepTimerController, ctx, curGen, { }) as Boolean
+            checkEq("[BUG-019] dispatchHdmiSleepAsync honors rejecting ioDispatcher and returns false", false, asyncSubmitted)
+
+            val capturedTasks = CopyOnWriteArrayList<() -> Unit>()
+            val hdmiCalls = AtomicInteger(0)
+            val origHdmi = SleepTimerController.hdmiSleepDispatcher
+            try {
+                SleepTimerController.ioDispatcher = { task -> capturedTasks.add(task) }
+                SleepTimerController.hdmiSleepDispatcher = { _ -> hdmiCalls.incrementAndGet(); true to "" }
+                val armedGen = ts.arm(50_000L).first
+                val queuedOk = dispAsyncM.invoke(SleepTimerController, ctx, armedGen, { }) as Boolean
+                Thread.sleep(60L)
+                checkEq("[BUG-019] dispatchHdmiSleepAsync queues real worker into ioDispatcher", 1, if (queuedOk) capturedTasks.size else -1)
+                checkEq("[BUG-019] dispatchHdmiSleepAsync does NOT bypass ioDispatcher to background sleepIo before drain", 0, hdmiCalls.get())
+                capturedTasks.firstOrNull()?.invoke()
+                checkEq("[BUG-019] draining captured ioDispatcher task runs HDMI-off worker", 1, hdmiCalls.get())
+            } finally {
+                SleepTimerController.hdmiSleepDispatcher = origHdmi
+            }
+        } finally {
+            SleepTimerController.ioDispatcher = origIo
+            SleepTimerController.cancel(unsafeAlloc(TestSleepContext::class.java).init(tmp, R1MemPrefs()))
+            SleepTimerController.elapsedClockMs = origClock
+            SleepTimerController.postHook = origPost
+            SleepTimerController.postDelayedHook = origPostDel
+            SleepTimerController.removeCallbackHook = origRem
+            SleepTimerController.alarmSchedulerHook = origSched
+            SleepTimerController.alarmCancellerHook = origCancel
+            SleepTimerController.prefsHook = origPrefs
+            SleepTimerController.bootIdHook = origBoot
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Proto018WolRejectsSlash24ZeroAndBindsPhysicalLan() {
+        // 1. Both CustomShortcuts and WolSender reject private/link-local /24 network-zero (.0) addresses!
+        for (slash24Zero in listOf("192.168.50.0", "10.0.5.0", "172.16.5.0", "169.254.5.0")) {
+            checkEq("[PROTO-018] CustomShortcuts.normalizeLanBroadcastIpOrNull rejects '$slash24Zero'",
+                null, CustomShortcuts.normalizeLanBroadcastIpOrNull(slash24Zero))
+            checkEq("[PROTO-018] WolSender.parseAllowedIpv4Bytes rejects '$slash24Zero'",
+                null, WolSender.parseAllowedIpv4Bytes(slash24Zero))
+            checkEq("[PROTO-018] WolSender.send rejects explicit '$slash24Zero'",
+                false, WolSender.send(WolTarget("PC", "AA:BB:CC:DD:EE:FF", slash24Zero), "192.168.50.10", 9).success)
+        }
+        // Valid LAN broadcasts remain accepted
+        for (validBcast in listOf("255.255.255.255", "192.168.50.255", "10.0.5.255", "172.16.5.255")) {
+            checkEq("[PROTO-018] CustomShortcuts accepts '$validBcast'", validBcast, CustomShortcuts.normalizeLanBroadcastIpOrNull(validBcast))
+            check("[PROTO-018] WolSender accepts '$validBcast'", WolSender.parseAllowedIpv4Bytes(validBcast) != null)
+        }
+
+        // 2. Per-interface local bind address selection excludes VPN interfaces (tun0/wg0) and selects eligible physical LAN IPv4!
+        val selectBindM = WolSender::class.java.declaredMethods.firstOrNull {
+            it.name.startsWith("collectEligibleLanLocalAddresses") && it.parameterCount == 1
+        }?.apply { isAccessible = true }
+        check("[PROTO-018] WolSender exposes collectEligibleLanLocalAddresses(probes)", selectBindM != null)
+        if (selectBindM != null) {
+            val probes = listOf<() -> Pair<Boolean, List<ByteArray?>>>(
+                { WolSender.isEligibleLanBroadcastInterface("tun0", isUp = true, isLoopback = false, isPointToPoint = true) to listOf(byteArrayOf(10, 8, 0, 2)) },
+                { WolSender.isEligibleLanBroadcastInterface("wg0", isUp = true, isLoopback = false, isPointToPoint = false) to listOf(byteArrayOf(10, 66, 0, 2)) },
+                { WolSender.isEligibleLanBroadcastInterface("wlan0", isUp = true, isLoopback = false, isPointToPoint = false) to listOf(byteArrayOf(192.toByte(), 168.toByte(), 50, 42)) },
+                { WolSender.isEligibleLanBroadcastInterface("eth0", isUp = false, isLoopback = false, isPointToPoint = false) to listOf(byteArrayOf(192.toByte(), 168.toByte(), 50, 99)) }
+            )
+            @Suppress("UNCHECKED_CAST")
+            val selected = selectBindM.invoke(WolSender, probes) as List<InetAddress>
+            checkEq("[PROTO-018] selects only active physical wlan0 192.168.50.42 (excludes tun0/wg0/down eth0)",
+                listOf("192.168.50.42"), selected.map { it.hostAddress })
         }
     }
 }

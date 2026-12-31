@@ -20,12 +20,14 @@ import com.will.ambienthome.model.AppearanceState
 import com.will.ambienthome.model.AppsLayoutState
 import com.will.ambienthome.model.BootAutoLaunch
 import com.will.ambienthome.model.BootAutoLaunchConfig
+import com.will.ambienthome.model.CustomShortcuts
 import com.will.ambienthome.model.DiagnosticsSnapshot
 import com.will.ambienthome.model.FeatureState
 import com.will.ambienthome.model.HomeMode
 import com.will.ambienthome.model.LauncherState
 import com.will.ambienthome.model.NightConfig
 import com.will.ambienthome.model.NightMode
+import com.will.ambienthome.model.NightSchedule
 import com.will.ambienthome.model.NowPlayingState
 import com.will.ambienthome.model.RemoteEvent
 import com.will.ambienthome.model.SleepTimerState
@@ -59,7 +61,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Жёсткий standalone JVM-набор тестов политик жизненного цикла модуля app (Ambient Home 3.2.1):
+ * Жёсткий standalone JVM-набор тестов политик жизненного цикла модуля app (Ambient Home 3.2.2):
  * 8 групп (T1..T8), 0 зависимостей от R / ui.* / Robolectric, независимые оракулы и стресс-тесты.
  */
 object AppLifecycleHardTest {
@@ -90,7 +92,12 @@ object AppLifecycleHardTest {
     }
 
     private fun printTestFileSha256(fileName: String) {
-        val f = listOf(File("test/$fileName"), File("launcher/test/$fileName")).firstOrNull { it.isFile } ?: return
+        val repoRoot = System.getProperty("ambient.repo.root")?.takeIf { it.isNotBlank() }?.let { File(it) }
+        val cands = buildList {
+            if (repoRoot != null) { add(File(repoRoot, "launcher/test/$fileName")); add(File(repoRoot, "test/$fileName")) }
+            add(File("test/$fileName")); add(File("launcher/test/$fileName"))
+        }
+        val f = cands.firstOrNull { it.isFile } ?: return
         val dig = MessageDigest.getInstance("SHA-256").digest(f.readBytes())
         println("TEST_FILE=$fileName TEST_FILE_SHA256=${dig.joinToString("") { "%02x".format(it) }}")
     }
@@ -101,16 +108,45 @@ object AppLifecycleHardTest {
         val only = args.firstOrNull { it.startsWith("--only=") }?.removePrefix("--only=")
         if (only != null) {
             when (only) {
-                "BUG-056" -> runGroup("BUG-056 SleepWarning Ambient Idle Re-arm") { testBug056SleepWarningReArmsAmbientIdle() }
+                "BUG-056", "BUG-056_lane2" -> {
+                    runGroup("BUG-056 SleepWarning Ambient Idle Re-arm") { testBug056SleepWarningReArmsAmbientIdle() }
+                    runGroup("Stage2B BUG-056 Virtual WOL Partial-Load Guard") { testStage2bBug056VirtualWolPartialLoad(requireAppShell = true) }
+                }
                 "SEC-021" -> runGroup("SEC-021 ArmedBlackout Disarm & AudioBlackout Spoof") { testSec021ArmedBlackoutDisarmAndAudioBlackoutSpoof() }
                 "BUG-014" -> runGroup("BUG-014 WOL Unicode & Multicast Consistency") { testBug014WolUnicodeAndMulticastConsistency() }
                 "BUG-055" -> runGroup("BUG-055 BackupImport Ordered & Safe Outcome") { testBug055BackupImportOrderedAndSafeOutcome() }
-                "CONCURRENCY-006" -> runGroup("CONCURRENCY-006 ColdBoot Tokenized Tracker") { testConcurrency006ColdBootTokenizedTracker() }
+                "CONCURRENCY-006" -> {
+                    runGroup("CONCURRENCY-006 ColdBoot Tokenized Tracker") { testConcurrency006ColdBootTokenizedTracker() }
+                    runGroup("Stage2B CONCURRENCY-006 Backup Main-Thread Marshal") { testStage2bConcurrency006BackupMainThreadMarshal(requireAppShell = true) }
+                }
                 "CONCURRENCY-020" -> runGroup("CONCURRENCY-020 LanWebRemoteService Rapid Restart Race") { testConcurrency020And021LanWebRemoteServiceRaces(onlyRapidRestart = true) }
                 "CONCURRENCY-021" -> runGroup("CONCURRENCY-021 LanWebRemoteService Destroy & Pool Leak Races") { testConcurrency020And021LanWebRemoteServiceRaces(onlyRapidRestart = false) }
-                "BUG-021" -> runGroup("BUG-021 Validated Online Recovery & Cold Start") { test42eBug021OnlineRecoveryGate(requireAppShell = true) }
-                "BUG-022" -> runGroup("BUG-022 onNewIntent Preserves prevState Diff") { test42eBug022OnNewIntentPreservesState(requireAppShell = true) }
-                "BUG-023" -> runGroup("BUG-023 Time/TZ/Date Broadcast Observers") { test42eBug023TimeBroadcastObservers(requireAppShell = true) }
+                "BUG-021" -> {
+                    runGroup("BUG-021 Validated Online Recovery & Cold Start") { test42eBug021OnlineRecoveryGate(requireAppShell = true) }
+                    runGroup("Stage2B BUG-021 Pause Clears Stale Blackout") { testStage2bBug021PauseClearsStaleBlackout(requireAppShell = true) }
+                }
+                "BUG-022" -> {
+                    runGroup("BUG-022 onNewIntent Preserves prevState Diff") { test42eBug022OnNewIntentPreservesState(requireAppShell = true) }
+                    runGroup("Stage2B BUG-022 Attach Sleep Listeners Before features.onResume") { testStage2bBug022AttachSleepBeforeFeaturesResume(requireAppShell = true) }
+                }
+                "BUG-023" -> {
+                    runGroup("BUG-023 Time/TZ/Date Broadcast Observers") { test42eBug023TimeBroadcastObservers(requireAppShell = true) }
+                    runGroup("Stage2B BUG-023 Settings Return SkipRefresh Probe & SAF Mark") { testStage2bBug023SettingsReturnSkipRefreshStillProbes(requireAppShell = true) }
+                }
+                "CONCURRENCY-024" -> runGroup("Stage2B CONCURRENCY-024 SAF CancellationSignal & Timeout Guard") { testStage2bConcurrency024SafTimeoutSignalAndPoolResilience(requireAppShell = true) }
+                "CONCURRENCY-027" -> runGroup("Stage2B CONCURRENCY-027 SAF Separate Wait Pool & Destroy Guard") { testStage2bConcurrency027SafSeparateWaitPoolAndDestroyedGuard(requireAppShell = true) }
+                "CONCURRENCY-033" -> runGroup("Stage2B CONCURRENCY-033 Notif Perm Defers ColdBoot & Pause Clears Banner") { testStage2bConcurrency033NotifPermDefersColdBootAndPauseClearsBanner(requireAppShell = true) }
+                "CONCURRENCY-036" -> runGroup("Stage2B CONCURRENCY-036 Weather In-Flight Coalescing") { testStage2bConcurrency036WeatherInFlightCoalescing(requireAppShell = true) }
+                "CONCURRENCY-004", "CONCURRENCY-004_lane2" -> runGroup("Stage2B CONCURRENCY-004 Wake During Active Fade") { testStage2bConcurrency004WakeAbortsActiveSleepFade(requireAppShell = true) }
+                "BUG-060", "BUG-060_lane2" -> runGroup("Stage2B BUG-060 WebRemote hdmi_wake Exits Blackout") { testStage2bBug060HdmiWakeExitsAmbientBlackout(requireAppShell = true) }
+                "BUG-059" -> runGroup("Stage2B BUG-059 Media Keys Wake Sleep Blackout & Preserve Audio Blackout") { testStage2bBug059MediaKeysWakeSleepBlackoutPreserveAudioBlackoutAndReorder(requireAppShell = true) }
+                "CONCURRENCY-026" -> runGroup("Stage2B CONCURRENCY-026 Graceful localIo.shutdown & STATE_CHANGED") { testStage2bConcurrency026GracefulShutdownAndBackupNotify(requireAppShell = true) }
+                "BUG-004", "BUG-004_lane2" -> runGroup("Stage2B BUG-004 Backup Import & Rollback Stamp BootId") { testStage2bBug004BackupImportAndRollbackStampBootId(requireAppShell = true) }
+                "UX-QW-03", "UX-QW-03_lane2" -> runGroup("Stage2B UX-QW-03 Backup Diff Preview, Rollback Summary & Corrupt Toast") { testStage2bUxQw03BackupDiffPreviewRollbackSummaryAndCorruptToast(requireAppShell = true) }
+                "UX-QW-04", "UX-QW-04_lane2" -> runGroup("Stage2B UX-QW-04 Russian Backup Labels & Service Error Hints") { testStage2bUxQw04LocalizedWarningsSectionsAndServiceHints(requireAppShell = true) }
+                "UX-QW-05" -> runGroup("Stage2B UX-QW-05 Obsidian Glass Settings Layout, Chevrons & Footer") { testStage2bUxQw05SettingsObsidianGlassLayoutChevronsAndFooter(requireAppShell = true) }
+                "FEAT-QW-02", "FEAT-QW-02_lane2" -> runGroup("Stage2B FEAT-QW-02 Presets, NightDim, Picker, DailyRefresh & AudioBlackout") { testStage2bFeatQw02PresetsNightDimWallpaperPickerRefreshDailyAndAudioBlackout(requireAppShell = true) }
+                "FEAT-QW-04", "FEAT-QW-04_lane2" -> runGroup("Stage2B FEAT-QW-04 Auto-Night Solar Schedule From Weather") { testStage2bFeatQw04AutoNightSunScheduleFromWeather(requireAppShell = true) }
                 "BUG-024" -> runGroup("BUG-024 Stale Weather Cache Backoff & Recovery") { test42eBug024WeatherStaleCacheRecovery(requireAppShell = true) }
                 "CONCURRENCY-006-42E" -> runGroup("CONCURRENCY-006 ColdBoot Coordinator Live Races") { test42eConcurrency006ColdBootCoordinator(requireAppShell = true) }
                 "PERF-003" -> runGroup("PERF-003 Off-Main Dialog Probes & PIN Generation") { test42ePerf003OffMainDialogProbes(requireAppShell = true) }
@@ -218,6 +254,25 @@ object AppLifecycleHardTest {
         runGroup("CC7 CONCURRENCY-013 Backup Fallback Atomic NO_OP") { testCc7Concurrency013BackupFallbackAtomicCanonicalNoOp(reqShell) }
         runGroup("CC7 UX-001 SAF Fallback, Name, Timeout & Log.w") { testCc7Ux001SafFallbackDisplayNameTimeoutLoggingAndDeadOptIn(reqShell) }
         runGroup("CC7 TEST-004 M13 15 Uncovered Paths") { testCc7Test004M13All15UncoveredPathsCoverage(reqShell) }
+        runGroup("Stage2B BUG-021 Pause Clears Stale Blackout") { testStage2bBug021PauseClearsStaleBlackout(reqShell) }
+        runGroup("Stage2B BUG-022 Attach Sleep Listeners Before features.onResume") { testStage2bBug022AttachSleepBeforeFeaturesResume(reqShell) }
+        runGroup("Stage2B BUG-023 Settings Return SkipRefresh Probe & SAF Mark") { testStage2bBug023SettingsReturnSkipRefreshStillProbes(reqShell) }
+        runGroup("Stage2B BUG-056 Virtual WOL Partial-Load Guard") { testStage2bBug056VirtualWolPartialLoad(reqShell) }
+        runGroup("Stage2B CONCURRENCY-024 SAF CancellationSignal & Timeout Guard") { testStage2bConcurrency024SafTimeoutSignalAndPoolResilience(reqShell) }
+        runGroup("Stage2B CONCURRENCY-027 SAF Separate Wait Pool & Destroy Guard") { testStage2bConcurrency027SafSeparateWaitPoolAndDestroyedGuard(reqShell) }
+        runGroup("Stage2B CONCURRENCY-033 Notif Perm Defers ColdBoot & Pause Clears Banner") { testStage2bConcurrency033NotifPermDefersColdBootAndPauseClearsBanner(reqShell) }
+        runGroup("Stage2B CONCURRENCY-036 Weather In-Flight Coalescing") { testStage2bConcurrency036WeatherInFlightCoalescing(reqShell) }
+        runGroup("Stage2B CONCURRENCY-004 Wake During Active Fade") { testStage2bConcurrency004WakeAbortsActiveSleepFade(reqShell) }
+        runGroup("Stage2B BUG-060 WebRemote hdmi_wake Exits Blackout") { testStage2bBug060HdmiWakeExitsAmbientBlackout(reqShell) }
+        runGroup("Stage2B BUG-059 Media Keys Wake Sleep Blackout & Preserve Audio Blackout") { testStage2bBug059MediaKeysWakeSleepBlackoutPreserveAudioBlackoutAndReorder(reqShell) }
+        runGroup("Stage2B CONCURRENCY-006 Backup Main-Thread Marshal") { testStage2bConcurrency006BackupMainThreadMarshal(reqShell) }
+        runGroup("Stage2B CONCURRENCY-026 Graceful localIo.shutdown & STATE_CHANGED") { testStage2bConcurrency026GracefulShutdownAndBackupNotify(reqShell) }
+        runGroup("Stage2B BUG-004 Backup Import & Rollback Stamp BootId") { testStage2bBug004BackupImportAndRollbackStampBootId(reqShell) }
+        runGroup("Stage2B UX-QW-03 Backup Diff Preview, Rollback Summary & Corrupt Toast") { testStage2bUxQw03BackupDiffPreviewRollbackSummaryAndCorruptToast(reqShell) }
+        runGroup("Stage2B UX-QW-04 Russian Backup Labels & Service Error Hints") { testStage2bUxQw04LocalizedWarningsSectionsAndServiceHints(reqShell) }
+        runGroup("Stage2B UX-QW-05 Obsidian Glass Settings Layout, Chevrons & Footer") { testStage2bUxQw05SettingsObsidianGlassLayoutChevronsAndFooter(reqShell) }
+        runGroup("Stage2B FEAT-QW-02 Presets, NightDim, Picker, DailyRefresh & AudioBlackout") { testStage2bFeatQw02PresetsNightDimWallpaperPickerRefreshDailyAndAudioBlackout(reqShell) }
+        runGroup("Stage2B FEAT-QW-04 Auto-Night Solar Schedule From Weather") { testStage2bFeatQw04AutoNightSunScheduleFromWeather(reqShell) }
 
         println("AppLifecycleHardTest: total_passed=$passed total_failed=$failed")
         if (failed > 0) System.exit(1)
@@ -1590,6 +1645,7 @@ object AppLifecycleHardTest {
         private var sp: SharedPreferences = SvcMemPrefs()
         fun init(filesDir: File, prefs: SharedPreferences = SvcMemPrefs()): SvcTestContext { fDir = filesDir; sp = prefs; return this }
         override fun getFilesDir(): File = fDir!!
+        override fun getExternalFilesDir(type: String?): File? = fDir
         override fun getPackageName(): String = "com.will.ambienthome"
         override fun getApplicationContext(): Context = this
         override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = sp
@@ -1885,8 +1941,14 @@ object AppLifecycleHardTest {
     }
 
     private fun launcherRootDir42e(): File {
+        val explicitLauncher = System.getProperty("ambient.launcher.root")?.takeIf { it.isNotBlank() }?.let { File(it) }
+        val repoRoot = System.getProperty("ambient.repo.root")?.takeIf { it.isNotBlank() }?.let { File(it) }
         val cwd = File(".").canonicalFile
-        val cands = listOf(cwd, File(cwd, "launcher"), cwd.parentFile ?: cwd, File(cwd.parentFile ?: cwd, "launcher"))
+        val cands = buildList {
+            if (explicitLauncher != null) add(explicitLauncher)
+            if (repoRoot != null) { add(File(repoRoot, "launcher")); add(repoRoot) }
+            add(cwd); add(File(cwd, "launcher")); add(cwd.parentFile ?: cwd); add(File(cwd.parentFile ?: cwd, "launcher"))
+        }
         return cands.first { File(it, "src/com/will/ambienthome/MainActivity.kt").isFile }
     }
 
@@ -1903,7 +1965,7 @@ object AppLifecycleHardTest {
     private fun buildFeatureCallbacksProxy(
         coordCls: Class<*>,
         stateRef: AtomicReference<LauncherState>,
-        statusRef: AtomicReference<SystemStatus> = AtomicReference(SystemStatus(wifiConnected = true, ip = "192.168.1.50", ssid = "Home5G")),
+        statusRef: AtomicReference<SystemStatus> = AtomicReference(SystemStatus(wifiConnected = true, ip = "192.168.50.50", ssid = "Home5G")),
         nightRef: AtomicBoolean = AtomicBoolean(false),
         blackoutRef: AtomicBoolean = AtomicBoolean(false),
         onlineNeededCount: AtomicInteger = AtomicInteger(0),
@@ -1967,7 +2029,7 @@ object AppLifecycleHardTest {
         stateRef: AtomicReference<LauncherState>,
         resumedRef: AtomicBoolean = AtomicBoolean(true),
         dialogGate: GenerationGate = GenerationGate(),
-        ipRef: AtomicReference<String> = AtomicReference("192.168.1.50"),
+        ipRef: AtomicReference<String> = AtomicReference("192.168.50.50"),
         ssidRef: AtomicReference<String> = AtomicReference("Home5G"),
         stateChangedLog: CopyOnWriteArrayList<LauncherState> = CopyOnWriteArrayList(),
         backupImportedLog: CopyOnWriteArrayList<LauncherState> = CopyOnWriteArrayList(),
@@ -2507,7 +2569,7 @@ object AppLifecycleHardTest {
                 findMethod42e(coordCls, "onWebRemoteStatus", 1)!!.invoke(coord, LanWebRemoteService.ServerStatus(false, 8765, "Порт :8765 занят"))
                 checkEq("[UX-005] MainFeatureCoordinator refreshes open dialog with bind error", "Порт :8765 занят", rebindErr1.get())
                 check("[UX-005] FeatureDialogs hides QR when startError non-empty",
-                    FeatureDialogs.buildWebRemoteQrPayload(true, "http://192.168.1.50:8765", "Порт :8765 занят", "654321") == null)
+                    FeatureDialogs.buildWebRemoteQrPayload(true, "http://192.168.50.50:8765", "Порт :8765 занят", "654321") == null)
                 check("[UX-005] error toast emitted", toasts1.any { it.contains("8765") })
             }
 
@@ -2741,11 +2803,10 @@ object AppLifecycleHardTest {
             // Case 1: Backup import commits while dialogGen advances AND Activity pauses (!isResumedNow) -> syncRunning & onBackupImported MUST still run!
             val g1 = gate.next()
             impM.invoke(extra, ctx, SettingsBackupCodec.BackupResult(true, "ok", s1, rawJson = SettingsBackupCodec.encode(s1)), g1)
-            // Immediately after IO commit (even BEFORE mainQueue runs!), service sync ALREADY executed!
-            checkEq("[CONCURRENCY-017] import calls webRemoteSync(true) unconditionally after commit", listOf(true), syncCalls.toList())
             gate.next() // user clicked another row
             resumed.set(false) // Activity paused
             while (mainQueue.isNotEmpty()) mainQueue.removeAt(0).run()
+            checkEq("[CONCURRENCY-017] import calls webRemoteSync(true) unconditionally after commit", listOf(true), syncCalls.toList())
             checkEq("[CONCURRENCY-017] import still updates Activity state when !finishing && !destroyed", 1, importedStates.size)
             checkEq("[CONCURRENCY-017] UI toast suppressed while paused/stale dialogGen", 0, toasts.size)
 
@@ -2753,10 +2814,10 @@ object AppLifecycleHardTest {
             syncCalls.clear(); importedStates.clear(); toasts.clear()
             val g2 = gate.next()
             rbM.invoke(extra, ctx, g2)
-            checkEq("[CONCURRENCY-017] rollback calls webRemoteSync(false) unconditionally after commit", listOf(false), syncCalls.toList())
             gate.next()
             resumed.set(false)
             while (mainQueue.isNotEmpty()) mainQueue.removeAt(0).run()
+            checkEq("[CONCURRENCY-017] rollback calls webRemoteSync(false) unconditionally after commit", listOf(false), syncCalls.toList())
             checkEq("[CONCURRENCY-017] rollback still updates Activity state when !finishing && !destroyed", 1, importedStates.size)
             checkEq("[CONCURRENCY-017] rollback UI toast suppressed while paused/stale dialogGen", 0, toasts.size)
         } finally {
@@ -3117,7 +3178,9 @@ object AppLifecycleHardTest {
             val extra = instantiateSettingsExtraHelper(extraCls, LauncherStore(SvcMemPrefs(), legacySp = null), { r -> r() }, { r -> r() }, buildSettingsHostProxy(extraCls, AtomicReference(LauncherState())))
             checkEq("[QW-UI-06] 0 warnings -> clean imported toast", "Настройки импортированы", warnM.invoke(extra, emptyList<String>()))
             val w2 = warnM.invoke(extra, listOf("appearance.dimPercent", "wol.broadcastIp")) as String
-            check("[QW-UI-06] partial warnings surfaced in toast ($w2)", w2.contains("appearance.dimPercent") && w2.contains("wol.broadcastIp"))
+            check("[QW-UI-06] partial warnings surfaced in toast ($w2)",
+                (w2.contains("appearance.dimPercent") || w2.contains("Затемнение обоев")) &&
+                    (w2.contains("wol.broadcastIp") || w2.contains("Широковещательный IP")))
             val w5 = warnM.invoke(extra, listOf("a", "b", "c", "d", "e")) as String
             check("[QW-UI-06] >3 warnings capped with (+2) summary ($w5)", w5.contains("+2"))
         }
@@ -4074,7 +4137,7 @@ object AppLifecycleHardTest {
         val cb = Proxy.newProxyInstance(coordCls.classLoader, arrayOf(cbIface)) { _, method, args ->
             when (method.name) {
                 "currentState" -> stRef.get()
-                "currentStatus" -> SystemStatus(wifiConnected = true, ip = "192.168.1.50", ssid = "Home5G")
+                "currentStatus" -> SystemStatus(wifiConnected = true, ip = "192.168.50.50", ssid = "Home5G")
                 "isNightNow", "isBlackoutActive" -> false
                 "currentDailyWallpaperFile" -> dailyFile
                 "onStateMutated" -> { stRef.set(args[0] as LauncherState); Unit }
@@ -4264,7 +4327,7 @@ object AppLifecycleHardTest {
         val collectM = findMethod42e(obsKtCls, "collectSettingsDiagnosticsBatch", 9)
         check("[BUG-022] collectSettingsDiagnosticsBatch (9 isolated probes) exists", collectM != null)
         if (collectM != null) {
-            val goodSnap = DiagnosticsSnapshot(42f, 1500L, 4000L, 300L, "schedutil", 1200, 400, SystemStatus(wifiConnected = true, ssid = "Home", ip = "192.168.1.9"))
+            val goodSnap = DiagnosticsSnapshot(42f, 1500L, 4000L, 300L, "schedutil", 1200, 400, SystemStatus(wifiConnected = true, ssid = "Home", ip = "192.168.50.9"))
             val batch = collectM.invoke(
                 null,
                 { goodSnap },
@@ -4459,7 +4522,8 @@ object AppLifecycleHardTest {
         // Preserve 6-doc unsigned APK SHA-256 parity
         val expectedSha = Regex("SOURCE_DATE_EPOCH=1704067200`?,\\s*SHA-256\\s+`([0-9a-f]{64})`")
             .find(readLauncherSrc42e("README.md"))?.groupValues?.get(1).orEmpty()
-        for (docRel in listOf("README.md", "README.en.md", "docs/RELEASE_NOTES_v3.2.1.md")) {
+        val relNotesRel = if (File(rootDir, "docs/RELEASE_NOTES_v3.2.2.md").isFile) "docs/RELEASE_NOTES_v3.2.2.md" else "docs/RELEASE_NOTES_v3.2.1.md"
+        for (docRel in listOf("README.md", "README.en.md", relNotesRel)) {
             val docText = readLauncherSrc42e(docRel)
             check("[SEC-012] $docRel preserves unsigned APK SHA-256 parity", expectedSha.length == 64 && docText.contains(expectedSha))
         }
@@ -5188,7 +5252,7 @@ object AppLifecycleHardTest {
             val cb8 = Proxy.newProxyInstance(coordCls.classLoader, arrayOf(Class.forName("${coordCls.name}\$Callbacks"))) { _, m, a ->
                 when (m.name) {
                     "currentState" -> st8.get()
-                    "currentStatus" -> SystemStatus(wifiConnected = true, ip = "192.168.1.50")
+                    "currentStatus" -> SystemStatus(wifiConnected = true, ip = "192.168.50.50")
                     "isNightNow", "isBlackoutActive" -> false
                     "currentDailyWallpaperFile" -> dailyFileRef.get()
                     "onStateMutated" -> { st8.set(a[0] as LauncherState); Unit }
@@ -5347,11 +5411,11 @@ object AppLifecycleHardTest {
                 setSvcField(actPoll, "localIoSubmitter", { r: () -> Unit -> r(); true })
                 setSvcField(actPoll, "diagnosticsBinder", { d: DiagnosticsSnapshot -> boundSnaps.add(d); Unit })
                 setSvcField(actPoll, "rowsBinder", { pollRows.incrementAndGet(); Unit })
-                val polledSnap = DiagnosticsSnapshot(43f, 1000L, 2000L, 90L, "schedutil", 1200, 400, SystemStatus(wifiConnected = true, ssid = "Reconn5G", ip = "192.168.1.77"))
+                val polledSnap = DiagnosticsSnapshot(43f, 1000L, 2000L, 90L, "schedutil", 1200, 400, SystemStatus(wifiConnected = true, ssid = "Reconn5G", ip = "192.168.50.77"))
                 setSvcField(actPoll, "diagnosticsReader", { _: Context, _: SystemStatus? -> polledSnap })
 
                 pollM.invoke(actPoll)
-                checkEq("[TEST-004] post-reconnect poll updates lastIp & lastSsid", "192.168.1.77" to "Reconn5G", getSvcField(actPoll, "lastIp") to getSvcField(actPoll, "lastSsid"))
+                checkEq("[TEST-004] post-reconnect poll updates lastIp & lastSsid", "192.168.50.77" to "Reconn5G", getSvcField(actPoll, "lastIp") to getSvcField(actPoll, "lastSsid"))
                 checkEq("[TEST-004] post-reconnect poll binds diagnostics & rows", 1 to 1, boundSnaps.size to pollRows.get())
 
                 // Stale netDiagGen suppresses poll!
@@ -5370,6 +5434,1289 @@ object AppLifecycleHardTest {
             LanWebRemoteService.setStatusListener(null)
             resetServiceCompanionStatus()
             tmpDir.deleteRecursively()
+        }
+    }
+
+    // =========================================================================
+    // Phase 4.2 Wave B Stage 2B — 19 Spec IDs + UX-QW-01 Reorder Wiring
+    // =========================================================================
+
+    private fun newSleepMachineStage2b(
+        requireArmedGate: Boolean = false,
+        elapsedClockMs: () -> Long = { 10_000L },
+        pendingTtlMs: Long = 10_000L,
+        sleepGenProvider: () -> Long = { 1L },
+        onUserWakeHook: () -> Unit = {},
+        isSleepFadingProvider: () -> Boolean = { false }
+    ): SleepBlackoutMachine {
+        val ctor6 = SleepBlackoutMachine::class.java.declaredConstructors.firstOrNull { it.parameterCount == 6 }
+        if (ctor6 != null) {
+            ctor6.isAccessible = true
+            return ctor6.newInstance(requireArmedGate, elapsedClockMs, pendingTtlMs, sleepGenProvider, onUserWakeHook, isSleepFadingProvider) as SleepBlackoutMachine
+        }
+        val ctor5 = SleepBlackoutMachine::class.java.declaredConstructors.first { it.parameterCount == 5 }.apply { isAccessible = true }
+        return ctor5.newInstance(requireArmedGate, elapsedClockMs, pendingTtlMs, sleepGenProvider, onUserWakeHook) as SleepBlackoutMachine
+    }
+
+    private fun extractMethodCallSequenceFromClassBytes(cls: Class<*>, targetMethodName: String): List<Pair<String, String>> {
+        val bytes = cls.getResourceAsStream("${cls.simpleName}.class")?.use { it.readBytes() } ?: return emptyList()
+        val buf = java.nio.ByteBuffer.wrap(bytes)
+        if (buf.int != 0xCAFEBABE.toInt()) return emptyList()
+        buf.short; buf.short
+        val cpCount = buf.short.toInt() and 0xFFFF
+        val utf8 = arrayOfNulls<String>(cpCount)
+        val classIdx = IntArray(cpCount)
+        val natName = IntArray(cpCount)
+        val refClass = IntArray(cpCount)
+        val refNat = IntArray(cpCount)
+        var i = 1
+        while (i < cpCount) {
+            when (val tag = buf.get().toInt() and 0xFF) {
+                1 -> { val len = buf.short.toInt() and 0xFFFF; val arr = ByteArray(len); buf.get(arr); utf8[i] = String(arr, Charsets.UTF_8) }
+                7 -> classIdx[i] = buf.short.toInt() and 0xFFFF
+                8, 16, 19, 20 -> buf.short
+                3, 4 -> buf.int
+                5, 6 -> { buf.long; i++ }
+                9, 10, 11 -> { refClass[i] = buf.short.toInt() and 0xFFFF; refNat[i] = buf.short.toInt() and 0xFFFF }
+                12 -> { natName[i] = buf.short.toInt() and 0xFFFF; buf.short }
+                15 -> { buf.get(); buf.short }
+                17, 18 -> { buf.short; buf.short }
+                else -> throw IllegalStateException("Unknown CP tag $tag")
+            }
+            i++
+        }
+        buf.short; buf.short; buf.short
+        val ifCount = buf.short.toInt() and 0xFFFF
+        repeat(ifCount) { buf.short }
+        val fCount = buf.short.toInt() and 0xFFFF
+        repeat(fCount) { buf.short; buf.short; buf.short; val ac = buf.short.toInt() and 0xFFFF; repeat(ac) { buf.short; val al = buf.int; buf.position(buf.position() + al) } }
+        val mCount = buf.short.toInt() and 0xFFFF
+        val calls = ArrayList<Pair<String, String>>()
+        repeat(mCount) {
+            buf.short
+            val mName = utf8[buf.short.toInt() and 0xFFFF].orEmpty()
+            buf.short
+            val ac = buf.short.toInt() and 0xFFFF
+            repeat(ac) {
+                val aName = utf8[buf.short.toInt() and 0xFFFF].orEmpty()
+                val al = buf.int
+                val endPos = buf.position() + al
+                if (mName == targetMethodName && aName == "Code") {
+                    buf.short; buf.short
+                    val codeLen = buf.int
+                    val codeStart = buf.position()
+                    var pc = 0
+                    while (pc < codeLen) {
+                        val op = bytes[codeStart + pc].toInt() and 0xFF
+                        when (op) {
+                            0xB6, 0xB7, 0xB8, 0xB9 -> {
+                                val idx = ((bytes[codeStart + pc + 1].toInt() and 0xFF) shl 8) or (bytes[codeStart + pc + 2].toInt() and 0xFF)
+                                val owner = utf8[classIdx[refClass[idx]]].orEmpty()
+                                val callee = utf8[natName[refNat[idx]]].orEmpty()
+                                calls.add(owner to callee)
+                                pc += if (op == 0xB9) 5 else 3
+                            }
+                            0xBA -> pc += 5
+                            0xAA -> {
+                                val aligned = (pc + 4) and -4
+                                val low = java.nio.ByteBuffer.wrap(bytes, codeStart + aligned + 4, 8).let { it.int to it.int }
+                                pc = aligned + 12 + (low.second - low.first + 1) * 4
+                            }
+                            0xAB -> {
+                                val aligned = (pc + 4) and -4
+                                val npairs = java.nio.ByteBuffer.wrap(bytes, codeStart + aligned + 4, 4).int
+                                pc = aligned + 8 + npairs * 8
+                            }
+                            0xC4 -> {
+                                val sub = bytes[codeStart + pc + 1].toInt() and 0xFF
+                                pc += if (sub == 0x84) 6 else 4
+                            }
+                            0x10, 0x12, 0x15, 0x16, 0x17, 0x18, 0x19, 0x36, 0x37, 0x38, 0x39, 0x3A, 0xA9, 0xBC -> pc += 2
+                            0x11, 0x13, 0x14, 0x84, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8,
+                            0xB2, 0xB3, 0xB4, 0xB5, 0xBB, 0xBD, 0xC0, 0xC1, 0xC6, 0xC7 -> pc += 3
+                            0xC5 -> pc += 4
+                            0xC8, 0xC9 -> pc += 5
+                            else -> pc += 1
+                        }
+                    }
+                }
+                buf.position(endPos)
+            }
+        }
+        return calls
+    }
+
+    private fun testStage2bBug021PauseClearsStaleBlackout(requireAppShell: Boolean) {
+        val mainCls = loadAppShellClass("com.will.ambienthome.MainActivity", requireAppShell, "BUG-021") ?: return
+        val pausePolicyM = findMethod42e(SleepBlackoutMachine::class.java, "onPause", 0)
+        val actPauseM = findMethod42e(mainCls, "handleActivityPause", 0)
+        check("[BUG-021] SleepBlackoutMachine.onPause() & MainActivity.handleActivityPause() exist", pausePolicyM != null && actPauseM != null)
+        if (pausePolicyM == null || actPauseM == null) return
+
+        val wakeCalls = AtomicInteger(0)
+        val fading = AtomicBoolean(false)
+        val genRef = AtomicReference(1L)
+        val m = newSleepMachineStage2b(
+            requireArmedGate = true,
+            sleepGenProvider = { genRef.get() },
+            onUserWakeHook = { wakeCalls.incrementAndGet() },
+            isSleepFadingProvider = { fading.get() }
+        )
+
+        // 1. Enter audioBlackout while resumed, then pause MainActivity (e.g. launching another app via Web Remote)
+        m.onAudioBlackout(resumed = true)
+        wakeCalls.set(0)
+        checkEq("[BUG-021] pre-pause audioBlackout active", Triple(true, true, true), Triple(m.ambientBlackout, m.audioBlackout, m.inAmbientMode))
+
+        val act = unsafeAllocSvc(mainCls)
+        setSvcField(act, "mainHandler", unsafeAllocSvc(Handler::class.java))
+        setSvcField(act, "sleepMachine", m)
+        setSvcField(act, "resumed", true)
+        actPauseM.invoke(act)
+
+        checkEq("[BUG-021] MainActivity.handleActivityPause clears resumed & stale blackout flags",
+            listOf(false, false, false, false),
+            listOf(getSvcField(act, "resumed"), m.ambientBlackout, m.audioBlackout, m.inAmbientMode))
+
+        // 2. Subsequent BAL-blocked sleep timer fires bridge KEY 3 -> onNewIntent(false, resumed=false): MUST NOT self-abort via onUserWakeHook!
+        genRef.set(2L)
+        val decBridgeHome = m.onNewIntent(hasBlackoutExtra = false, resumed = false)
+        checkEq("[BUG-021] paused bridge KEY 3 HOME handled without calling onUserWakeHook", true to 0, decBridgeHome.handled to wakeCalls.get())
+
+        // 3. Returning to onResume + SleepTimerController.attachListeners enters blackout cleanly
+        m.onResume(hasBlackoutExtra = false)
+        val decSleep = m.onSleepTimerBlackout()
+        checkEq("[BUG-021] bridge blackout enters ambientBlackout with keepScreenOn=false & 0 spurious wakes",
+            Triple(true, false, 0), Triple(m.ambientBlackout, decSleep.keepScreenOn, wakeCalls.get()))
+
+        // 4. Negative criterion: while MainActivity is still resumed in foreground, active blackout stays intact until user wakes
+        checkEq("[BUG-021] resumed foreground sleep blackout remains active", true, m.ambientBlackout)
+        m.onNewIntent(hasBlackoutExtra = false, resumed = true)
+        checkEq("[BUG-021] foreground HOME press wakes & invokes onUserWakeHook", false to 1, m.ambientBlackout to wakeCalls.get())
+    }
+
+    private fun testStage2bBug022AttachSleepBeforeFeaturesResume(requireAppShell: Boolean) {
+        val mainCls = loadAppShellClass("com.will.ambienthome.MainActivity", requireAppShell, "BUG-022")
+        val coordCls = loadAppShellClass("com.will.ambienthome.MainFeatureCoordinator", requireAppShell, "BUG-022")
+        if (mainCls == null || coordCls == null) return
+
+        // 1. Compiled bytecode call order in MainActivity.onResume(): SleepTimerController.attachListeners MUST precede MainFeatureCoordinator.onResume!
+        val calls = extractMethodCallSequenceFromClassBytes(mainCls, "onResume")
+        val attachIdx = calls.indexOfFirst { it.first.endsWith("SleepTimerController") && it.second == "attachListeners" }
+        val featResumeIdx = calls.indexOfFirst { it.first.endsWith("MainFeatureCoordinator") && it.second.startsWith("onResume") }
+        check("[BUG-022] MainActivity.onResume compiled bytecode calls SleepTimerController.attachListeners ($attachIdx) BEFORE features.onResume ($featResumeIdx)",
+            attachIdx >= 0 && featResumeIdx >= 0 && attachIdx < featResumeIdx)
+
+        // 2. Behavioral verification: bridge blackout attached before features.onResume() suppresses API 33 POST_NOTIFICATIONS popup,
+        // while normal non-blackout onResume() still prompts POST_NOTIFICATIONS on first run!
+        val tmpDir = Files.createTempDirectory("cc7_s2b_bug022_").toFile()
+        try {
+            val store = LauncherStore(SvcMemPrefs(), null)
+            val webEnabledState = store.updateFeatures { f -> f.copy(webRemote = WebRemoteConfig(enabled = true, port = 8765, pin = "123456")) }
+            val stRef = AtomicReference(webEnabledState)
+            val sleepMachine = newSleepMachineStage2b(requireArmedGate = true)
+            val blackoutRef = AtomicBoolean(false)
+            val permPrompts = AtomicInteger(0)
+            val cb = buildFeatureCallbacksProxy(coordCls, stRef, blackoutRef = blackoutRef)
+            val coord = instantiateFeatureCoordinator(coordCls, store, { r -> r(); true }, { r -> r(); true }, cb)
+            val ctx = unsafeAllocSvc(SvcTestContext::class.java).init(tmpDir)
+            setSvcField(coord, "appContextProvider", { ctx })
+            setSvcField(coord, "activityAliveCheck", { true })
+            setSvcField(coord, "mainPoster", { r: Runnable -> r.run(); true })
+            setSvcField(coord, "mainDelayedPoster", { _: Runnable, _: Long -> true })
+            setSvcField(coord, "mainCallbacksRemover", { _: Runnable -> Unit })
+            setSvcField(coord, "sdkIntProvider", { 33 })
+            setSvcField(coord, "notifPermissionChecker", { false })
+            setSvcField(coord, "notifPermissionRequester", { _: Array<String>, _: Int -> permPrompts.incrementAndGet(); Unit })
+
+            // Bridge blackout fires on attachListeners BEFORE features.onResume() -> blackoutRef becomes true -> 0 permission popups!
+            sleepMachine.onResume(hasBlackoutExtra = false)
+            sleepMachine.onSleepTimerBlackout()
+            blackoutRef.set(sleepMachine.ambientBlackout || sleepMachine.pendingSleepBlackout)
+            val resumeM = findMethod42e(coordCls, "onResume", 1)!!
+            resumeM.invoke(coord, false)
+            checkEq("[BUG-022] bridge blackout active before features.onResume suppresses POST_NOTIFICATIONS popup", 0, permPrompts.get())
+
+            // Normal resume without blackout still prompts POST_NOTIFICATIONS!
+            findMethod42e(coordCls, "onPause", 0)!!.invoke(coord)
+            findMethod42e(SleepBlackoutMachine::class.java, "onPause", 0)?.invoke(sleepMachine) ?: sleepMachine.onNewIntent(false, true)
+            blackoutRef.set(false)
+            resumeM.invoke(coord, false)
+            checkEq("[BUG-022] normal non-blackout resume prompts POST_NOTIFICATIONS on API 33+", 1, permPrompts.get())
+            findMethod42e(coordCls, "onDestroy", 0)!!.invoke(coord)
+        } finally {
+            SleepTimerController.detachListeners()
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun testStage2bBug023SettingsReturnSkipRefreshStillProbes(requireAppShell: Boolean) {
+        val mainCls = loadAppShellClass("com.will.ambienthome.MainActivity", requireAppShell, "BUG-023")
+        val extraCls = loadAppShellClass("com.will.ambienthome.SettingsExtraHelper", requireAppShell, "BUG-023")
+        if (mainCls == null || extraCls == null) return
+
+        val dispatchM = findMethod42e(mainCls, "dispatchResumeAppRefresh", 2)
+        check("[BUG-023] MainActivity exposes dispatchResumeAppRefresh(first, settingsPlan)", dispatchM != null)
+        if (dispatchM == null) return
+
+        val act = unsafeAllocSvc(mainCls)
+        val refreshCalls = CopyOnWriteArrayList<Pair<String?, Boolean>>()
+        val hasHook = setSvcField(act, "refreshAppsHook", { pkg: String?, onlyIfChanged: Boolean ->
+            refreshCalls.add(pkg to onlyIfChanged); Unit
+        })
+        check("[BUG-023] MainActivity exposes refreshAppsHook", hasHook)
+
+        val s0 = LauncherState()
+        val planSkip = planSettingsReturn(s0, s0, rotateExtra = false, skipRefreshExtra = true, hasLoadedApps = true)
+        checkEq("[BUG-023] skipRefreshExtra=true sets needsFullAppReload=false", false, planSkip.needsFullAppReload)
+
+        // Returning from SettingsActivity with EXTRA_SKIP_APP_REFRESH=true MUST still dispatch onlyIfChanged=true probe!
+        dispatchM.invoke(act, false, planSkip)
+        checkEq("[BUG-023] Settings return with skipRefreshExtra=true dispatches onlyIfChanged=true probe",
+            listOf<Pair<String?, Boolean>>(null to true), refreshCalls.toList())
+
+        // Verify tracker fast-skips unchanged sequence (0 icon decodes) and reloads when sequence advanced 5 -> 6 or partial
+        val tracker = AppRefreshTracker()
+        val wol = WolTarget()
+        val tPartial = tracker.beginRefresh(onlyIfChanged = true, wol = wol, hasApps = true)
+        checkEq("[BUG-023] partial load (lastLoadedWol==null) disables fast-skip to recover", false, tPartial.canFastSkip)
+        tracker.commitLoaded(tPartial.gen, 5, wol, s0.layout, queryComplete = true)
+        val tUnchanged = tracker.beginRefresh(onlyIfChanged = true, wol = wol, hasApps = true)
+        checkEq("[BUG-023] committed load enables fast-skip & changedSeq=null stays unchanged",
+            true to true, tUnchanged.canFastSkip to tracker.evaluateProbe(tUnchanged.prevSeq, null).unchanged)
+        checkEq("[BUG-023] changedSeq 5->6 triggers reload",
+            false to 6, tracker.evaluateProbe(tUnchanged.prevSeq, 6).let { it.unchanged to it.candidateSeq })
+
+        // Verify openSafBackupPicker() marks external settings opened so MainActivity performs full refresh on return
+        val extMarked = AtomicInteger(0)
+        val hostIface = Class.forName("${extraCls.name}\$Host")
+        val stRef = AtomicReference(s0)
+        val host = Proxy.newProxyInstance(extraCls.classLoader, arrayOf(hostIface)) { _, method, _ ->
+            when (method.name) {
+                "markExternalSettingsOpened" -> { extMarked.incrementAndGet(); Unit }
+                "currentState" -> stRef.get()
+                "isResumedNow" -> true
+                else -> null
+            }
+        }
+        val extra = instantiateSettingsExtraHelper(extraCls, LauncherStore(SvcMemPrefs(), null), { it() }, { it() }, host)
+        setSvcField(extra, "safPickerOpener", { false })
+        val pickerM = findMethod42e(extraCls, "openSafBackupPicker", 0)!!
+        checkEq("[BUG-023] failed SAF picker returns false & does not mark external", false to 0, (pickerM.invoke(extra) as Boolean) to extMarked.get())
+        setSvcField(extra, "safPickerOpener", { true })
+        checkEq("[BUG-023] opened SAF picker returns true & calls markExternalSettingsOpened()", true to 1, (pickerM.invoke(extra) as Boolean) to extMarked.get())
+    }
+
+    private fun testStage2bBug056VirtualWolPartialLoad(requireAppShell: Boolean) {
+        val policyKt = loadAppShellClass("com.will.ambienthome.AppLifecyclePolicyKt", requireAppShell, "BUG-056_lane2")
+        val mainCls = loadAppShellClass("com.will.ambienthome.MainActivity", requireAppShell, "BUG-056_lane2")
+        val coordCls = loadAppShellClass("com.will.ambienthome.MainFeatureCoordinator", requireAppShell, "BUG-056_lane2")
+        if (policyKt == null || mainCls == null || coordCls == null) return
+
+        val hasNonVirtualM = findMethod42e(policyKt, "hasNonVirtualApps", 1)
+        val canPartialEntriesM = findMethod42e(AppRefreshTracker::class.java, "canApplyPartialEntries", 4)
+        val applyLoadedM = findMethod42e(mainCls, "applyLoadedAppsResult", 6)
+        check("[BUG-056_lane2] hasNonVirtualApps, canApplyPartialEntries & applyLoadedAppsResult exist",
+            hasNonVirtualM != null && canPartialEntriesM != null && applyLoadedM != null)
+        if (hasNonVirtualM == null || canPartialEntriesM == null || applyLoadedM == null) return
+
+        val wol = WolTarget("Домашний ПК", "02:11:22:33:44:55", "192.168.50.255")
+        val wolEntry = AppEntry(CustomShortcuts.WOL_PACKAGE, "", wol.name, false, Long.MAX_VALUE, isVirtual = true)
+        val realEntry = AppEntry("org.tv.smarttube", "Main", "SmartTube", true, 10L, isVirtual = false)
+        checkEq("[BUG-056_lane2] WOL-only list has 0 non-virtual apps", false, hasNonVirtualM.invoke(null, listOf(wolEntry)))
+        checkEq("[BUG-056_lane2] WOL + real app has non-virtual apps", true, hasNonVirtualM.invoke(null, listOf(wolEntry, realEntry)))
+
+        val store = LauncherStore(SvcMemPrefs(), null)
+        val bootState = store.updateFeatures { f ->
+            f.copy(wol = wol, bootAutoLaunch = BootAutoLaunchConfig(enabled = true, packageName = "org.tv.smarttube", lastHandledBootId = "old-boot"))
+        }
+        val stRef = AtomicReference(bootState)
+        val bootIdCalls = AtomicInteger(0)
+        val coord = instantiateFeatureCoordinator(coordCls, store, { r -> r(); true }, { r -> r(); true }, buildFeatureCallbacksProxy(coordCls, stRef))
+        setSvcField(coord, "mainPoster", { r: Runnable -> r.run(); true })
+        setSvcField(coord, "mainDelayedPoster", { _: Runnable, _: Long -> true })
+        setSvcField(coord, "mainCallbacksRemover", { _: Runnable -> Unit })
+        setSvcField(coord, "bootIdReader", { bootIdCalls.incrementAndGet(); "new-boot-056" })
+        setSvcField(coord, "uptimeClockMs", { 4_000L })
+        setSvcField(coord, "activityAliveCheck", { true })
+        setSvcField(coord, "resumed", true)
+
+        val act = unsafeAllocSvc(mainCls)
+        val tracker = AppRefreshTracker()
+        setSvcField(act, "appRefresh", tracker)
+        setSvcField(act, "state", bootState)
+        setSvcField(act, "allApps", emptyList<AppEntry>())
+        setSvcField(act, "features", coord)
+
+        // 1. Both PM queries fail while WOL is configured -> ([wolEntry], queryComplete=false): MUST be rejected & NOT consume cold-boot!
+        val t1 = tracker.beginRefresh(onlyIfChanged = false, wol = wol, hasApps = false)
+        val acceptedWolOnly = applyLoadedM.invoke(act, t1.gen, 0, wol, listOf(wolEntry), false, null) as Boolean
+        checkEq("[BUG-056_lane2] WOL-only failed PM query rejected by applyLoadedAppsResult", false, acceptedWolOnly)
+        checkEq("[BUG-056_lane2] allApps stays empty & cold-boot NOT prematurely consumed",
+            0 to 0, (getSvcField(act, "allApps") as List<*>).size to bootIdCalls.get())
+
+        // 2. Subsequent load with real app + WOL shortcut succeeds, keeps WOL shortcut visible, and triggers cold-boot!
+        val t2 = tracker.beginRefresh(onlyIfChanged = false, wol = wol, hasApps = false)
+        val acceptedReal = applyLoadedM.invoke(act, t2.gen, 1, wol, listOf(realEntry, wolEntry), true, null) as Boolean
+        val finalApps = getSvcField(act, "allApps") as List<*>
+        checkEq("[BUG-056_lane2] real+WOL load accepted & preserves WOL virtual shortcut", true to 2, acceptedReal to finalApps.size)
+        checkEq("[BUG-056_lane2] cold-boot auto-launch triggers once real apps arrive", 1, bootIdCalls.get())
+    }
+
+    private fun testStage2bConcurrency024SafTimeoutSignalAndPoolResilience(requireAppShell: Boolean) {
+        val obsKt = loadAppShellClass("com.will.ambienthome.MainSystemObserversKt", requireAppShell, "CONCURRENCY-024") ?: return
+        val newPoolM = findMethod42e(obsKt, "newSafBackupExecutor", 0)
+        val readSafM = findMethod42e(obsKt, "readSafBackupWithTimeout", 6)
+        val newSigM = findMethod42e(obsKt, "newSafCancellationSignal", 0)
+        check("[CONCURRENCY-024] MainSystemObserversKt exposes newSafCancellationSignal, newSafBackupExecutor & readSafBackupWithTimeout",
+            newSigM != null && newPoolM != null && readSafM != null)
+        if (newSigM == null || newPoolM == null || readSafM == null) return
+
+        val qField = obsKt.declaredFields.firstOrNull { it.name == "safQueryDisplayNameHook" }?.apply { isAccessible = true }
+        val oField = obsKt.declaredFields.firstOrNull { it.name == "safOpenStreamHook" }?.apply { isAccessible = true }
+        val cField = obsKt.declaredFields.firstOrNull { it.name == "safSignalCancelHook" }?.apply { isAccessible = true }
+        check("[CONCURRENCY-024] SAF CancellationSignal & query/open hooks wired", qField != null && oField != null && cField != null)
+        if (qField == null || oField == null || cField == null) return
+
+        val tmpDir = Files.createTempDirectory("cc7_s2b_conc024_").toFile()
+        val pool = newPoolM.invoke(null) as ExecutorService
+        val holdLatch = CountDownLatch(1)
+        val startedLatch = CountDownLatch(6)
+        try {
+            val ctx = unsafeAllocSvc(SvcTestContext::class.java).init(tmpDir)
+            val fakeUri = allocFakeUri()
+
+            // Part A: query() hangs > timeoutMs -> CancellationSignal MUST be cancelled AND openInputStream MUST run 0 times!
+            val signalCancels = AtomicInteger(0)
+            val streamOpens = AtomicInteger(0)
+            val queryUnblock = CountDownLatch(1)
+            cField.set(null, { _: android.os.CancellationSignal? -> signalCancels.incrementAndGet(); queryUnblock.countDown(); Unit })
+            qField.set(null, { _: Context, _: android.net.Uri, _: android.os.CancellationSignal?, _: AtomicBoolean ->
+                check("[CONCURRENCY-024] queryUnblock signaled on timeout", queryUnblock.await(2, TimeUnit.SECONDS))
+                "hung_backup.json"
+            })
+            oField.set(null, { _: Context, _: android.net.Uri, _: android.os.CancellationSignal?, _: AtomicBoolean ->
+                streamOpens.incrementAndGet()
+                java.io.ByteArrayInputStream("{}".toByteArray())
+            })
+
+            @Suppress("UNCHECKED_CAST")
+            val timedOutPair = readSafM.invoke(
+                null, ctx, fakeUri, 45L, pool, null,
+                { s: java.io.InputStream, name: String -> SettingsBackupCodec.importFromInputStream(s, LauncherState(), name) }
+            ) as Pair<SettingsBackupCodec.BackupResult, String?>
+            Thread.sleep(25L)
+            checkEq("[CONCURRENCY-024] hung query returns timeout result", false, timedOutPair.first.success)
+            check("[CONCURRENCY-024] timeout message mentions Таймаут", timedOutPair.first.message.contains("Таймаут"))
+            checkEq("[CONCURRENCY-024] CancellationSignal cancelled on timeout", 1, signalCancels.get())
+            checkEq("[CONCURRENCY-024] openInputStream invoked 0 times after query timeout", 0, streamOpens.get())
+
+            // Part B: Saturated SynchronousQueue(max=6) pool -> readSafBackupWithTimeout still succeeds via overflow fallback without RejectedExecutionException!
+            qField.set(null, null); oField.set(null, null); cField.set(null, null)
+            repeat(6) {
+                pool.execute {
+                    startedLatch.countDown()
+                    val released = try { holdLatch.await(3, TimeUnit.SECONDS) } catch (_: InterruptedException) { true }
+                    if (!released) holdLatch.countDown()
+                }
+            }
+            check("[CONCURRENCY-024] 6 pool workers saturated", startedLatch.await(2, TimeUnit.SECONDS))
+            val validJson = SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(dimPercent = 48)))
+            @Suppress("UNCHECKED_CAST")
+            val saturatedPair = readSafM.invoke(
+                null, ctx, fakeUri, 1_500L, pool,
+                { _: Context, _: android.net.Uri -> "usb_backup.json" to java.io.ByteArrayInputStream(validJson.toByteArray(Charsets.UTF_8)) },
+                { s: java.io.InputStream, name: String -> SettingsBackupCodec.importFromInputStream(s, LauncherState(), name) }
+            ) as Pair<SettingsBackupCodec.BackupResult, String?>
+            checkEq("[CONCURRENCY-024] saturated pool SAF read succeeds without rejection", true to "usb_backup.json",
+                saturatedPair.first.success to saturatedPair.second)
+        } finally {
+            qField.set(null, null); oField.set(null, null); cField.set(null, null)
+            holdLatch.countDown()
+            pool.shutdownNow()
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun testStage2bConcurrency027SafSeparateWaitPoolAndDestroyedGuard(requireAppShell: Boolean) {
+        val extraCls = loadAppShellClass("com.will.ambienthome.SettingsExtraHelper", requireAppShell, "CONCURRENCY-027") ?: return
+        val hasWaitField = extraCls.declaredFields.any { it.name == "safWaitExecutor" }
+        check("[CONCURRENCY-027] SettingsExtraHelper separates safWaitExecutor from safExecutor", hasWaitField)
+        if (!hasWaitField) return
+
+        val tmpDir = Files.createTempDirectory("cc7_s2b_conc027_").toFile()
+        try {
+            val ctx = unsafeAllocSvc(SvcTestContext::class.java).init(tmpDir)
+            val store = LauncherStore(SvcMemPrefs(), null)
+            val stRef = AtomicReference(store.readState())
+            val ioCalls = AtomicInteger(0)
+            val dialogCount = AtomicInteger(0)
+            val doneLatch = CountDownLatch(6)
+            val hostIface = Class.forName("${extraCls.name}\$Host")
+            val gate = GenerationGate()
+            val host = Proxy.newProxyInstance(extraCls.classLoader, arrayOf(hostIface)) { _, m, _ ->
+                when (m.name) {
+                    "currentState" -> stRef.get()
+                    "isResumedNow" -> true
+                    "nextDialogGen" -> gate.next()
+                    "invalidateDialogGen" -> { gate.invalidate(); Unit }
+                    "isDialogGenCurrent" -> true
+                    "showManagedDialog" -> { dialogCount.incrementAndGet(); null }
+                    else -> null
+                }
+            }
+            val extra = instantiateSettingsExtraHelper(extraCls, store, { ioCalls.incrementAndGet(); it() }, { it() }, host)
+            val json = SettingsBackupCodec.encode(LauncherState(appearance = AppearanceState(dimPercent = 35)))
+            val enterBarrier = CountDownLatch(1)
+            setSvcField(extra, "appContextProvider", { ctx })
+            setSvcField(extra, "activityAliveCheck", { true })
+            setSvcField(extra, "safReadTimeoutMs", 2_000L)
+            setSvcField(extra, "safStreamOpener", { _: Context, _: android.net.Uri ->
+                check("[CONCURRENCY-027] enterBarrier released", enterBarrier.await(1, TimeUnit.SECONDS))
+                "parallel.json" to java.io.ByteArrayInputStream(json.toByteArray(Charsets.UTF_8))
+            })
+            setSvcField(extra, "mainPoster", { r: Runnable -> r.run(); doneLatch.countDown(); true })
+
+            // Submit 6 concurrent SAF imports (previously deadlocked/rejected when outer + inner shared SynchronousQueue(max=6))
+            val onSafM = findMethod42e(extraCls, "onSafImportUri", 1)!!
+            val fakeUri = allocFakeUri()
+            repeat(6) { onSafM.invoke(extra, fakeUri) }
+            enterBarrier.countDown()
+            check("[CONCURRENCY-027] all 6 concurrent onSafImportUri calls complete without starvation", doneLatch.await(4, TimeUnit.SECONDS))
+            checkEq("[CONCURRENCY-027] 0 localIo saturation & all 6 SAF results delivered", 0 to 6, ioCalls.get() to dialogCount.get())
+
+            val waitExec = getSvcField(extra, "safWaitExecutor") as? ExecutorService
+            val safExec = getSvcField(extra, "safExecutor") as? ExecutorService
+            check("[CONCURRENCY-027] distinct non-null executors active before destroy", waitExec != null && safExec != null && waitExec !== safExec)
+
+            // Destroy helper: executors shut down & subsequent onSafImportUri creates 0 executors
+            findMethod42e(extraCls, "onDestroy", 0)!!.invoke(extra)
+            checkEq("[CONCURRENCY-027] executors shut down and nulled on onDestroy",
+                listOf(true, true, null, null),
+                listOf(waitExec?.isShutdown, safExec?.isShutdown, getSvcField(extra, "safWaitExecutor"), getSvcField(extra, "safExecutor")))
+            onSafM.invoke(extra, fakeUri)
+            checkEq("[CONCURRENCY-027] destroyed guard blocks executor resurrection after onDestroy",
+                null to null, getSvcField(extra, "safWaitExecutor") to getSvcField(extra, "safExecutor"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun testStage2bConcurrency033NotifPermDefersColdBootAndPauseClearsBanner(requireAppShell: Boolean) {
+        val coordCls = loadAppShellClass("com.will.ambienthome.MainFeatureCoordinator", requireAppShell, "CONCURRENCY-033") ?: return
+        val tmpDir = Files.createTempDirectory("cc7_s2b_conc033_").toFile()
+        try {
+            val ctx = unsafeAllocSvc(SvcTestContext::class.java).init(tmpDir)
+            val store = LauncherStore(SvcMemPrefs(), null)
+            val initSt = store.updateFeatures { f ->
+                f.copy(
+                    webRemote = WebRemoteConfig(enabled = true, port = 8765, pin = "123456"),
+                    bootAutoLaunch = BootAutoLaunchConfig(enabled = true, packageName = "org.tv.kodi", lastHandledBootId = "prev-boot")
+                )
+            }
+            val stRef = AtomicReference(initSt)
+            val events = CopyOnWriteArrayList<Pair<String, String>>()
+            val onlineStatus = AtomicReference(SystemStatus(wifiConnected = true, ip = "192.168.50.20", ssid = "TV5G"))
+            val cb = buildFeatureCallbacksProxy(coordCls, stRef, statusRef = onlineStatus, eventsLog = events)
+            val coord = instantiateFeatureCoordinator(coordCls, store, { r -> r(); true }, { r -> r(); true }, cb)
+            val permRequests = AtomicInteger(0)
+            val bootReads = AtomicInteger(0)
+            val delayedTasks = CopyOnWriteArrayList<Runnable>()
+            setSvcField(coord, "appContextProvider", { ctx })
+            setSvcField(coord, "activityAliveCheck", { true })
+            setSvcField(coord, "mainPoster", { r: Runnable -> r.run(); true })
+            setSvcField(coord, "mainDelayedPoster", { r: Runnable, _: Long -> delayedTasks.add(r); true })
+            setSvcField(coord, "mainCallbacksRemover", { r: Runnable -> delayedTasks.remove(r); Unit })
+            setSvcField(coord, "sdkIntProvider", { 33 })
+            setSvcField(coord, "notifPermissionChecker", { false })
+            setSvcField(coord, "notifPermissionRequester", { _: Array<String>, code: Int -> if (code == 3088) permRequests.incrementAndGet(); Unit })
+            setSvcField(coord, "bootIdReader", { bootReads.incrementAndGet(); "cold-boot-33" })
+            setSvcField(coord, "uptimeClockMs", { 1_000L })
+
+            val resumeM = findMethod42e(coordCls, "onResume", 1)!!
+            val checkBootM = findMethod42e(coordCls, "checkColdBootAutoLaunch", 2)!!
+            val permResM = findMethod42e(coordCls, "onRequestPermissionsResult", 1)!!
+            val pauseM = findMethod42e(coordCls, "onPause", 0)!!
+
+            // 1. onResume triggers Android 13+ POST_NOTIFICATIONS prompt -> awaitingNotifPermission == true
+            resumeM.invoke(coord, false)
+            checkEq("[CONCURRENCY-033] POST_NOTIFICATIONS requested on API 33", 1, permRequests.get())
+            checkBootM.invoke(coord, true, { _: String -> "Kodi" })
+            checkEq("[CONCURRENCY-033] checkColdBootAutoLaunch deferred while awaitingNotifPermission==true (bootId NOT stamped)",
+                "prev-boot" to "", store.readState().features.bootAutoLaunch.lastHandledBootId to (getSvcField(coord, "bootBannerText") as String))
+
+            // 2. Permission result returns while resumed -> cold-boot auto-launch resumes & shows countdown banner!
+            permResM.invoke(coord, 3088)
+            val bannerDuringCountdown = getSvcField(coord, "bootBannerText") as String
+            checkEq("[CONCURRENCY-033] after permission result, bootId stamped once & countdown banner active",
+                "cold-boot-33" to true, store.readState().features.bootAutoLaunch.lastHandledBootId to bannerDuringCountdown.contains("Kodi"))
+
+            // 3. onPause() mid-countdown clears banner AND emits WIDGETS_DIRTY so HomeCanvasView removes frozen banner!
+            events.clear()
+            pauseM.invoke(coord)
+            checkEq("[CONCURRENCY-033] onPause clears bootBannerText & emits WIDGETS_DIRTY",
+                "" to true, (getSvcField(coord, "bootBannerText") as String) to events.any { it.first == "WIDGETS_DIRTY" })
+            findMethod42e(coordCls, "onDestroy", 0)!!.invoke(coord)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun testStage2bConcurrency036WeatherInFlightCoalescing(requireAppShell: Boolean) {
+        val coordCls = loadAppShellClass("com.will.ambienthome.MainFeatureCoordinator", requireAppShell, "CONCURRENCY-036") ?: return
+        val hasInFlightField = coordCls.declaredFields.any { it.name == "inFlightWeatherToken" }
+        check("[CONCURRENCY-036] MainFeatureCoordinator tracks inFlightWeatherToken for coalescing", hasInFlightField)
+        if (!hasInFlightField) return
+
+        val msk = WeatherConfig("Москва-S2B", 55.7511, 37.6111)
+        val kzn = WeatherConfig("Казань-S2B", 55.7911, 49.1011)
+        run {
+            val store = LauncherStore(SvcMemPrefs(), null)
+            val stRef = AtomicReference(store.updateFeatures { it.copy(weather = msk) })
+            val onlineNeeded = AtomicInteger(0)
+            val toasts = CopyOnWriteArrayList<String>()
+            val netQueue = CopyOnWriteArrayList<() -> Unit>()
+            val mainQueue = CopyOnWriteArrayList<Runnable>()
+            val fetchCalls = CopyOnWriteArrayList<Pair<String, Boolean>>()
+            val snapMsk = WeatherSnapshot("Москва-S2B", 18, 17, 10, WeatherIcon.CLEAR, "Ясно", emptyList(), emptyList(), fetchedAtMs = 10_000L, sunrise = "05:30", sunset = "20:45")
+            val snapKzn = snapMsk.copy(cityName = "Казань-S2B", tempC = 21)
+
+            val cb = buildFeatureCallbacksProxy(coordCls, stRef, onlineNeededCount = onlineNeeded)
+            val coord = instantiateFeatureCoordinator(coordCls, store, { r -> r(); true }, { r -> netQueue.add(r); true }, cb)
+            setSvcField(coord, "resumed", true)
+            setSvcField(coord, "activityAliveCheck", { true })
+            setSvcField(coord, "elapsedClockMs", { 50_000L })
+            setSvcField(coord, "mainPoster", { r: Runnable -> mainQueue.add(r); true })
+            setSvcField(coord, "mainDelayedPoster", { _: Runnable, _: Long -> true })
+            setSvcField(coord, "mainCallbacksRemover", { _: Runnable -> Unit })
+            setSvcField(coord, "toastEmitter", { m: String, _: Boolean -> toasts.add(m); Unit })
+            setSvcField(coord, "weatherFetcher", { c: WeatherConfig, force: Boolean ->
+                fetchCalls.add(c.cityName to force)
+                WeatherClient.ForecastFetchResult(if (c.cityName == "Казань-S2B") snapKzn else snapMsk, isFresh = true, fromCache = false, failureReason = WeatherClient.ForecastFailureReason.NONE)
+            })
+
+            val refresh2M = findMethod42e(coordCls, "refreshWeatherIfDue", 2)!!
+            // 1. Background periodic fetch starts for Москва-S2B -> 1 net task queued
+            refresh2M.invoke(coord, false, false)
+            checkEq("[CONCURRENCY-036] initial fetch queues 1 net task", 1, netQueue.size)
+
+            // 2. Overlapping manual user refresh + periodic timer for SAME city coalesce into the in-flight request (preserving user toast!)
+            refresh2M.invoke(coord, true, true)
+            refresh2M.invoke(coord, false, false)
+            checkEq("[CONCURRENCY-036] overlapping same-city refreshes do NOT stack duplicate net tasks", 1, netQueue.size)
+            check("[CONCURRENCY-036] upgraded userInitiated emits progress toast once", toasts.count { it.contains("Обновление погоды") } == 1)
+
+            netQueue.removeAt(0).invoke()
+            while (mainQueue.isNotEmpty()) mainQueue.removeAt(0).run()
+            checkEq("[CONCURRENCY-036] single network fetch executed & snapshot applied", 1 to "Москва-S2B",
+                fetchCalls.size to (getSvcField(coord, "weatherSnapshot") as? WeatherSnapshot)?.cityName)
+            check("[CONCURRENCY-036] coalesced userInitiated feedback delivers 'Погода обновлена'", toasts.any { it.contains("Погода обновлена") })
+
+            // 3. Negative criterion: switching city Москва-S2B -> Казань-S2B while Москва-S2B is in flight MUST NOT coalesce across different cities!
+            refresh2M.invoke(coord, true, false)
+            checkEq("[CONCURRENCY-036] Москва-S2B re-queued", 1, netQueue.size)
+            stRef.set(store.updateFeatures { it.copy(weather = kzn) })
+            refresh2M.invoke(coord, true, false)
+            checkEq("[CONCURRENCY-036] different city Казань-S2B supersedes Москва-S2B & queues new fetch", 2, netQueue.size)
+            while (netQueue.isNotEmpty()) netQueue.removeAt(0).invoke()
+            while (mainQueue.isNotEmpty()) mainQueue.removeAt(0).run()
+            checkEq("[CONCURRENCY-036] winning snapshot is Казань-S2B (stale Москва-S2B discarded)", "Казань-S2B",
+                (getSvcField(coord, "weatherSnapshot") as? WeatherSnapshot)?.cityName)
+        }
+    }
+
+    private fun testStage2bConcurrency004WakeAbortsActiveSleepFade(requireAppShell: Boolean) {
+        loadAppShellClass("com.will.ambienthome.SleepBlackoutMachine", requireAppShell, "CONCURRENCY-004_lane2") ?: return
+        val ctor6 = SleepBlackoutMachine::class.java.declaredConstructors.firstOrNull { it.parameterCount == 6 }
+        val remoteWakeM = findMethod42e(SleepBlackoutMachine::class.java, "onRemoteWake", 1)
+        check("[CONCURRENCY-004_lane2] SleepBlackoutMachine exposes isSleepFadingProvider & onRemoteWake", ctor6 != null && remoteWakeM != null)
+        if (ctor6 == null || remoteWakeM == null) return
+
+        val wakes = AtomicInteger(0)
+        val fading = AtomicBoolean(true)
+        val m = newSleepMachineStage2b(
+            requireArmedGate = true,
+            onUserWakeHook = { wakes.incrementAndGet() },
+            isSleepFadingProvider = { fading.get() }
+        )
+
+        // 1. Paused HOME press during active 5-step volume fade MUST call onUserWakeHook() even before ambientBlackout is entered!
+        m.onNewIntent(hasBlackoutExtra = false, resumed = false)
+        checkEq("[CONCURRENCY-004_lane2] paused HOME mid-fade invokes onUserWakeHook", 1, wakes.get())
+
+        // 2. Normal onResume(false) during active fade MUST also call onUserWakeHook()!
+        m.onResume(hasBlackoutExtra = false)
+        checkEq("[CONCURRENCY-004_lane2] onResume(false) mid-fade invokes onUserWakeHook", 2, wakes.get())
+
+        // 3. Remote wake (Web Remote hdmi_wake) mid-fade MUST also call onUserWakeHook()!
+        remoteWakeM.invoke(m, false)
+        checkEq("[CONCURRENCY-004_lane2] onRemoteWake mid-fade invokes onUserWakeHook", 3, wakes.get())
+
+        // 4. Negative criterion: when NOT fading, NOT resumed, and NOT in blackout, paused HOME/resume does NOT spam onUserWakeHook
+        fading.set(false)
+        m.onNewIntent(hasBlackoutExtra = false, resumed = false)
+        m.onResume(hasBlackoutExtra = false)
+        checkEq("[CONCURRENCY-004_lane2] non-fading non-blackout transitions do not call onUserWakeHook", 3, wakes.get())
+    }
+
+    private fun testStage2bBug060HdmiWakeExitsAmbientBlackout(requireAppShell: Boolean) {
+        val mainCls = loadAppShellClass("com.will.ambienthome.MainActivity", requireAppShell, "BUG-060_lane2") ?: return
+        val remoteWakeField = RemoteEventPlan::class.java.declaredFields.firstOrNull { it.name == "wakeFromBlackout" }?.apply { isAccessible = true }
+        val handleRemoteM = findMethod42e(mainCls, "handleRemoteEvent", 1)
+        check("[BUG-060_lane2] RemoteEventPlan.wakeFromBlackout & MainActivity.handleRemoteEvent exist", remoteWakeField != null && handleRemoteM != null)
+        if (remoteWakeField == null || handleRemoteM == null) return
+
+        RemoteEvent.consumePendingHdmiWake()
+        val wakes = AtomicInteger(0)
+        val keepScreenLog = CopyOnWriteArrayList<Boolean>()
+        val machine = newSleepMachineStage2b(requireArmedGate = true, onUserWakeHook = { wakes.incrementAndGet() })
+        val decEnter = machine.onSleepTimerBlackout()
+        checkEq("[BUG-060_lane2] entered pitch-black sleep blackout (keepScreenOn=false)", true to false, machine.ambientBlackout to decEnter.keepScreenOn)
+
+        val act = unsafeAllocSvc(mainCls)
+        val store = LauncherStore(SvcMemPrefs(), null)
+        setSvcField(act, "mainHandler", unsafeAllocSvc(Handler::class.java))
+        setSvcField(act, "dialogSlot", SafeDialogSlot<Dialog>(dismissAction = {}))
+        setSvcField(act, "netRecovery", ConnectivityRecoveryTracker())
+        setSvcField(act, "recoveryGate", OnlineRecoveryGate())
+        setSvcField(act, "store", store)
+        setSvcField(act, "state", store.readState())
+        setSvcField(act, "sleepMachine", machine)
+        setSvcField(act, "resumed", true)
+        setSvcField(act, "keepScreenOnHook", { on: Boolean -> keepScreenLog.add(on); Unit })
+
+        // Simulate Web Remote dispatchAction("hdmi_wake") -> markHdmiWakeEvent() + notifyUiEvent(STATE_CHANGED)
+        RemoteEvent.markHdmiWakeEvent()
+        handleRemoteM.invoke(act, RemoteEvent.STATE_CHANGED)
+
+        checkEq("[BUG-060_lane2] hdmi_wake immediately clears ambientBlackout & inAmbientMode",
+            false to false, machine.ambientBlackout to machine.inAmbientMode)
+        checkEq("[BUG-060_lane2] hdmi_wake restores FLAG_KEEP_SCREEN_ON=true & calls onUserWake",
+            listOf(true) to 1, keepScreenLog.toList() to wakes.get())
+        checkEq("[BUG-060_lane2] pending hdmi_wake latch consumed atomically", false, RemoteEvent.consumePendingHdmiWake())
+    }
+
+    private fun testStage2bBug059MediaKeysWakeSleepBlackoutPreserveAudioBlackoutAndReorder(requireAppShell: Boolean) {
+        val mainCls = loadAppShellClass("com.will.ambienthome.MainActivity", requireAppShell, "BUG-059") ?: return
+        val onHomeEventM = findMethod42e(mainCls, "onHomeEvent", 1)
+        val moveStartM = findMethod42e(mainCls, "moveAppToStart", 1)
+        val shiftM = findMethod42e(mainCls, "shiftApp", 2)
+        check("[BUG-059] MainActivity exposes onHomeEvent, shiftApp & moveAppToStart",
+            onHomeEventM != null && moveStartM != null && shiftM != null)
+        if (onHomeEventM == null || moveStartM == null || shiftM == null) return
+
+        val wakes = AtomicInteger(0)
+        val keepOn = AtomicBoolean(true)
+        val machine = newSleepMachineStage2b(requireArmedGate = true, onUserWakeHook = { wakes.incrementAndGet() })
+        val store = LauncherStore(SvcMemPrefs(), null)
+        val act = unsafeAllocSvc(mainCls)
+        setSvcField(act, "mainHandler", unsafeAllocSvc(Handler::class.java))
+        setSvcField(act, "dialogSlot", SafeDialogSlot<Dialog>(dismissAction = {}))
+        setSvcField(act, "store", store)
+        setSvcField(act, "state", store.readState())
+        setSvcField(act, "sleepMachine", machine)
+        setSvcField(act, "resumed", true)
+        setSvcField(act, "keepScreenOnHook", { on: Boolean -> keepOn.set(on); Unit })
+
+        // 1. Sleep Timer Blackout (ambientBlackout=true, audioBlackout=false): hardware media keys MUST exit blackout & call onUserWake!
+        for (ev in listOf(
+            com.will.ambienthome.ui.HomeCanvasView.HomeEvent.MEDIA_PLAY_PAUSE,
+            com.will.ambienthome.ui.HomeCanvasView.HomeEvent.MEDIA_NEXT,
+            com.will.ambienthome.ui.HomeCanvasView.HomeEvent.MEDIA_PREV
+        )) {
+            machine.onSleepTimerBlackout()
+            keepOn.set(false)
+            val beforeWake = wakes.get()
+            onHomeEventM.invoke(act, ev)
+            checkEq("[BUG-059] $ev during Sleep Timer Blackout exits ambientBlackout & restores keepScreenOn",
+                Triple(false, true, beforeWake + 1), Triple(machine.ambientBlackout, keepOn.get(), wakes.get()))
+        }
+
+        // 2. Audio Blackout (ambientBlackout=true, audioBlackout=true): hardware media keys MUST preserve silent screen-off playback!
+        machine.onAudioBlackout(resumed = true)
+        keepOn.set(true)
+        val wakesBeforeAudioKeys = wakes.get()
+        for (ev in listOf(
+            com.will.ambienthome.ui.HomeCanvasView.HomeEvent.MEDIA_PLAY_PAUSE,
+            com.will.ambienthome.ui.HomeCanvasView.HomeEvent.MEDIA_NEXT,
+            com.will.ambienthome.ui.HomeCanvasView.HomeEvent.MEDIA_PREV
+        )) {
+            onHomeEventM.invoke(act, ev)
+            checkEq("[BUG-059] $ev during Audio Blackout preserves screen-off playback",
+                Triple(true, true, wakesBeforeAudioKeys), Triple(machine.ambientBlackout, machine.audioBlackout, wakes.get()))
+        }
+
+        // 3. Stage-1 UX-QW-01 inline reorder wiring in MainActivity (shiftApp + moveAppToStart respecting pinned zone)
+        val apps = listOf(
+            AppEntry("pkg.pin1", "A", "Pin1", true, 1L),
+            AppEntry("pkg.pin2", "A", "Pin2", true, 2L),
+            AppEntry("pkg.u1", "A", "Unpin1", true, 3L),
+            AppEntry("pkg.u2", "A", "Unpin2", true, 4L),
+            AppEntry("pkg.u3", "A", "Unpin3", true, 5L)
+        )
+        val laidOut = store.updateAppsLayout { it.copy(pinnedPackages = listOf("pkg.pin1", "pkg.pin2"), dockOrder = apps.map { a -> a.packageName }) }
+        setSvcField(act, "appRefresh", AppRefreshTracker())
+        setSvcField(act, "state", laidOut)
+        setSvcField(act, "allApps", apps)
+        setSvcField(act, "visibleApps", apps)
+        checkEq("[UX-QW-01] moveAppToStart moves unpinned pkg.u3 to start of unpinned zone (after pinned)",
+            true, moveStartM.invoke(act, "pkg.u3") as Boolean)
+        val orderedAfterMove = (getSvcField(act, "visibleApps") as List<*>).map { (it as AppEntry).packageName }
+        checkEq("[UX-QW-01] unpinned moveToStart respects pinned boundary",
+            listOf("pkg.pin1", "pkg.pin2", "pkg.u3", "pkg.u1", "pkg.u2"), orderedAfterMove)
+    }
+
+    private fun testStage2bConcurrency006BackupMainThreadMarshal(requireAppShell: Boolean) {
+        val setCls = loadAppShellClass("com.will.ambienthome.SettingsActivity", requireAppShell, "CONCURRENCY-006")
+        val extraCls = loadAppShellClass("com.will.ambienthome.SettingsExtraHelper", requireAppShell, "CONCURRENCY-006")
+        if (setCls == null || extraCls == null) return
+
+        // 1. SettingsActivity.resumed MUST be @Volatile
+        val resumedField = setCls.getDeclaredField("resumed")
+        checkEq("[CONCURRENCY-006] SettingsActivity.resumed is @Volatile", true, java.lang.reflect.Modifier.isVolatile(resumedField.modifiers))
+
+        val impM = findMethod42e(extraCls, "commitBackupImportAsync", 3)!!
+        val tmpDir = Files.createTempDirectory("cc7_s2b_conc006_").toFile()
+        val svcListenerField = LanWebRemoteService::class.java.getDeclaredField("statusListener").apply { isAccessible = true }
+        try {
+            val ctx = unsafeAllocSvc(SvcTestContext::class.java).init(tmpDir, SvcMemPrefs())
+            val store = LauncherStore(SvcMemPrefs(), null)
+            val s0 = store.updateFeatures { f -> f.copy(webRemote = WebRemoteConfig(enabled = false, port = 8765, pin = "123456")) }
+            val s1 = s0.copy(features = s0.features.copy(webRemote = s0.features.webRemote.copy(enabled = true)))
+            val stRef = AtomicReference(s0)
+            val resumed = AtomicBoolean(true)
+            val gate = GenerationGate()
+            val callOrder = CopyOnWriteArrayList<String>()
+            val mainQueue = CopyOnWriteArrayList<Runnable>()
+            val toasts = CopyOnWriteArrayList<String>()
+
+            val hostIface = Class.forName("${extraCls.name}\$Host")
+            val host = Proxy.newProxyInstance(extraCls.classLoader, arrayOf(hostIface)) { _, m, a ->
+                when (m.name) {
+                    "currentState" -> stRef.get()
+                    "currentIp" -> "192.168.50.50"
+                    "currentSsid" -> "Home5G"
+                    "isResumedNow" -> resumed.get()
+                    "nextDialogGen" -> gate.next()
+                    "invalidateDialogGen" -> { gate.invalidate(); Unit }
+                    "isDialogGenCurrent" -> gate.isCurrent((a[0] as Number).toLong())
+                    "onBackupImported" -> {
+                        val next = a[0] as LauncherState
+                        stRef.set(next)
+                        callOrder.add("onBackupImported:${next.features.webRemote.enabled}")
+                        Unit
+                    }
+                    else -> null
+                }
+            }
+            val extra = instantiateSettingsExtraHelper(extraCls, store, { it() }, { it() }, host)
+            setSvcField(extra, "appContextProvider", { ctx })
+            setSvcField(extra, "activityAliveCheck", { true })
+            setSvcField(extra, "rowsBinder", { Unit })
+            setSvcField(extra, "mainPoster", { r: Runnable -> mainQueue.add(r); true })
+            setSvcField(extra, "sdkIntProvider", { 33 })
+            setSvcField(extra, "notifPermissionChecker", { false })
+            setSvcField(extra, "notifPermissionRequester", { _: Array<String>, _: Int -> callOrder.add("requestNotifPerm"); Unit })
+            setSvcField(extra, "toastEmitter", { m: String -> toasts.add(m); Unit })
+            setSvcField(extra, "webRemoteSync", { _: Context, en: Boolean ->
+                callOrder.add("webRemoteSync:$en")
+                // Emit transient stopped status (from old instance teardown) followed by BindException error
+                LanWebRemoteService.reportServerStatus(false, 0, "")
+                LanWebRemoteService.reportServerStatus(false, 8765, "BindException: Address already in use")
+                Unit
+            })
+
+            // Step A: Before mainQueue runs, syncWebRemoteAfterBackupApply MUST NOT have run off-main!
+            val g1 = gate.next()
+            impM.invoke(extra, ctx, SettingsBackupCodec.BackupResult(true, "ok", s1, rawJson = SettingsBackupCodec.encode(s1)), g1)
+            checkEq("[CONCURRENCY-006] 0 off-main webRemoteSync or statusListener attach before mainQueue drain",
+                emptyList<String>() to null, callOrder.toList() to svcListenerField.get(null))
+
+            // Step B: Drain mainQueue -> onBackupImported runs FIRST, then requestNotifPerm, then webRemoteSync(true),
+            // transient ServerStatus(false,0,"") is ignored (seeing enabled=true), and localized port-bind error surfaces!
+            while (mainQueue.isNotEmpty()) mainQueue.removeAt(0).run()
+            checkEq("[CONCURRENCY-006] strict main-thread ordering: onBackupImported -> requestNotifPerm -> webRemoteSync",
+                listOf("onBackupImported:true", "requestNotifPerm", "webRemoteSync:true"), callOrder.toList())
+            check("[CONCURRENCY-006] transient stopped ignored & BindException error surfaced in Russian ($toasts)",
+                toasts.any { it.contains("Порт :8765") })
+
+            // Step C: Unchanged webRemote config -> 0 webRemoteSync calls!
+            callOrder.clear()
+            val s2SameWeb = stRef.get().copy(appearance = stRef.get().appearance.copy(dimPercent = 48))
+            impM.invoke(extra, ctx, SettingsBackupCodec.BackupResult(true, "ok", s2SameWeb, rawJson = SettingsBackupCodec.encode(s2SameWeb)), gate.next())
+            while (mainQueue.isNotEmpty()) mainQueue.removeAt(0).run()
+            checkEq("[CONCURRENCY-006] unchanged webRemote config skips webRemoteSync", listOf("onBackupImported:true"), callOrder.toList())
+
+            // Step D: Pausing between IO commit and mainQueue drain never leaks static statusListener!
+            callOrder.clear()
+            val s3Off = stRef.get().copy(features = stRef.get().features.copy(webRemote = stRef.get().features.webRemote.copy(enabled = false)))
+            val s4On = s3Off.copy(features = s3Off.features.copy(webRemote = s3Off.features.webRemote.copy(enabled = true)))
+            impM.invoke(extra, ctx, SettingsBackupCodec.BackupResult(true, "ok", s3Off, rawJson = SettingsBackupCodec.encode(s3Off)), gate.next())
+            while (mainQueue.isNotEmpty()) mainQueue.removeAt(0).run()
+            callOrder.clear()
+            impM.invoke(extra, ctx, SettingsBackupCodec.BackupResult(true, "ok", s4On, rawJson = SettingsBackupCodec.encode(s4On)), gate.next())
+            resumed.set(false)
+            while (mainQueue.isNotEmpty()) mainQueue.removeAt(0).run()
+            checkEq("[CONCURRENCY-006] paused activity syncs service without leaking static statusListener",
+                null, svcListenerField.get(null))
+            findMethod42e(extraCls, "onDestroy", 0)!!.invoke(extra)
+        } finally {
+            LanWebRemoteService.setStatusListener(null)
+            resetServiceCompanionStatus()
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun testStage2bConcurrency026GracefulShutdownAndBackupNotify(requireAppShell: Boolean) {
+        val setCls = loadAppShellClass("com.will.ambienthome.SettingsActivity", requireAppShell, "CONCURRENCY-026")
+        val extraCls = loadAppShellClass("com.will.ambienthome.SettingsExtraHelper", requireAppShell, "CONCURRENCY-026")
+        if (setCls == null || extraCls == null) return
+
+        // 1. Bytecode verification on SettingsActivity.onDestroy(): localIo MUST use graceful shutdown() (NOT shutdownNow()!)
+        val destroyCalls = extractMethodCallSequenceFromClassBytes(setCls, "onDestroy")
+        val shutdownCount = destroyCalls.count { it.first.endsWith("ExecutorService") && it.second == "shutdown" }
+        val shutdownNowCount = destroyCalls.count { it.first.endsWith("ExecutorService") && it.second == "shutdownNow" }
+        checkEq("[CONCURRENCY-026] SettingsActivity.onDestroy calls graceful shutdown() on localIo (1 shutdown, 1 shutdownNow on netIo)",
+            1 to 1, shutdownCount to shutdownNowCount)
+
+        // 2. Live durable fsync write on localIo completes cleanly under graceful shutdown without ClosedByInterruptException
+        // AND commitBackupImportAsync / commitBackupRollbackAsync emit RemoteEvent.STATE_CHANGED!
+        val tmpDir = Files.createTempDirectory("cc7_s2b_conc026_").toFile()
+        try {
+            val ctx = unsafeAllocSvc(SvcTestContext::class.java).init(tmpDir, SvcMemPrefs())
+            val localExec = newDaemonSingleExecutor("test-conc026-local-io")
+            val started = CountDownLatch(1)
+            val allowWrite = CountDownLatch(1)
+            val writeDone = CountDownLatch(1)
+            val exportResRef = AtomicReference<SettingsBackupCodec.BackupResult?>(null)
+            val interruptedRef = AtomicBoolean(false)
+            try {
+                localExec.execute {
+                    started.countDown()
+                    val released = try { allowWrite.await(2, TimeUnit.SECONDS) } catch (_: InterruptedException) { interruptedRef.set(true); false }
+                    if (!released && !interruptedRef.get()) interruptedRef.set(true)
+                    interruptedRef.compareAndSet(false, Thread.currentThread().isInterrupted)
+                    exportResRef.set(SettingsBackupCodec.exportToDisk(ctx, LauncherState(appearance = AppearanceState(dimPercent = 60))))
+                    writeDone.countDown()
+                }
+                check("[CONCURRENCY-026] in-flight durable write started", started.await(2, TimeUnit.SECONDS))
+                // Graceful shutdown() (matching SettingsActivity.onDestroy) lets in-flight FileChannel.force(true) complete cleanly!
+                if (shutdownCount >= 1) localExec.shutdown() else localExec.shutdownNow()
+                allowWrite.countDown()
+                check("[CONCURRENCY-026] in-flight durable write finished", writeDone.await(3, TimeUnit.SECONDS))
+                checkEq("[CONCURRENCY-026] durable fsync write not interrupted & backup exported cleanly",
+                    false to true, interruptedRef.get() to (exportResRef.get()?.success == true))
+            } finally {
+                allowWrite.countDown()
+                localExec.shutdownNow()
+            }
+
+            // 3. Quick BACK after confirming backup import/rollback still notifies MainActivity via RemoteEvent.STATE_CHANGED!
+            val uiEvents = CopyOnWriteArrayList<RemoteEvent>()
+            LanWebRemoteService.setUiEventListener { ev -> uiEvents.add(ev) }
+            val store = LauncherStore(SvcMemPrefs(), null)
+            val s0 = store.updateAppearance { it.copy(dimPercent = 12) }
+            val s1 = s0.copy(appearance = s0.appearance.copy(dimPercent = 48))
+            val stRef = AtomicReference(s0)
+            val extra = instantiateSettingsExtraHelper(extraCls, store, { it() }, { it() }, buildSettingsHostProxy(extraCls, stRef, resumedRef = AtomicBoolean(false)))
+            setSvcField(extra, "mainPoster", { _: Runnable -> false }) // simulate SettingsActivity destroyed before mainHandler runs
+            setSvcField(extra, "activityAliveCheck", { false })
+            setSvcField(extra, "webRemoteSync", { _: Context, _: Boolean -> Unit })
+            findMethod42e(extraCls, "commitBackupImportAsync", 3)!!.invoke(
+                extra, ctx, SettingsBackupCodec.BackupResult(true, "ok", s1, rawJson = SettingsBackupCodec.encode(s1)), 1L
+            )
+            checkEq("[CONCURRENCY-026] backup import emits RemoteEvent.STATE_CHANGED even on quick BACK",
+                listOf(RemoteEvent.STATE_CHANGED), uiEvents.toList())
+            uiEvents.clear()
+            findMethod42e(extraCls, "commitBackupRollbackAsync", 2)!!.invoke(extra, ctx, 2L)
+            checkEq("[CONCURRENCY-026] backup rollback emits RemoteEvent.STATE_CHANGED even on quick BACK",
+                listOf(RemoteEvent.STATE_CHANGED), uiEvents.toList())
+        } finally {
+            LanWebRemoteService.setUiEventListener(null)
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun testStage2bBug004BackupImportAndRollbackStampBootId(requireAppShell: Boolean) {
+        val extraCls = loadAppShellClass("com.will.ambienthome.SettingsExtraHelper", requireAppShell, "BUG-004_lane2") ?: return
+        val applyM = findMethod42e(extraCls, "executeTvBackupApply", 2)!!
+        val rbM = findMethod42e(extraCls, "commitBackupRollbackAsync", 2)!!
+        val tmpDir = Files.createTempDirectory("cc7_s2b_bug004_").toFile()
+        try {
+            val ctx = unsafeAllocSvc(SvcTestContext::class.java).init(tmpDir, SvcMemPrefs())
+            val store = LauncherStore(SvcMemPrefs(), null)
+            val s0 = store.readState() // bootAutoLaunch disabled, lastHandledBootId = ""
+            val stRef = AtomicReference(s0)
+            val extra = instantiateSettingsExtraHelper(extraCls, store, { it() }, { it() }, buildSettingsHostProxy(extraCls, stRef))
+            setSvcField(extra, "bootIdReader", { "boot-current-2026" })
+            setSvcField(extra, "mainPoster", { r: Runnable -> r.run(); true })
+            setSvcField(extra, "activityAliveCheck", { true })
+            setSvcField(extra, "rowsBinder", { Unit })
+            setSvcField(extra, "toastEmitter", { _: String -> Unit })
+            setSvcField(extra, "webRemoteSync", { _: Context, _: Boolean -> Unit })
+
+            // 1. Import JSON backup enabling bootAutoLaunch -> MUST stamp "boot-current-2026" (NOT leave "" to fire in current session!)
+            val importedCandidate = s0.copy(
+                features = s0.features.copy(bootAutoLaunch = BootAutoLaunchConfig(enabled = true, packageName = "org.tv.kodi", lastHandledBootId = "old-foreign-boot"))
+            )
+            val res = applyM.invoke(
+                extra, ctx, SettingsBackupCodec.BackupResult(true, "ok", importedCandidate, rawJson = SettingsBackupCodec.encode(importedCandidate))
+            ) as SettingsBackupCodec.ImportApplyResult
+            val afterBoot = store.readState().features.bootAutoLaunch
+            checkEq("[BUG-004_lane2] backup import stamps current bootId on newly enabled bootAutoLaunch",
+                SettingsBackupCodec.ImportStatus.APPLIED to "boot-current-2026", res.status to afterBoot.lastHandledBootId)
+            checkEq("[BUG-004_lane2] does NOT trigger in current boot, DOES trigger on next reboot",
+                false to true,
+                BootAutoLaunch.shouldTrigger("boot-current-2026", afterBoot) to BootAutoLaunch.shouldTrigger("boot-next-2026", afterBoot))
+
+            // 2. Rollback to a pre-import undo state that had bootAutoLaunch enabled with stale bootId while current state has it disabled -> ALSO stamps current bootId!
+            val undoWithStaleBoot = s0.copy(
+                features = s0.features.copy(bootAutoLaunch = BootAutoLaunchConfig(enabled = true, packageName = "org.tv.vlc", lastHandledBootId = "stale-boot-0"))
+            )
+            store.updateFeatures { f -> f.copy(bootAutoLaunch = BootAutoLaunchConfig(enabled = false, packageName = "", lastHandledBootId = "")) }
+            SettingsBackupCodec.savePreImportUndo(ctx, undoWithStaleBoot)
+            rbM.invoke(extra, ctx, 1L)
+            val rolledBoot = store.readState().features.bootAutoLaunch
+            checkEq("[BUG-004_lane2] backup rollback stamps current bootId when re-enabling bootAutoLaunch",
+                "org.tv.vlc" to "boot-current-2026", rolledBoot.packageName to rolledBoot.lastHandledBootId)
+            checkEq("[BUG-004_lane2] rolled-back bootAutoLaunch triggers only after actual reboot",
+                false to true,
+                BootAutoLaunch.shouldTrigger("boot-current-2026", rolledBoot) to BootAutoLaunch.shouldTrigger("boot-reboot-2", rolledBoot))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun testStage2bUxQw03BackupDiffPreviewRollbackSummaryAndCorruptToast(requireAppShell: Boolean) {
+        val obsKt = loadAppShellClass("com.will.ambienthome.MainSystemObserversKt", requireAppShell, "UX-QW-03_lane2")
+        val extraCls = loadAppShellClass("com.will.ambienthome.SettingsExtraHelper", requireAppShell, "UX-QW-03_lane2")
+        if (obsKt == null || extraCls == null) return
+
+        val fmtImpM = findMethod42e(obsKt, "formatBackupImportConfirmMessage", 4)
+        val fmtRbM = findMethod42e(obsKt, "formatBackupRollbackConfirmMessage", 2)
+        val handleResM = findMethod42e(extraCls, "handleLoadedBackupResult", 4)
+        val rbM = findMethod42e(extraCls, "rollbackBackup", 0)
+        check("[UX-QW-03_lane2] formatBackupImportConfirmMessage, formatBackupRollbackConfirmMessage, handleLoadedBackupResult & rollbackBackup exist",
+            fmtImpM != null && fmtRbM != null && handleResM != null && rbM != null)
+        if (fmtImpM == null || fmtRbM == null || handleResM == null || rbM == null) return
+
+        // 1. Russian 'Было → Станет' preview + Web Remote warning without mutating store
+        val cur = LauncherState(
+            appearance = AppearanceState(dimPercent = 22),
+            features = FeatureState(webRemote = WebRemoteConfig(enabled = true, port = 8765, pin = "123456"))
+        )
+        val cand = cur.copy(
+            appearance = cur.appearance.copy(dimPercent = 48),
+            features = cur.features.copy(webRemote = cur.features.webRemote.copy(enabled = false, port = 9090))
+        )
+        val preview = fmtImpM.invoke(null, "ambient_home_backup.json", cur, cand, SettingsBackupCodec.encode(cand)) as String
+        check("[UX-QW-03_lane2] import confirm message shows 'Было → Станет' diff & Web Remote disable warning ($preview)",
+            preview.contains("Было → Станет") && preview.contains("22%") && preview.contains("48%") && preview.contains("Web-пульт"))
+
+        // 2. handleLoadedBackupResult MUST explicitly toast res.message when !res.notFound (corrupt/future schema) BEFORE opening SAF picker!
+        val tmpDir = Files.createTempDirectory("cc7_s2b_uxqw03_").toFile()
+        try {
+            val ctx = unsafeAllocSvc(SvcTestContext::class.java).init(tmpDir, SvcMemPrefs())
+            val store = LauncherStore(SvcMemPrefs(), null)
+            store.replaceStateIfChanged({ cur }, { true }, true)
+            val stRef = AtomicReference(cur)
+            val gate = GenerationGate()
+            val events = CopyOnWriteArrayList<String>()
+            val confirmMessages = CopyOnWriteArrayList<String>()
+            val extra = instantiateSettingsExtraHelper(extraCls, store, { it() }, { it() }, buildSettingsHostProxy(extraCls, stRef, dialogGate = gate))
+            setSvcField(extra, "appContextProvider", { ctx })
+            setSvcField(extra, "activityAliveCheck", { true })
+            setSvcField(extra, "mainPoster", { r: Runnable -> r.run(); true })
+            setSvcField(extra, "toastEmitter", { m: String -> events.add("toast:$m"); Unit })
+            setSvcField(extra, "safPickerOpener", { events.add("safPicker"); true })
+            setSvcField(extra, "confirmDialogBuilder", { _: String, msg: String, _: String, _: () -> Unit, _: () -> Unit ->
+                confirmMessages.add(msg); unsafeAllocSvc(Dialog::class.java)
+            })
+
+            // Case A: Corrupt/future-schema disk file (!notFound) -> toast(res.message) strictly BEFORE safPicker!
+            val gCorrupt = gate.next()
+            handleResM.invoke(
+                extra, gCorrupt,
+                SettingsBackupCodec.BackupResult(false, "Бэкап создан в более новой версии приложения", notFound = false),
+                true, null
+            )
+            checkEq("[UX-QW-03_lane2] corrupt/future-schema disk backup toasts error BEFORE opening SAF picker",
+                listOf("toast:Бэкап создан в более новой версии приложения", "safPicker"), events.toList())
+
+            // Case B: Missing disk file (notFound=true) -> opens SAF picker quietly without error toast!
+            events.clear()
+            handleResM.invoke(
+                extra, gate.next(),
+                SettingsBackupCodec.BackupResult(false, "Файл не найден", notFound = true),
+                true, null
+            )
+            checkEq("[UX-QW-03_lane2] notFound disk backup opens SAF picker without error toast", listOf("safPicker"), events.toList())
+
+            // Case C: Pre-import undo rollback confirmation shows savedAtMs ("Сохранено:") + summary + change count!
+            SettingsBackupCodec.savePreImportUndo(ctx, cand)
+            confirmMessages.clear()
+            rbM.invoke(extra)
+            check("[UX-QW-03_lane2] rollback confirm dialog includes savedAtMs ('Сохранено:') & change summary ($confirmMessages)",
+                confirmMessages.size == 1 && confirmMessages[0].contains("Сохранено:") && confirmMessages[0].contains("Было → Станет"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun testStage2bUxQw04LocalizedWarningsSectionsAndServiceHints(requireAppShell: Boolean) {
+        val policyKt = loadAppShellClass("com.will.ambienthome.AppLifecyclePolicyKt", requireAppShell, "UX-QW-04_lane2")
+        val extraCls = loadAppShellClass("com.will.ambienthome.SettingsExtraHelper", requireAppShell, "UX-QW-04_lane2")
+        val svcCompCls = loadAppShellClass("com.will.ambienthome.LanWebRemoteService\$Companion", requireAppShell, "UX-QW-04_lane2")
+        if (policyKt == null || extraCls == null || svcCompCls == null) return
+
+        val locSecM = findMethod42e(extraCls, "localizeBackupSectionKey", 1)
+        val warnM = findMethod42e(extraCls, "formatBackupImportWarnings", 1)
+        val hintM = findMethod42e(policyKt, "localizeWebRemoteErrorHint", 2)
+        val svcErrM = findMethod42e(svcCompCls, "formatServiceError", 3)
+        check("[UX-QW-04_lane2] localizeBackupSectionKey, formatBackupImportWarnings, localizeWebRemoteErrorHint & formatServiceError exist",
+            locSecM != null && warnM != null && hintM != null && svcErrM != null)
+        if (locSecM == null || warnM == null || hintM == null || svcErrM == null) return
+
+        val extra = instantiateSettingsExtraHelper(extraCls, LauncherStore(SvcMemPrefs(), null), { it() }, { it() }, buildSettingsHostProxy(extraCls, AtomicReference(LauncherState())))
+
+        // 1. All 8 backup section keys map to Russian labels
+        val secKeys = listOf("appearance", "layout", "night", "weather", "webRemote", "wol", "bootAutoLaunch", "sleep")
+        val secLabels = secKeys.map { k -> k to (locSecM.invoke(extra, k) as String) }
+        check("[UX-QW-04_lane2] all 8 backup section keys localized to distinct Russian labels ($secLabels)",
+            secLabels.all { (k, v) -> v != k && v.any { ch -> ch in 'А'..'я' } } && secLabels.map { it.second }.toSet().size == 8)
+
+        // 2. Warning dot-paths localized in UI formatter while raw wire keys from SettingsBackupCodec.collectImportWarnings stay English!
+        val badWireJson = """{"schemaVersion":3,"appearance":{"dimPercent":"bad"},"wol":{"broadcastIp":"999.9.9.9"},"webRemote":{"port":"bad"}}"""
+        val rawWarnings = SettingsBackupCodec.collectImportWarnings(badWireJson)
+        check("[UX-QW-04_lane2] raw wire keys preserved for API compatibility ($rawWarnings)",
+            rawWarnings.containsAll(listOf("appearance.dimPercent", "wol.broadcastIp", "webRemote.port")))
+        val uiToast = warnM.invoke(extra, rawWarnings) as String
+        check("[UX-QW-04_lane2] UI toast localizes dot-paths to Russian without raw English dot-paths ($uiToast)",
+            uiToast.contains("Затемнение обоев") && uiToast.contains("Широковещательный IP (WoL)") &&
+                uiToast.contains("Порт LAN Web-пульта") && !uiToast.contains("appearance.dimPercent"))
+
+        // 3. Service start error formatting maps BindException / SecurityException / FGS restriction to Russian hints while keeping unknown Throwable context
+        val bindHint = svcErrM.invoke(LanWebRemoteService.Companion, "Ошибка запуска", java.net.BindException("Address already in use"), 8765) as String
+        val secHint = svcErrM.invoke(LanWebRemoteService.Companion, "Ошибка запуска", SecurityException("denied"), 8765) as String
+        val fgsHint = hintM.invoke(null, "ForegroundServiceStartNotAllowedException: bg blocked", 8765) as String
+        val unkHint = svcErrM.invoke(LanWebRemoteService.Companion, "Ошибка запуска", IllegalStateException("custom_socket_err"), 8765) as String
+        check("[UX-QW-04_lane2] BindException mapped to Russian port hint ($bindHint)", bindHint.contains("Порт :8765") && !bindHint.contains("BindException"))
+        check("[UX-QW-04_lane2] SecurityException mapped to Russian permission hint ($secHint)", secHint.contains("разрешений") && !secHint.contains("SecurityException"))
+        check("[UX-QW-04_lane2] ForegroundServiceStartNotAllowedException mapped to Russian foreground hint ($fgsHint)", fgsHint.contains("Фоновый запуск ограничен"))
+        check("[UX-QW-04_lane2] unknown Throwable preserves diagnostic context ($unkHint)", unkHint.contains("custom_socket_err"))
+    }
+
+    private fun testStage2bUxQw05SettingsObsidianGlassLayoutChevronsAndFooter(requireAppShell: Boolean) {
+        val setCompCls = loadAppShellClass("com.will.ambienthome.SettingsActivity\$Companion", requireAppShell, "UX-QW-05")
+        val extraKt = loadAppShellClass("com.will.ambienthome.SettingsExtraHelperKt", requireAppShell, "UX-QW-05")
+        if (setCompCls == null || extraKt == null) return
+
+        val metricsM = findMethod42e(setCompCls, "computeSettingsLayoutMetrics", 4)
+        val fmtRowM = findMethod42e(extraKt, "formatSettingRowDisplayValue", 3)
+        check("[UX-QW-05] SettingsActivity.computeSettingsLayoutMetrics & formatSettingRowDisplayValue exist",
+            metricsM != null && fmtRowM != null)
+        if (metricsM == null || fmtRowM == null) return
+
+        // 1. Verify >=5% TV overscan margins, centered maxWidth = min(safeW, (1480*u).toInt()), Day vs Night Obsidian Glass tokens & D-pad footer
+        for ((w, h, dens) in listOf(Triple(1280, 720, 1.33f), Triple(1920, 1080, 2.0f), Triple(2560, 1080, 2.0f), Triple(3840, 2160, 3.0f))) {
+            val dayM = metricsM.invoke(SettingsActivity.Companion, w, h, dens, false)!!
+            val nightM = metricsM.invoke(SettingsActivity.Companion, w, h, dens, true)!!
+            val padH = getSvcField(dayM, "padH") as Int
+            val padV = getSvcField(dayM, "padV") as Int
+            val safeW = getSvcField(dayM, "safeW") as Int
+            val colW = getSvcField(dayM, "columnWidthPx") as Int
+            val u = com.will.ambienthome.ui.UiDesignSpec.scaleUnit(h)
+            val expColW = minOf(safeW, (1480f * u).toInt())
+            check("[UX-QW-05] ${w}x${h} enforces >=5% overscan margins (padH=$padH padV=$padV)",
+                padH >= kotlin.math.ceil(w * 0.05).toInt() && padV >= kotlin.math.ceil(h * 0.05).toInt())
+            checkEq("[UX-QW-05] ${w}x${h} constrains centered column width to min(safeW, 1480*u)", expColW, colW)
+            val dayBg = (getSvcField(dayM, "backdropColors") as IntArray).toList()
+            val nightBg = (getSvcField(nightM, "backdropColors") as IntArray).toList()
+            val dayRim = getSvcField(dayM, "rimColor") as Int
+            val nightRim = getSvcField(nightM, "rimColor") as Int
+            check("[UX-QW-05] ${w}x${h} adapts Obsidian Glass backdrop & rim to Night Cinema warm tint",
+                dayBg != nightBg && dayRim != nightRim)
+            checkEq("[UX-QW-05] fixed D-pad footer text", "◀/▶ изменить · OK выбрать · Назад — выход", getSvcField(dayM, "footerText"))
+        }
+
+        // 2. Row affordances: cyclic '◀  val  ▶', picker/navigation trailing '›', instant action plain
+        checkEq("[UX-QW-05] cyclic row affordance", "◀  35%  ▶", fmtRowM.invoke(null, "35%", true, false))
+        checkEq("[UX-QW-05] picker row with value trailing chevron", "Москва  ›", fmtRowM.invoke(null, "Москва", false, true))
+        checkEq("[UX-QW-05] navigation row empty value trailing chevron", "›", fmtRowM.invoke(null, "", false, true))
+        checkEq("[UX-QW-05] instant action row omits chevron", "Сохранено", fmtRowM.invoke(null, "Сохранено", false, false))
+    }
+
+    private fun testStage2bFeatQw02PresetsNightDimWallpaperPickerRefreshDailyAndAudioBlackout(requireAppShell: Boolean) {
+        val policyKt = loadAppShellClass("com.will.ambienthome.AppLifecyclePolicyKt", requireAppShell, "FEAT-QW-02_lane2")
+        val setCls = loadAppShellClass("com.will.ambienthome.SettingsActivity", requireAppShell, "FEAT-QW-02_lane2")
+        val extraCls = loadAppShellClass("com.will.ambienthome.SettingsExtraHelper", requireAppShell, "FEAT-QW-02_lane2")
+        val mainCls = loadAppShellClass("com.will.ambienthome.MainActivity", requireAppShell, "FEAT-QW-02_lane2")
+        if (policyKt == null || setCls == null || extraCls == null || mainCls == null) return
+
+        val fmtWpIntM = findMethod42e(policyKt, "formatWallpaperIntervalLabel", 1)
+        val buildChoicesM = findMethod42e(policyKt, "buildWallpaperChoiceItems", 4)
+        val stepNightDimM = findMethod42e(extraCls, "stepNightDimLocked", 1)
+        val openWpPickerM = findMethod42e(setCls, "openWallpaperItemPicker", 0)
+        val prepDailyM = findMethod42e(setCls, "prepareRefreshDailyState", 0)
+        val shortcutM = findMethod42e(mainCls, "onAmbientAudioBlackoutShortcut", 1)
+        val audioBlackout2M = findMethod42e(SleepBlackoutMachine::class.java, "onAudioBlackout", 2)
+        check("[FEAT-QW-02_lane2] all Stage-2B FEAT-QW-02 hooks & methods exist",
+            fmtWpIntM != null && buildChoicesM != null && stepNightDimM != null &&
+                openWpPickerM != null && prepDailyM != null && shortcutM != null && audioBlackout2M != null)
+        if (fmtWpIntM == null || buildChoicesM == null || stepNightDimM == null ||
+            openWpPickerM == null || prepDailyM == null || shortcutM == null || audioBlackout2M == null) return
+
+        // 1. Expanded WP_INTERVALS (up to 1440m with hour labels), DIM_VALUES (22 -> 35 preserved), AMBIENT_VALUES (1/2/30/60m)
+        check("[FEAT-QW-02_lane2] WP_INTERVALS includes 120..1440m", listOf(120, 240, 360, 720, 1440).all { it in WP_INTERVALS })
+        checkEq("[FEAT-QW-02_lane2] hour labels for 120m and 1440m", "2 ч" to "24 ч",
+            (fmtWpIntM.invoke(null, 120) as String) to (fmtWpIntM.invoke(null, 1440) as String))
+        checkEq("[FEAT-QW-02_lane2] DIM_VALUES preserves 22 -> 35 step", 35, nextPresetInt(DIM_VALUES, 22))
+        check("[FEAT-QW-02_lane2] AMBIENT_VALUES includes 1, 2, 30, 60m", listOf(1, 2, 30, 60).all { it in AMBIENT_VALUES })
+
+        // 2. Cyclic 'Ночное затемнение' (nightDimPercent 30-82%) in SettingsExtraHelper
+        val store = LauncherStore(SvcMemPrefs(), null)
+        val stRef = AtomicReference(store.readState())
+        val extra = instantiateSettingsExtraHelper(extraCls, store, { it() }, { it() }, buildSettingsHostProxy(extraCls, stRef))
+        val seenNightDims = LinkedHashSet<Int>()
+        repeat(8) {
+            val next = stepNightDimM.invoke(extra, 1) as LauncherState
+            seenNightDims.add(next.features.night.nightDimPercent)
+        }
+        checkEq("[FEAT-QW-02_lane2] stepNightDimLocked cycles all 6 nightDimPercent presets 30..82%",
+            setOf(30, 40, 50, 55, 68, 82), seenNightDims)
+
+        // 3. TV 'Выбрать обои…' 0-bitmap choice-list picker & 'Обновить Фото дня'
+        val tmpDir = Files.createTempDirectory("cc7_s2b_featqw02_").toFile()
+        try {
+            val ctx = unsafeAllocSvc(SvcTestContext::class.java).init(tmpDir, SvcMemPrefs())
+            val setAct = unsafeAllocSvc(setCls)
+            val setStore = LauncherStore(SvcMemPrefs(), null)
+            val customState = setStore.updateAppearance { it.copy(wallpaperSource = WallpaperSource.ALL) }
+            val pickedDialogItems = AtomicReference<List<Pair<String, String>>?>(null)
+            val pickedCb = AtomicReference<((String) -> Unit)?>(null)
+            val uiEvents = CopyOnWriteArrayList<RemoteEvent>()
+            LanWebRemoteService.setUiEventListener { ev -> uiEvents.add(ev) }
+
+            setSvcField(setAct, "store", setStore)
+            setSvcField(setAct, "state", customState)
+            setSvcField(setAct, "resumed", true)
+            setSvcField(setAct, "dialogGen", GenerationGate())
+            setSvcField(setAct, "dialogSlot", SafeDialogSlot<Dialog>(dismissAction = {}))
+            setSvcField(setAct, "activityAliveCheck", { true })
+            setSvcField(setAct, "appContextProvider", { ctx })
+            setSvcField(setAct, "localIoSubmitter", { r: () -> Unit -> r(); true })
+            setSvcField(setAct, "mainPoster", { r: Runnable -> r.run(); true })
+            setSvcField(setAct, "rowsBinder", { Unit })
+            setSvcField(setAct, "toastEmitter", { _: String, _: Boolean -> Unit })
+            setSvcField(setAct, "customWallpaperNamesReader", { _: Context -> listOf("aurora.jpg", "forest.png") })
+            setSvcField(setAct, "wallpaperChoiceDialogBuilder", { _: String, items: List<Pair<String, String>>, onPick: (String) -> Unit, _: () -> Unit ->
+                pickedDialogItems.set(items); pickedCb.set(onPick); unsafeAllocSvc(Dialog::class.java)
+            })
+
+            openWpPickerM.invoke(setAct)
+            val items = pickedDialogItems.get().orEmpty()
+            checkEq("[FEAT-QW-02_lane2] ALL wallpaper choice list has 2 custom + 5 builtin (0 bitmaps)", 7, items.size)
+            pickedCb.get()?.invoke("3")
+            checkEq("[FEAT-QW-02_lane2] picking wallpaper #3 persists index & notifies STATE_CHANGED",
+                3 to listOf(RemoteEvent.STATE_CHANGED), setStore.wallpaperIndexFor(WallpaperSource.ALL) to uiEvents.toList())
+
+            val dailySwitched = prepDailyM.invoke(setAct) as LauncherState
+            checkEq("[FEAT-QW-02_lane2] prepareRefreshDailyState switches source to ONLINE_DAILY",
+                WallpaperSource.ONLINE_DAILY, dailySwitched.appearance.wallpaperSource)
+            val retPlan6M = findMethod42e(policyKt, "planSettingsReturn", 6)!!
+            val planDaily = retPlan6M.invoke(null, customState, dailySwitched, false, true, true, true) as SettingsReturnPlan
+            checkEq("[FEAT-QW-02_lane2] planSettingsReturn sets refreshDailyWallpaper=true",
+                true, SettingsReturnPlan::class.java.getDeclaredField("refreshDailyWallpaper").apply { isAccessible = true }.getBoolean(planDaily))
+
+            // 4. 3-state Audio Blackout clock preset + DPAD_DOWN shortcut keeping FLAG_KEEP_SCREEN_ON active!
+            val keepOnFlags = CopyOnWriteArrayList<Boolean>()
+            val mainAct = unsafeAllocSvc(mainCls)
+            val machine = newSleepMachineStage2b(requireArmedGate = true)
+            setSvcField(mainAct, "mainHandler", unsafeAllocSvc(Handler::class.java))
+            setSvcField(mainAct, "dialogSlot", SafeDialogSlot<Dialog>(dismissAction = {}))
+            setSvcField(mainAct, "state", customState)
+            setSvcField(mainAct, "sleepMachine", machine)
+            setSvcField(mainAct, "resumed", true)
+            setSvcField(mainAct, "keepScreenOnHook", { on: Boolean -> keepOnFlags.add(on); Unit })
+            for (preset in listOf(0, 1, 2)) {
+                val ok = shortcutM.invoke(mainAct, preset) as Boolean
+                val curPreset = SleepBlackoutMachine::class.java.getDeclaredField("blackoutBrightnessPreset").apply { isAccessible = true }.getInt(machine)
+                checkEq("[FEAT-QW-02_lane2] Audio Blackout preset $preset keeps audioBlackout=true & FLAG_KEEP_SCREEN_ON=true",
+                    listOf(true, true, true, preset, true),
+                    listOf(ok, machine.ambientBlackout, machine.audioBlackout, curPreset, keepOnFlags.lastOrNull()))
+            }
+        } finally {
+            LanWebRemoteService.setUiEventListener(null)
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun testStage2bFeatQw04AutoNightSunScheduleFromWeather(requireAppShell: Boolean) {
+        val policyKt = loadAppShellClass("com.will.ambienthome.AppLifecyclePolicyKt", requireAppShell, "FEAT-QW-04_lane2")
+        val coordCls = loadAppShellClass("com.will.ambienthome.MainFeatureCoordinator", requireAppShell, "FEAT-QW-04_lane2")
+        val extraCls = loadAppShellClass("com.will.ambienthome.SettingsExtraHelper", requireAppShell, "FEAT-QW-04_lane2")
+        if (policyKt == null || coordCls == null || extraCls == null) return
+
+        val syncSolarM = findMethod42e(coordCls, "syncSolarScheduleFromSnapshot", 1)
+        val toggleSunM = findMethod42e(extraCls, "toggleNightSunSchedule", 0)
+        val fmtSunM = findMethod42e(policyKt, "formatNightSunScheduleValue", 2)
+        check("[FEAT-QW-04_lane2] syncSolarScheduleFromSnapshot, toggleNightSunSchedule & formatNightSunScheduleValue exist",
+            syncSolarM != null && toggleSunM != null && fmtSunM != null)
+        if (syncSolarM == null || toggleSunM == null || fmtSunM == null) return
+
+        run {
+            val spb = WeatherConfig("СПб-S2B", 59.9311, 30.3311)
+            val store = LauncherStore(SvcMemPrefs(), null)
+            val initSt = store.updateFeatures { f ->
+                f.copy(weather = spb, night = NightConfig(mode = NightMode.AUTO, startHour = 22, endHour = 7, nightDimPercent = 65, useSunSchedule = true))
+            }
+            val stRef = AtomicReference(initSt)
+            val httpCalls = AtomicInteger(0)
+            val solarSnap = WeatherSnapshot("СПб-S2B", -4, -7, 12, WeatherIcon.SNOW, "Снег", emptyList(), emptyList(), fetchedAtMs = 15_000L, sunrise = "09:42", sunset = "16:08")
+            val coord = instantiateFeatureCoordinator(coordCls, store, { r -> r(); true }, { r -> r(); true }, buildFeatureCallbacksProxy(coordCls, stRef))
+            setSvcField(coord, "resumed", true)
+            setSvcField(coord, "activityAliveCheck", { true })
+            setSvcField(coord, "elapsedClockMs", { 25_000L })
+            setSvcField(coord, "mainPoster", { r: Runnable -> r.run(); true })
+            setSvcField(coord, "mainDelayedPoster", { _: Runnable, _: Long -> true })
+            setSvcField(coord, "mainCallbacksRemover", { _: Runnable -> Unit })
+            setSvcField(coord, "weatherFetcher", { _: WeatherConfig, _: Boolean ->
+                httpCalls.incrementAndGet()
+                WeatherClient.ForecastFetchResult(solarSnap, isFresh = true, fromCache = false, failureReason = WeatherClient.ForecastFailureReason.NONE)
+            })
+
+            // 1. Single weather refresh feeds sunrise/sunset into NightConfig with 0 extra HTTP requests!
+            findMethod42e(coordCls, "refreshWeatherIfDue", 1)!!.invoke(coord, true)
+            val nightAfter = store.readState().features.night
+            checkEq("[FEAT-QW-04_lane2] strictly 1 weather fetch (0 extra HTTP calls)", 1, httpCalls.get())
+            checkEq("[FEAT-QW-04_lane2] sunrise 09:42 (582m) & sunset 16:08 (968m) persisted into NightConfig",
+                (9 * 60 + 42) to (16 * 60 + 8), nightAfter.sunriseMin to nightAfter.sunsetMin)
+            checkEq("[FEAT-QW-04_lane2] minute-accurate solar transitions at 16:07->false, 16:08->true, 09:41->true, 09:42->false",
+                listOf(false, true, true, false),
+                listOf(
+                    NightSchedule.isNightActive(16, 7, nightAfter),
+                    NightSchedule.isNightActive(16, 8, nightAfter),
+                    NightSchedule.isNightActive(9, 41, nightAfter),
+                    NightSchedule.isNightActive(9, 42, nightAfter)
+                ))
+            val sunLabel = fmtSunM.invoke(null, nightAfter, true) as String
+            check("[FEAT-QW-04_lane2] active solar schedule formatted with sunset & sunrise ($sunLabel)",
+                sunLabel.contains("16:08") && sunLabel.contains("09:42"))
+
+            // 2. Disabling weather clears solar window cleanly so NightSchedule falls back to 22:00-07:00
+            stRef.set(store.updateFeatures { it.copy(weather = WeatherConfig()) })
+            findMethod42e(coordCls, "refreshWeatherIfDue", 1)!!.invoke(coord, false)
+            val fallbackNight = store.readState().features.night
+            checkEq("[FEAT-QW-04_lane2] unconfigured weather clears solar times & falls back to 22:00-07:00",
+                listOf(false, false, true),
+                listOf(fallbackNight.hasSolarWindow, NightSchedule.isNightActive(17, 0, fallbackNight), NightSchedule.isNightActive(22, 30, fallbackNight)))
+
+            // 3. SettingsExtraHelper.toggleNightSunSchedule toggles useSunSchedule cleanly
+            val extra = instantiateSettingsExtraHelper(extraCls, store, { it() }, { it() }, buildSettingsHostProxy(extraCls, stRef))
+            val toggledOff = toggleSunM.invoke(extra) as LauncherState
+            val toggledOn = toggleSunM.invoke(extra) as LauncherState
+            checkEq("[FEAT-QW-04_lane2] toggleNightSunSchedule flips true -> false -> true",
+                false to true, toggledOff.features.night.useSunSchedule to toggledOn.features.night.useSunSchedule)
         }
     }
 }

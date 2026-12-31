@@ -21,7 +21,7 @@ export async function runSecurityAuthControlsSuite({ rawBytes, html, check, chec
   check('has apple-touch-icon link', /<link\s+rel="apple-touch-icon"\s+href="\/apple-touch-icon\.png">/i.test(html));
   check('has mobile-web-app-capable meta', /<meta\s+name="mobile-web-app-capable"\s+content="yes">/i.test(html));
   check('has apple-mobile-web-app-capable meta', /<meta\s+name="apple-mobile-web-app-capable"\s+content="yes">/i.test(html));
-  check('has Ambient Home 3.2.1 title & header', /<title>[^<]*Ambient Home 3\.2\.1[^<]*<\/title>/.test(html) && /<h1><span>Ambient Home 3\.2\.1<\/span>/.test(html));
+  check('has Ambient Home 3.2.2 title & header', /<title>[^<]*Ambient Home 3\.2\.2[^<]*<\/title>/.test(html) && /<h1><span>Ambient Home 3\.2\.2<\/span>/.test(html));
   check('zero external http/https/protocol-relative script/link/img resources', !/<(script|link|img|iframe)\b[^>]+(src|href)\s*=\s*["']?(https?:)?\/\//i.test(html));
   check('heading hierarchy uses h1->h2 with zero h3 skips', !/<h3\b/i.test(html.replace(/<script[\s\S]*?<\/script>/gi, '')));
 
@@ -505,7 +505,7 @@ export async function runSecurityAuthControlsSuite({ rawBytes, html, check, chec
       {
         ok: true,
         bridgeAvailable: true,
-        telemetry: { ssid: '', ip: '192.168.1.50', rssi: null, socTempC: 'hot', uptimeSec: -10 },
+        telemetry: { ssid: '', ip: '192.168.50.50', rssi: null, socTempC: 'hot', uptimeSec: -10 },
         apps: [null, undefined, 'bad', { package: 'com.ok.app', label: 'ValidApp' }],
         displayModes: [null, { fps: 24 }, { fps: 'bad' }, { fps: 60 }],
         usb: [null, { id: 'public:8,1' }, { id: 'public:8,2', label: 'Drive2' }]
@@ -878,7 +878,8 @@ export async function runSecurityAuthControlsSuite({ rawBytes, html, check, chec
     check('CSS sets color-scheme:dark', /color-scheme:dark/.test(html));
     check('CSS sets 1rem on input/select (WCAG 1.4.4 scaling & 16px default)', /input,select\{[^}]*font-size:1rem/.test(html));
     check('CSS enforces 2.75rem min-block-size on buttons', /button\{[^}]*min-block-size:2\.75rem/.test(html));
-    check('CSS uses minmax(0,1fr) on nav3 & grid2', /\.nav3\{[^}]*minmax\(0,1fr\)/.test(html) && /\.grid2\{[^}]*minmax\(0,1fr\)/.test(html));
+    check('CSS uses responsive rem-aware minmax(min(100%,...rem),1fr) on nav3 & grid2',
+      /\.nav3\{[^}]*minmax\(min\(100%,[0-9.]+rem\),1fr\)/.test(html) && /\.grid2\{[^}]*minmax\(min\(100%,[0-9.]+rem\),1fr\)/.test(html));
     check('dead .nav4 rule removed', !/\.nav4\b/.test(html));
     check('CSS defines @media (forced-colors:active)', /@media \(forced-colors:active\)/.test(html));
     check('CSS hides #kbdToggle on coarse touch screens', /@media \(pointer:coarse\)\{[^}]*#kbdToggle/.test(html));

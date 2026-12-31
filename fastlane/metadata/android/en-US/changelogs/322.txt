@@ -1,0 +1,6 @@
+Ambient Home 3.2.2
+- Inline TV Dock/Grid reorder (Grab & Slide) and Move to Start
+- Auto-Night Cinema by sunset/sunrise + adjustable night dimming (30-82%)
+- 1-press OLED audio blackout, on-TV wallpaper picker, and extended schedules (1m-24h)
+- Web Remote: Quick Favorites bar, compact mobile header, 0-100% volume, and backup diff preview
+- Unified Obsidian Glass Settings, lighter 4K RAM, and 219 verified security/stability fixes

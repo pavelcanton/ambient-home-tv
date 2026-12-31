@@ -52,6 +52,13 @@ internal class HomeRenderFrame {
     var nowPlaying: NowPlayingState? = null; private set
     var countdownBanner: String = ""; private set
     var countdownProgress: Float = -1f; private set
+    var reorderIndex: Int = -1; private set
+    var reorderCanLeft: Boolean = false; private set
+    var reorderCanRight: Boolean = false; private set
+
+    internal fun updateReorder(index: Int = -1, canLeft: Boolean = false, canRight: Boolean = false) {
+        reorderIndex = index; reorderCanLeft = canLeft; reorderCanRight = canRight
+    }
 
     internal fun updateCore(
         width: Int, height: Int, nav: HomeNavigation.NavState, apps: List<AppEntry>,
@@ -122,7 +129,7 @@ internal class BoundedBitmapLru<K>(private val maxEntries: Int) :
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, Bitmap>?): Boolean = size > maxEntries.coerceAtLeast(1)
 }
 
-internal data class TopButtonDrawSpec(
+internal class TopButtonDrawSpec(
     val wPx: Int,
     val hPx: Int,
     val iconDiameterPx: Float,
@@ -142,7 +149,7 @@ internal fun computeTopButtonDrawSpec(
     return TopButtonDrawSpec(wPx, hPx, iconD, textAvail)
 }
 
-internal data class NowPlayingDrawPlan(
+internal class NowPlayingDrawPlan(
     val drawCard: Boolean,
     val drawPlay: Boolean,
     val drawNext: Boolean,
@@ -188,6 +195,7 @@ internal class AnimScaleObserver(
 ) {
     private var observer: ContentObserver? = null
     private var registeredResolver: ContentResolver? = null
+    internal var uriProvider: (() -> android.net.Uri?)? = null
 
     fun attach(resolver: ContentResolver?, handler: Handler?) {
         val r = resolver ?: return
@@ -198,16 +206,23 @@ internal class AnimScaleObserver(
         detach()
         refresh()
         val obs = object : ContentObserver(handler ?: Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) { refresh() }
+            override fun onChange(selfChange: Boolean) {
+                if (observer !== this) return
+                refresh()
+            }
         }
         try {
-            val uri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+            val uri = uriProvider?.invoke() ?: Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
             if (uri != null) {
-                r.registerContentObserver(uri, false, obs)
                 observer = obs
                 registeredResolver = r
+                r.registerContentObserver(uri, false, obs)
             }
         } catch (e: Exception) {
+            if (observer === obs) {
+                observer = null
+                registeredResolver = null
+            }
             logAnimWarn("AnimScaleObserver.attach failed", e)
         }
     }
@@ -309,7 +324,7 @@ internal fun isBootCountdownBanner(banner: String): Boolean = banner.trimStart()
 internal fun clampCountdownProgress(progress: Float): Float =
     if (!progress.isFinite() || progress < 0.001f) 0f else progress.coerceAtMost(1f)
 
-internal data class MicroPillLayout(val text: String, val widthPx: Int)
+internal class MicroPillLayout(val text: String, val widthPx: Int)
 
 internal fun fitMicroPillText(
     text: String, paint: Paint, padW: Float, hPx: Int, maxWPx: Int = MAX_MICRO_PILL_W
@@ -325,7 +340,7 @@ internal fun fitMicroPillText(
     return MicroPillLayout(fitted, w)
 }
 
-internal data class WifiPillGlyphLayout(
+internal class WifiPillGlyphLayout(
     val showDot: Boolean, val dotCx: Float, val dotOuterR: Float, val dotInnerR: Float,
     val iconCx: Float, val iconCy: Float, val wifiR: Float, val lanHalfW: Float,
     val textX: Float, val effU: Float
@@ -363,7 +378,7 @@ internal fun computeWifiPillGlyphLayout(wPx: Int, hPx: Int, u: Float): WifiPillG
     return WifiPillGlyphLayout(true, dotCx, dotOuterR, dotInnerR, iconCx, cy + wifiR * 0.4375f, wifiR, lanHalfW, textX, effU)
 }
 
-internal data class PillIconLayout(
+internal class PillIconLayout(
     val iconCx: Float, val iconCy: Float, val iconR: Float, val textX: Float, val effU: Float
 )
 
@@ -386,26 +401,123 @@ internal fun computePillIconLayout(
 }
 
 internal fun isWebRemoteUrlOnline(url: String): Boolean {
-    if (url.any { it.code < 0x20 || it.code == 0x7F }) return false
+    for (i in 0 until url.length) {
+        val c = url[i].code
+        if (c < 0x20 || c > 0x7E) return false
+    }
     val s = url.trim()
     val schemeEnd = when {
         s.startsWith("http://") -> 7
         s.startsWith("https://") -> 8
         else -> return false
     }
-    if (s.any { it.isWhitespace() || it == '<' || it == '>' }) return false
-    val authEnd = s.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd).let { if (it < 0) s.length else it }
-    val authority = s.substring(schemeEnd, authEnd)
-    if (authority.isEmpty() || authority.contains('@')) return false
-    val host = if (authority.startsWith('[')) {
-        val close = authority.indexOf(']')
-        if (close <= 1) return false
-        authority.substring(1, close)
-    } else {
-        val colon = authority.indexOf(':')
-        if (colon >= 0) authority.substring(0, colon) else authority
+    var authEnd = s.length
+    for (i in 0 until s.length) {
+        val c = s[i]
+        if (c.code < 0x21 || c.code > 0x7E || c == '<' || c == '>') return false
+        if (i >= schemeEnd && authEnd == s.length && (c == '/' || c == '?' || c == '#')) authEnd = i
     }
-    return host.isNotEmpty()
+    if (authEnd <= schemeEnd) return false
+    var pStart = -1
+    if (s[schemeEnd] == '[') {
+        val close = s.indexOf(']', schemeEnd + 1)
+        if (close <= schemeEnd + 1 || close >= authEnd) return false
+        if (!isValidIpv6AuthorityHost(s, schemeEnd + 1, close)) return false
+        if (close + 1 < authEnd) {
+            if (s[close + 1] != ':') return false
+            pStart = close + 2
+        }
+    } else {
+        var hEnd = authEnd
+        for (i in schemeEnd until authEnd) {
+            val c = s[i]
+            if (c == '@' || c == '[' || c == ']') return false
+            if (c == ':' && hEnd == authEnd) { hEnd = i; pStart = i + 1 }
+        }
+        if (!isValidAsciiHostOrIpv4(s, schemeEnd, hEnd)) return false
+    }
+    if (pStart >= 0) {
+        val pLen = authEnd - pStart
+        if (pLen !in 1..5) return false
+        var port = 0
+        for (i in pStart until authEnd) {
+            val d = s[i] - '0'
+            if (d !in 0..9) return false
+            port = port * 10 + d
+        }
+        if (port !in 1..65535) return false
+    }
+    return true
+}
+
+private fun isValidAsciiHostOrIpv4(s: String, start: Int, end: Int): Boolean {
+    val len = end - start
+    if (len !in 1..253 || s[start] == '.' || s[end - 1] == '.' || s[start] == '-' || s[end - 1] == '-') return false
+    var labelLen = 0
+    var labelStart = start
+    var allDigitsOrDots = true
+    for (i in start until end) {
+        val c = s[i]
+        if (c == '.') {
+            if (labelLen !in 1..63 || s[labelStart] == '-' || s[i - 1] == '-') return false
+            labelLen = 0; labelStart = i + 1
+        } else {
+            if (c !in '0'..'9') allDigitsOrDots = false
+            if (!(c in '0'..'9' || c in 'a'..'z' || c in 'A'..'Z' || c == '-')) return false
+            labelLen++
+        }
+    }
+    if (labelLen !in 1..63 || s[labelStart] == '-' || s[end - 1] == '-') return false
+    if (allDigitsOrDots) return isValidIpv4Slice(s, start, end)
+    return true
+}
+
+private fun isValidIpv4Slice(s: String, start: Int, end: Int): Boolean {
+    var octets = 0; var acc = 0; var digits = 0; var nonZero = false
+    for (i in start..end) {
+        if (i == end || s[i] == '.') {
+            if (digits !in 1..3 || (digits > 1 && s[i - digits] == '0') || acc !in 0..255) return false
+            if (acc > 0) nonZero = true
+            octets++; acc = 0; digits = 0
+        } else {
+            val d = s[i] - '0'
+            if (d !in 0..9) return false
+            acc = acc * 10 + d; digits++
+        }
+    }
+    return octets == 4 && nonZero
+}
+
+private fun isValidIpv6AuthorityHost(s: String, start: Int, end: Int): Boolean {
+    val host = s.substring(start, end)
+    if (host.length !in 2..45 || !host.contains(':')) return false
+    val dc = host.indexOf("::")
+    if (dc >= 0 && host.indexOf("::", dc + 2) >= 0) return false
+    if (dc < 0 && (host.startsWith(':') || host.endsWith(':'))) return false
+    if (dc > 0 && host.startsWith(':')) return false
+    if (dc >= 0 && dc + 2 < host.length && host.endsWith(':')) return false
+    var groups = 0; var nonZero = false
+    val parts = if (dc >= 0) {
+        val left = if (dc == 0) emptyList() else host.substring(0, dc).split(':')
+        val right = if (dc + 2 == host.length) emptyList() else host.substring(dc + 2).split(':')
+        left + right
+    } else host.split(':')
+    for (idx in parts.indices) {
+        val p = parts[idx]
+        if (p.isEmpty()) return false
+        if (p.contains('.')) {
+            if (idx != parts.lastIndex || !isValidIpv4Slice(p, 0, p.length)) return false
+            groups += 2; nonZero = true
+        } else {
+            if (p.length !in 1..4) return false
+            for (ch in p) {
+                if (!(ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F')) return false
+                if (ch != '0') nonZero = true
+            }
+            groups++
+        }
+    }
+    return nonZero && (if (dc >= 0) groups in 1..7 else groups == 8)
 }
 
 internal fun formatQuickWebRemoteSubtitle(enabled: Boolean, url: String, pin: String, startError: String): String = when {
@@ -416,7 +528,8 @@ internal fun formatQuickWebRemoteSubtitle(enabled: Boolean, url: String, pin: St
         val s = url.trim()
         val cut = s.indexOfAny(charArrayOf('?', '#'))
         val cleanUrl = if (cut >= 0) s.substring(0, cut) else s
-        val pFmt = if (pin.length == 6) "${pin.substring(0, 3)} ${pin.substring(3)}" else pin
+        val cleanPin = pin.trim()
+        val pFmt = if (cleanPin.length == 6 && cleanPin.all { it in '0'..'9' }) "${cleanPin.substring(0, 3)} ${cleanPin.substring(3)}" else cleanPin
         "$cleanUrl · PIN $pFmt"
     }
 }
@@ -444,19 +557,27 @@ internal class QuickControlsRowController(initialWallpaperLocked: Boolean, initi
         return wasSaved
     }
 
+    fun cancelSave(): Boolean {
+        if (dailySaveState != 1) return false
+        dailyGen++; dailySaveState = 0
+        return true
+    }
+
     fun saveDaily(invokeSave: ((Boolean) -> Unit) -> Unit, onUiUpdate: (Boolean) -> Unit): Boolean {
         if (dailySaveState != 0) return false
         dailySaveState = 1
-        val gen = dailyGen
+        val gen = ++dailyGen
+        var callbackDelivered = false
         try {
             invokeSave { ok ->
-                if (gen != dailyGen) return@invokeSave
+                if (gen != dailyGen || dailySaveState != 1) return@invokeSave
+                callbackDelivered = true
                 dailySaveState = if (ok) 2 else 0
                 onUiUpdate(ok)
             }
-        } catch (e: Exception) {
-            if (gen == dailyGen) dailySaveState = 0
-            throw e
+        } catch (t: Throwable) {
+            if (!callbackDelivered && gen == dailyGen && dailySaveState == 1) dailySaveState = 0
+            throw t
         }
         return true
     }

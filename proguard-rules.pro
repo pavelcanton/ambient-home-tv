@@ -19,6 +19,11 @@
     public static void checkExpressionValueIsNotNull(java.lang.Object, java.lang.String);
     public static void checkReturnedValueIsNotNull(java.lang.Object, java.lang.String);
     public static void checkFieldIsNotNull(java.lang.Object, java.lang.String);
+    public static void checkNotNull(java.lang.Object);
+    public static void checkNotNull(java.lang.Object, java.lang.String);
+    public static void throwUninitializedPropertyAccessException(java.lang.String);
+    public static void throwNpe();
+    public static void throwJavaNpe();
 }
 -dontwarn kotlin.**
 -dontwarn org.jetbrains.annotations.**

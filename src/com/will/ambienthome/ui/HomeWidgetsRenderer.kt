@@ -50,13 +50,15 @@ internal class HomeWidgetsRenderer(
     private var lastBannerU: Float = 0f
 
     fun draw(canvas: Canvas, frame: HomeRenderFrame, u: Float, clockRightX: Float) {
+        if (frame.width <= 0 || frame.height <= 0 || !u.isFinite() || u <= 0f) return
+        val safeClockRightX = if (clockRightX.isFinite() && clockRightX >= 0f) clockRightX else 0f
         val np = if (frame.nav.mode == HomeMode.DOCK) frame.nowPlaying else null
         if (np != null) {
             drawNowPlayingCard(canvas, frame.width, frame.height, np, frame.nav, frame.chromeAlpha, frame.nightActive, u)
         }
         val banner = frame.countdownBanner
         if (banner.isNotEmpty()) {
-            drawCountdownBanner(canvas, banner, frame.countdownProgress, frame.width, frame.height, frame.nav.mode, clockRightX, np != null, frame.chromeAlpha, u)
+            drawCountdownBanner(canvas, banner, frame.countdownProgress, frame.width, frame.height, frame.nav.mode, safeClockRightX, np != null, frame.chromeAlpha, u)
         }
     }
 
@@ -154,6 +156,7 @@ internal class HomeWidgetsRenderer(
         val safeAlpha = alpha.coerceIn(0, 255)
         val noteSlotW = 18f * u
         val subMaxW = (maxW - noteSlotW).coerceAtLeast(0f)
+        textPaint.fontFeatureSettings = null
         if (lastTitleRaw != np.displayTitle || lastSubRaw != np.displaySubtitle || lastNpU != u || lastNpMaxW != maxW) {
             textPaint.typeface = tfMedium
             textPaint.textSize = 20.5f * u
@@ -217,13 +220,19 @@ internal class HomeWidgetsRenderer(
         ) {
             textPaint.typeface = tfMedium
             textPaint.textSize = 20.5f * u
-            textPaint.fontFeatureSettings = "tnum"
-            val rawW = textPaint.measureText(rawText)
-            val rect = UiDesignSpec.computeCountdownBannerRect(w, h, mode, rawW, clockRightX, hasNowPlaying)
-            val maxTextW = (rect.width - 40f * u).coerceAtLeast(16f * u)
-            cachedBannerRect = rect
-            cachedBannerText = if (rect.isEmpty) "" else UiVectorIcons.ellipsize(rawText, textPaint, maxTextW)
-            textPaint.fontFeatureSettings = null
+            try {
+                textPaint.fontFeatureSettings = "tnum"
+                val rawW = textPaint.measureText(rawText)
+                val rect = UiDesignSpec.computeCountdownBannerRect(w, h, mode, rawW, clockRightX, hasNowPlaying)
+                val maxTextW = (rect.width - 40f * u).coerceAtLeast(minOf(16f * u, rect.width)).coerceIn(0f, rect.width)
+                cachedBannerRect = rect
+                cachedBannerText = if (rect.isEmpty || maxTextW <= 0f) "" else {
+                    val fit = UiVectorIcons.ellipsize(rawText, textPaint, maxTextW)
+                    if (textPaint.measureText(fit) <= rect.width + 0.01f) fit else ""
+                }
+            } finally {
+                textPaint.fontFeatureSettings = null
+            }
             lastBannerRaw = rawText; lastBannerW = w; lastBannerH = h
             lastBannerMode = mode; lastBannerClockX = clockRightX; lastBannerHasNp = hasNowPlaying; lastBannerU = u
         }
@@ -245,13 +254,17 @@ internal class HomeWidgetsRenderer(
                 c.drawRoundRect(tmpRect, 1.5f * u, 1.5f * u, fillPaint)
             }
         }
+        if (cachedBannerText.isEmpty()) return
         textPaint.typeface = tfMedium
         textPaint.textSize = 20.5f * u
-        textPaint.fontFeatureSettings = "tnum"
-        textPaint.textAlign = Paint.Align.CENTER
-        textPaint.color = UiVectorIcons.scaleAlpha(UiDesignSpec.COUNTDOWN_TEXT, safeAlpha)
-        textPaint.getFontMetrics(tmpFm)
-        c.drawText(cachedBannerText, rect.centerX, rect.centerY - (tmpFm.ascent + tmpFm.descent) * 0.5f, textPaint)
-        textPaint.fontFeatureSettings = null
+        try {
+            textPaint.fontFeatureSettings = "tnum"
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.color = UiVectorIcons.scaleAlpha(UiDesignSpec.COUNTDOWN_TEXT, safeAlpha)
+            textPaint.getFontMetrics(tmpFm)
+            c.drawText(cachedBannerText, rect.centerX, rect.centerY - (tmpFm.ascent + tmpFm.descent) * 0.5f, textPaint)
+        } finally {
+            textPaint.fontFeatureSettings = null
+        }
     }
 }

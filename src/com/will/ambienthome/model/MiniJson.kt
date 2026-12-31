@@ -175,14 +175,35 @@ object MiniJson {
         pushActive(active, map)
         try {
             if (map.isEmpty()) { sb.append("{}"); return }
-            val fastUnique = map.size == 1 ||
-                ((map.javaClass == LinkedHashMap::class.java || map.javaClass == HashMap::class.java) &&
-                    map.keys.all { it is String && !hasLoneSurrogate(it) })
-            val entries: Map<*, *> = if (fastUnique) map else LinkedHashMap<String, Any?>(minOf(map.size, MAX_STRINGIFY_VISITS)).apply {
-                var seen = 0
+            val sz = map.size
+            if (sz < 0 || sz > MAX_STRINGIFY_VISITS - visits[0]) {
+                throw IllegalArgumentException("Max JSON stringify node limit ($MAX_STRINGIFY_VISITS) exceeded")
+            }
+            val fastUnique = when {
+                sz == 1 -> true
+                map.javaClass == LinkedHashMap::class.java || map.javaClass == HashMap::class.java -> {
+                    var scanned = 0; var allClean = true
+                    for (k in map.keys) {
+                        scanned++
+                        if (k !is String || hasLoneSurrogate(k)) { allClean = false; break }
+                    }
+                    if (!allClean) {
+                        visits[0] += scanned
+                        if (visits[0] > MAX_STRINGIFY_VISITS) throw IllegalArgumentException("Max JSON stringify node limit ($MAX_STRINGIFY_VISITS) exceeded")
+                    }
+                    allClean
+                }
+                else -> false
+            }
+            val entries: Map<*, *> = if (fastUnique) map else LinkedHashMap<String, Any?>(minOf(sz, MAX_STRINGIFY_VISITS)).apply {
                 for ((k, v) in map) {
-                    if (++seen > MAX_STRINGIFY_VISITS) throw IllegalArgumentException("Max JSON stringify node limit ($MAX_STRINGIFY_VISITS) exceeded")
-                    put(sanitizeKeySurrogates(k.toString()), v)
+                    val ck = sanitizeKeySurrogates(k.toString())
+                    if (containsKey(ck)) {
+                        if (++visits[0] > MAX_STRINGIFY_VISITS) throw IllegalArgumentException("Max JSON stringify node limit ($MAX_STRINGIFY_VISITS) exceeded")
+                    } else if (visits[0] + size + 1 > MAX_STRINGIFY_VISITS) {
+                        throw IllegalArgumentException("Max JSON stringify node limit ($MAX_STRINGIFY_VISITS) exceeded")
+                    }
+                    put(ck, v)
                 }
             }
             sb.append('{'); var first = true

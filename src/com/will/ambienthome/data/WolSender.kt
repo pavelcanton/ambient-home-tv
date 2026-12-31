@@ -17,7 +17,7 @@ object WolSender {
 
     private const val TAG = "AmbientHome"
 
-    data class WolResult(
+    class WolResult(
         val success: Boolean,
         val message: String
     )
@@ -41,19 +41,39 @@ object WolSender {
             return WolResult(false, "Некорректный адрес вещания WOL")
         }
 
+        val resolvedDests = destinations.mapNotNull { ip ->
+            parseAllowedIpv4Bytes(ip, allowLoopback)?.let { ip to InetAddress.getByAddress(it) }
+        }
+        if (resolvedDests.isEmpty()) {
+            return WolResult(false, "Некорректный адрес вещания WOL")
+        }
+
         var sentCount = 0
+        val (bindAddrs, hasActiveVpn) = if (allowLoopback) emptyList<InetAddress>() to false else discoverEligibleLanBindAddresses()
         try {
-            DatagramSocket().use { socket ->
-                socket.broadcast = true
-                for (ip in destinations) {
-                    val rawBytes = parseAllowedIpv4Bytes(ip, allowLoopback) ?: continue
+            if (bindAddrs.isNotEmpty()) {
+                for (bindAddr in bindAddrs) {
                     try {
-                        val addr = InetAddress.getByAddress(rawBytes)
-                        val dp = DatagramPacket(packetBytes, packetBytes.size, addr, port)
-                        socket.send(dp)
-                        sentCount++
-                    } catch (t: Throwable) {
-                        safeLogWarn("WoL send failed to $ip", t)
+                        DatagramSocket(java.net.InetSocketAddress(bindAddr, 0)).use { socket ->
+                            socket.broadcast = true
+                            for ((ip, addr) in resolvedDests) {
+                                try {
+                                    socket.send(DatagramPacket(packetBytes, packetBytes.size, addr, port))
+                                    sentCount++
+                                } catch (t: Throwable) { safeLogWarn("WoL send failed to $ip via ${bindAddr.hostAddress}", t) }
+                            }
+                        }
+                    } catch (t: Throwable) { safeLogWarn("WoL bind failed on ${bindAddr.hostAddress}", t) }
+                }
+            }
+            if (sentCount == 0 && (allowLoopback || !hasActiveVpn)) {
+                DatagramSocket().use { socket ->
+                    socket.broadcast = true
+                    for ((ip, addr) in resolvedDests) {
+                        try {
+                            socket.send(DatagramPacket(packetBytes, packetBytes.size, addr, port))
+                            sentCount++
+                        } catch (t: Throwable) { safeLogWarn("WoL send failed to $ip", t) }
                     }
                 }
             }
@@ -98,8 +118,49 @@ object WolSender {
         val d = bytes[3].toInt() and 0xFF
         if (!allowLoopback && a == 127) return null
         val isLimitedBroadcast = a == 255 && b == 255 && c == 255 && d == 255
-        if (!isLimitedBroadcast && (!WebRemoteProtocol.isAllowedLanBytes(bytes) || isBaseLanNetworkZero(a, b, c, d))) return null
+        if (!isLimitedBroadcast) {
+            val isLoopbackOk = allowLoopback && a == 127 && d != 0
+            if (!isLoopbackOk && (!WebRemoteProtocol.isAllowedLanBytes(bytes) || d == 0 || isBaseLanNetworkZero(a, b, c, d))) return null
+        }
         return bytes
+    }
+
+    internal fun collectEligibleLanLocalAddresses(probes: List<() -> Pair<Boolean, List<ByteArray?>>>): List<InetAddress> {
+        val seen = LinkedHashSet<String>()
+        val out = ArrayList<InetAddress>()
+        for (probe in probes) {
+            val (eligible, addrs) = try { probe() } catch (_: Throwable) { continue }
+            if (!eligible) continue
+            for (raw in addrs) {
+                if (raw == null || raw.size != 4 || !WebRemoteProtocol.isAllowedLanBytes(raw)) continue
+                val a = raw[0].toInt() and 0xFF; val d = raw[3].toInt() and 0xFF
+                if (a == 127 || d !in 1..254) continue
+                val addr = try { InetAddress.getByAddress(raw) } catch (_: Throwable) { continue }
+                if (seen.add(addr.hostAddress.orEmpty())) out.add(addr)
+            }
+        }
+        return out
+    }
+
+    private fun discoverEligibleLanBindAddresses(): Pair<List<InetAddress>, Boolean> {
+        val probes = ArrayList<() -> Pair<Boolean, List<ByteArray?>>>()
+        var hasActiveVpn = false
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList<InetAddress>() to false
+            while (ifaces.hasMoreElements()) {
+                val ni = try { ifaces.nextElement() } catch (_: Throwable) { null } ?: continue
+                val up = try { ni.isUp } catch (_: Throwable) { false }
+                val name = ni.name.orEmpty()
+                if (up && (SystemStatusHelper.isVpnInterfaceName(name) || (try { ni.isPointToPoint && !ni.isLoopback } catch (_: Throwable) { false }))) {
+                    hasActiveVpn = true
+                }
+                probes.add {
+                    val elig = isEligibleLanBroadcastInterface(name, up, ni.isLoopback, ni.isPointToPoint)
+                    elig to if (elig) ni.interfaceAddresses.map { it.address?.address } else emptyList()
+                }
+            }
+        } catch (t: Throwable) { safeLogWarn("WoL local bind scan failed", t) }
+        return collectEligibleLanLocalAddresses(probes) to hasActiveVpn
     }
 
     private fun isBaseLanNetworkZero(a: Int, b: Int, c: Int, d: Int): Boolean =

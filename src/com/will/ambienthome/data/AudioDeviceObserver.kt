@@ -23,11 +23,22 @@ class AudioDeviceObserver(
     private val onBtAudioChanged: (Boolean) -> Unit
 ) {
 
+    private val lifecycleLock = Any()
+
     @Volatile
     private var callback: AudioDeviceCallback? = null
 
     @Volatile
     private var lastConnected: Boolean = false
+
+    @Volatile
+    private var dirtyRollbackNeeded: Boolean = false
+
+    @Volatile
+    internal var registerHookForTest: ((AudioDeviceCallback) -> Unit)? = null
+
+    @Volatile
+    internal var unregisterHookForTest: ((AudioDeviceCallback) -> Unit)? = null
 
     private fun safeAudioManager(): AudioManager? = try {
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -37,13 +48,15 @@ class AudioDeviceObserver(
     }
 
     internal fun notifyBtState(connected: Boolean) {
-        if (connected == lastConnected) return
+        if (connected == lastConnected && !(dirtyRollbackNeeded && !connected)) return
+        dirtyRollbackNeeded = connected
         onBtAudioChanged(connected)
         lastConnected = connected
+        dirtyRollbackNeeded = false
     }
 
     fun start() {
-        if (callback != null) return
+        if (synchronized(lifecycleLock) { callback != null }) return
         val am = safeAudioManager()
         if (am == null) {
             try { notifyBtState(false) } catch (t: Throwable) { safeLogWarn(TAG, "onBtAudioChanged(false) failed", t) }
@@ -57,32 +70,43 @@ class AudioDeviceObserver(
                 if (callback === this) refresh(am)
             }
         }
+        var registeredThisCall = false
         startWithGuards(
             register = {
-                callback = cb
-                try {
-                    am.registerAudioDeviceCallback(cb, mainHandler)
-                } catch (t: Throwable) {
-                    if (callback === cb) callback = null
-                    throw t
+                synchronized(lifecycleLock) {
+                    if (callback != null) return@synchronized
+                    callback = cb
+                    try {
+                        registerHookForTest?.invoke(cb) ?: am.registerAudioDeviceCallback(cb, mainHandler)
+                        registeredThisCall = true
+                    } catch (t: Throwable) {
+                        if (callback === cb) callback = null
+                        throw t
+                    }
                 }
             },
             unregister = {
-                if (callback === cb) callback = null
-                am.unregisterAudioDeviceCallback(cb)
+                synchronized(lifecycleLock) {
+                    if (callback === cb) {
+                        callback = null
+                        unregisterHookForTest?.invoke(cb) ?: am.unregisterAudioDeviceCallback(cb)
+                    }
+                }
             },
-            initialRefresh = { refresh(am) },
-            notifyDisconnected = { v -> notifyBtState(v) }
+            initialRefresh = { if (registeredThisCall) refresh(am) },
+            notifyDisconnected = { v -> if (registeredThisCall) notifyBtState(v) }
         )
     }
 
     fun stop() {
-        val cb = callback ?: return
-        callback = null
-        try {
-            safeAudioManager()?.unregisterAudioDeviceCallback(cb)
-        } catch (t: Throwable) {
-            safeLogWarn(TAG, "unregisterAudioDeviceCallback failed", t)
+        synchronized(lifecycleLock) {
+            val cb = callback ?: return
+            callback = null
+            try {
+                unregisterHookForTest?.invoke(cb) ?: safeAudioManager()?.unregisterAudioDeviceCallback(cb)
+            } catch (t: Throwable) {
+                safeLogWarn(TAG, "unregisterAudioDeviceCallback failed", t)
+            }
         }
     }
 

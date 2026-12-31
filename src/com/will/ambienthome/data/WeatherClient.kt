@@ -12,6 +12,7 @@ import com.will.ambienthome.model.WeatherIcon
 import com.will.ambienthome.model.WeatherSnapshot
 import com.will.ambienthome.model.WeatherTimeCodec
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
@@ -33,7 +34,11 @@ object WeatherClient {
 
     private const val TAG = "AmbientHome"
     const val REFRESH_TTL_MS = 45L * 60L * 1000L
+    const val OPEN_METEO_LICENSE_URI = "https://creativecommons.org/licenses/by/4.0/"
+    const val OPEN_METEO_ATTRIBUTION_TEXT =
+        "Weather data by Open-Meteo.com (https://open-meteo.com/) under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) — Free API for non-commercial use (<10,000 calls/day)."
     internal const val FAILURE_BACKOFF_MS = 15L * 60L * 1000L
+    private const val MAX_CACHED_CITIES = 8
     private const val CONNECT_TIMEOUT_MS = 6000
     private const val READ_TIMEOUT_MS = 7000
     private const val TOTAL_TIMEOUT_MS = 12_000L
@@ -46,7 +51,7 @@ object WeatherClient {
     private const val MAX_EPOCH_SEC = 253_402_300_799L // 9999-12-31
     private val ALLOWED_HOSTS = setOf("api.open-meteo.com", "geocoding-api.open-meteo.com")
 
-    data class CitySearchResult(val results: List<CityPreset>, val networkError: Boolean)
+    class CitySearchResult(val results: List<CityPreset>, val networkError: Boolean)
 
     enum class ForecastFailureReason(val userMessageRu: String) {
         NONE(""),
@@ -57,7 +62,7 @@ object WeatherClient {
         CANCELLED("Обновление погоды прервано")
     }
 
-    data class ForecastFetchResult(
+    class ForecastFetchResult(
         val snapshot: WeatherSnapshot?,
         val isFresh: Boolean,
         val fromCache: Boolean = false,
@@ -66,9 +71,9 @@ object WeatherClient {
         val errorMessageRu: String get() = failureReason.userMessageRu
     }
 
-    private data class CachedEntry(val cityKey: String, val snapshot: WeatherSnapshot, val fetchedElapsedMs: Long)
-    private data class FailureEntry(val cityKey: String, val elapsedMs: Long)
-    private data class ParsedDailyBundle(
+    private class CachedEntry(val cityKey: String, val snapshot: WeatherSnapshot, val fetchedElapsedMs: Long)
+    private class FailureEntry(val cityKey: String, val elapsedMs: Long)
+    private class ParsedDailyBundle(
         val items: List<DailyForecast>,
         val isoDates: List<String>,
         val sunTimes: Map<String, Pair<String, String>>,
@@ -90,23 +95,24 @@ object WeatherClient {
     private val stateLock = Any()
     private val cityFlights = ConcurrentHashMap<String, CityFlight>()
     private val clearGen = AtomicLong(0L)
-    @Volatile private var cachedEntry: CachedEntry? = null
-    @Volatile private var lastFailure: FailureEntry? = null
+    private val cachedEntries = object : LinkedHashMap<String, CachedEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry>?): Boolean = size > MAX_CACHED_CITIES
+    }
+    private val failureEntries = object : LinkedHashMap<String, FailureEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FailureEntry>?): Boolean = size > MAX_CACHED_CITIES
+    }
     @Volatile internal var elapsedClockMs: () -> Long = { safeElapsedMs() }
     @Volatile internal var wallClockMs: () -> Long = { System.currentTimeMillis() }
 
     fun getCached(config: WeatherConfig): WeatherSnapshot? {
         if (!config.isConfigured) return null
-        val entry = cachedEntry ?: return null
-        if (entry.cityKey != cityKey(config)) return null
+        val entry = synchronized(stateLock) { cachedEntries[cityKey(config)] } ?: return null
         return WeatherTimeCodec.resolveDynamicSnapshot(entry.snapshot, wallClockMs())
     }
 
     private fun isCacheFresh(config: WeatherConfig, nowElapsedMs: Long): Boolean {
-        val entry = cachedEntry ?: return false
-        if (entry.cityKey != cityKey(config)) return false
-        val age = nowElapsedMs - entry.fetchedElapsedMs
-        return age in 0L until REFRESH_TTL_MS
+        val entry = synchronized(stateLock) { cachedEntries[cityKey(config)] } ?: return false
+        return (nowElapsedMs - entry.fetchedElapsedMs) in 0L until REFRESH_TTL_MS
     }
 
     fun isStale(config: WeatherConfig, nowElapsedMs: Long = elapsedClockMs()): Boolean {
@@ -193,21 +199,21 @@ object WeatherClient {
             }
             if (body == null) {
                 synchronized(stateLock) {
-                    if (clearGen.get() == genBefore) lastFailure = FailureEntry(key, elapsedClockMs())
+                    if (clearGen.get() == genBefore) failureEntries[key] = FailureEntry(key, elapsedClockMs())
                 }
                 return ForecastFetchResult(cached, isFresh = false, fromCache = cached != null, failureReason = ForecastFailureReason.NETWORK)
             }
             val parsed = parseForecastJson(body, config.cityName, wallClockMs())
             if (parsed == null) {
                 synchronized(stateLock) {
-                    if (clearGen.get() == genBefore) lastFailure = FailureEntry(key, elapsedClockMs())
+                    if (clearGen.get() == genBefore) failureEntries[key] = FailureEntry(key, elapsedClockMs())
                 }
                 return ForecastFetchResult(cached, isFresh = false, fromCache = cached != null, failureReason = ForecastFailureReason.PARSE)
             }
             synchronized(stateLock) {
                 if (clearGen.get() == genBefore) {
-                    cachedEntry = CachedEntry(key, parsed, elapsedClockMs())
-                    lastFailure = null
+                    cachedEntries[key] = CachedEntry(key, parsed, elapsedClockMs())
+                    failureEntries.remove(key)
                 }
             }
             return ForecastFetchResult(parsed, isFresh = true, fromCache = false, failureReason = ForecastFailureReason.NONE)
@@ -218,8 +224,7 @@ object WeatherClient {
     }
 
     internal fun isInFailureBackoff(config: WeatherConfig, nowElapsedMs: Long = elapsedClockMs()): Boolean {
-        val fail = lastFailure ?: return false
-        if (fail.cityKey != cityKey(config)) return false
+        val fail = synchronized(stateLock) { failureEntries[cityKey(config)] } ?: return false
         return (nowElapsedMs - fail.elapsedMs) in 0L until FAILURE_BACKOFF_MS
     }
 
@@ -386,8 +391,8 @@ object WeatherClient {
     internal fun clearCacheForTest() {
         synchronized(stateLock) {
             clearGen.incrementAndGet()
-            cachedEntry = null
-            lastFailure = null
+            cachedEntries.clear()
+            failureEntries.clear()
         }
     }
 
@@ -531,13 +536,14 @@ object WeatherClient {
         if (!isAllowedWeatherUrl(urlStr, allowedHosts, requireHttps)) return null
         val capMs = totalTimeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         return try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(urlStr).openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = minOf(connectTimeoutMs.coerceAtLeast(1), capMs)
                 readTimeout = minOf(readTimeoutMs.coerceAtLeast(1), capMs)
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", "AmbientHome/$APP_VERSION (AndroidTV)")
             }
+            if (!WallpaperWeatherHelpers.prepareOutboundConnection(conn, urlStr, requireHttps)) { conn.disconnect(); return null }
             WallpaperWeatherHelpers.HttpDeadlineGuard(conn, totalTimeoutMs).use { guard ->
                 val rc = conn.responseCode
                 if (guard.isTimedOut() || Thread.currentThread().isInterrupted || rc != 200) {

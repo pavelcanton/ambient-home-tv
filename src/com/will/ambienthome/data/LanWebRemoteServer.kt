@@ -1,29 +1,18 @@
 package com.will.ambienthome.data
 
 import android.util.Log
-import com.will.ambienthome.model.HttpDeadlineSupport
-import com.will.ambienthome.model.WebRemoteProtocol
+import com.will.ambienthome.model.*
 import java.io.*
 import java.net.*
-import java.util.Collections
-import java.util.Locale
+import java.util.*
 import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * Лёгкий HTTP/1.1 сервер на чистом Kotlin (ServerSocket) для LAN Web-пульта Ambient Home 3.2.1.
- * 0.0% CPU в простое, ограниченный пул daemon-потоков + per-IP Slowloris cap (-> 503),
- * общие дедлайны заголовков/тела, RFC 9112 chunked & absolute-form, IMF-fixdate Date и hash-CSP.
- */
+/** Лёгкий HTTP/1.1 сервер (ServerSocket) для LAN Web-пульта Ambient Home 3.2.2 (0.0% CPU в простое, Slowloris cap -> 503, RFC 9112). */
 class LanWebRemoteServer(
-    private val port: Int,
-    private val router: LanWebRemoteRouter,
-    socketTimeoutMs: Int = SOCKET_TIMEOUT_MS,
-    headerDeadlineMs: Long = HEADER_DEADLINE_MS,
-    bodyDeadlineMs: Long = BODY_DEADLINE_MS,
-    maxWorkers: Int = DEFAULT_MAX_WORKERS,
-    maxQueue: Int = DEFAULT_MAX_QUEUE,
-    private val onFatalStop: ((String) -> Unit)? = null
+    private val port: Int, private val router: LanWebRemoteRouter, socketTimeoutMs: Int = SOCKET_TIMEOUT_MS,
+    headerDeadlineMs: Long = HEADER_DEADLINE_MS, bodyDeadlineMs: Long = BODY_DEADLINE_MS,
+    maxWorkers: Int = DEFAULT_MAX_WORKERS, maxQueue: Int = DEFAULT_MAX_QUEUE, private val onFatalStop: ((String) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "AmbientHome"
@@ -38,7 +27,12 @@ class LanWebRemoteServer(
         private const val STRICT_CSP_HEADER = "default-src 'none'; frame-ancestors 'none'"; private val RETRY_AFTER_1 = mapOf("Retry-After" to "1")
         @Volatile private var cachedDateSec: Long = Long.MIN_VALUE; @Volatile private var cachedDateStr: String = ""
         private val HTTP_VERSION_REGEX = Regex("^HTTP/[0-9]\\.[0-9]$")
-        private val STANDARD_RESPONSE_HEADERS = setOf("date", "content-type", "content-length", "connection", "x-content-type-options", "x-frame-options", "referrer-policy", "content-security-policy", "cache-control")
+        private val STANDARD_RESPONSE_HEADERS = setOf("date", "content-type", "content-length", "connection", "x-content-type-options", "x-frame-options", "referrer-policy", "cross-origin-resource-policy", "content-security-policy", "cache-control")
+        private val WRITE_WATCHDOG: ScheduledThreadPoolExecutor by lazy {
+            ScheduledThreadPoolExecutor(1) { r -> Thread(r, "ambient-web-write-guard").apply { isDaemon = true } }.apply {
+                removeOnCancelPolicy = true; setKeepAliveTime(10L, TimeUnit.SECONDS); allowCoreThreadTimeOut(true)
+            }
+        }
         fun isAllowedLanAddress(addr: InetAddress?): Boolean = addr != null && WebRemoteProtocol.isAllowedLanBytes(addr.address)
         internal fun sanitizeHeaderValue(v: String): String {
             for (i in 0 until v.length) { val c = v[i].code; if ((c < 0x20 && c != 0x09) || c == 0x7F) return v.filter { (it.code >= 0x20 && it.code != 0x7F) || it == '\t' } }
@@ -71,17 +65,16 @@ class LanWebRemoteServer(
         override fun available(): Int = maxOf(0, n - p)
         override fun read(): Int {
             if (p < n) return b[p++].toInt() and 0xFF
-            val r = raw!!.read(b, 0, b.size); p = 0
-            if (r <= 0) { n = 0; return -1 }
-            n = r; return b[p++].toInt() and 0xFF
+            val r = raw!!.read(b, 0, b.size); p = 0; if (r <= 0) { n = 0; return -1 }; n = r; return b[p++].toInt() and 0xFF
         }
         override fun read(dst: ByteArray, off: Int, len: Int): Int =
             if (p < n) { val c = minOf(len, n - p); System.arraycopy(b, p, dst, off, c); p += c; c } else raw!!.read(dst, off, len)
     }
     private class WorkerBuf {
         val inBuf = BufIn(); val hdr = ByteArray(1024); val lines = ArrayList<String>(16)
-        val headers = LinkedHashMap<String, String>(16); val outSb = StringBuilder(384); val outBytes = ByteArray(512)
-        fun wipe() { inBuf.reset(null); inBuf.b.fill(0); hdr.fill(0); lines.clear(); headers.clear(); outSb.setLength(0); outBytes.fill(0) }
+        val headers = LinkedHashMap<String, String>(16); val outSb = StringBuilder(384); val outBytes = ByteArray(1024)
+        var lastSoTimeoutMs = -1
+        fun wipe() { inBuf.reset(null); inBuf.b.fill(0); hdr.fill(0); lines.clear(); headers.clear(); outSb.setLength(0); outBytes.fill(0); lastSoTimeoutMs = -1 }
     }
     private val workerBufs = ThreadLocal<WorkerBuf>()
     private fun workerBuf(): WorkerBuf = workerBufs.get() ?: WorkerBuf().also { workerBufs.set(it) }
@@ -107,13 +100,11 @@ class LanWebRemoteServer(
         return ok
     }
 
-    @Synchronized
-    fun start(): Boolean {
+    @Synchronized fun start(): Boolean {
         if (running) return true
         var ss: ServerSocket? = null; var pool: ThreadPoolExecutor? = null; var rejPool: ThreadPoolExecutor? = null
         return try {
-            val created = serverSocketFactory(); ss = created
-            created.reuseAddress = true; created.bind(InetSocketAddress(port))
+            val created = serverSocketFactory(); ss = created; created.reuseAddress = true; created.bind(InetSocketAddress(port))
             pool = newExecutor(effMaxWorkers, effMaxQueue, "ambient-web-worker")
             rejPool = newExecutor(1, REJECT_QUEUE_CAP, "ambient-web-reject")
             val oldWp = workerPool; val oldRp = rejectPool; val perIp = ConcurrentHashMap<String, AtomicInteger>()
@@ -123,24 +114,20 @@ class LanWebRemoteServer(
             if (oldRp !== rejPool && !oldRp.isShutdown) oldRp.shutdownNow()
             lastStartError = ""; cachedHttpDate()
             Thread({ acceptLoop(created, pool, rejPool, perIp) }, "ambient-web-accept").apply { isDaemon = true; start() }
-            safeLogInfo("LanWebRemoteServer started on :${created.localPort}")
-            true
+            safeLogInfo("LanWebRemoteServer started on :${created.localPort}"); true
         } catch (t: Throwable) {
             if (ss != null && serverSocket !== ss) closeQuietly(ss)
             if (pool != null && workerPool !== pool) pool.shutdownNow()
             if (rejPool != null && rejectPool !== rejPool) rejPool.shutdownNow()
             lastStartError = if (t is java.net.BindException) "Порт :$port занят другим приложением"
             else "Ошибка запуска на :$port (${t.message?.take(60)?.ifBlank { null } ?: t.javaClass.simpleName})"
-            safeLogWarn("LanWebRemoteServer start failed on :$port", t)
-            stop(); false
+            safeLogWarn("LanWebRemoteServer start failed on :$port", t); stop(); false
         }
     }
 
-    @Synchronized
-    fun stop() {
+    @Synchronized fun stop() {
         val snapshot = synchronized(activeSockets) { running = false; ArrayList(activeSockets).also { activeSockets.clear() } }
-        activePerIp = ConcurrentHashMap()
-        closeQuietly(serverSocket); serverSocket = null
+        activePerIp = ConcurrentHashMap(); closeQuietly(serverSocket); serverSocket = null
         for (sock in snapshot) closeQuietly(sock)
         workerPool.shutdownNow(); rejectPool.shutdownNow()
     }
@@ -152,17 +139,12 @@ class LanWebRemoteServer(
         var consecutiveErrors = 0; var fatalReason = ""
         try {
             while (running && !ss.isClosed) {
-                val client = try {
-                    ss.accept().also { consecutiveErrors = 0 }
-                } catch (e: IOException) {
+                val client = try { ss.accept().also { consecutiveErrors = 0 } } catch (e: IOException) {
                     val live = running && !ss.isClosed
                     if (live && e !is SocketException) safeLogWarn("ServerSocket transient accept IO error", e)
                     if (!live || ++consecutiveErrors >= MAX_ACCEPT_ERRORS) { if (running) fatalReason = e.message?.take(60).orEmpty(); break }
                     sleepQuietly(ACCEPT_RETRY_SLEEP_MS); continue
-                } catch (t: Throwable) {
-                    if (running) { safeLogWarn("ServerSocket accept error", t); fatalReason = t.javaClass.simpleName }
-                    break
-                }
+                } catch (t: Throwable) { if (running) { safeLogWarn("ServerSocket accept error", t); fatalReason = t.javaClass.simpleName }; break }
                 if (!trackSocketFor(ss, client)) { closeQuietly(client); continue }
                 if (!isAllowedLanAddress(client.inetAddress)) { dispatchReject(client, rejPool, 403, "forbidden", emptyMap()); continue }
                 val ipKey = WebRemoteProtocol.canonicalizeRateLimitKey(client.inetAddress?.hostAddress.orEmpty())
@@ -174,15 +156,11 @@ class LanWebRemoteServer(
             var unexpected = false; var toClose: List<Socket> = emptyList()
             synchronized(this) {
                 if (serverSocket === ss) {
-                    toClose = synchronized(activeSockets) {
-                        unexpected = running; running = false; serverSocket = null
-                        ArrayList(activeSockets).also { activeSockets.clear() }
-                    }
+                    toClose = synchronized(activeSockets) { unexpected = running; running = false; serverSocket = null; ArrayList(activeSockets).also { activeSockets.clear() } }
                     if (unexpected) { activePerIp = ConcurrentHashMap(); pool.shutdownNow(); rejPool.shutdownNow() }
                 }
             }
-            closeQuietly(ss)
-            for (sock in toClose) closeQuietly(sock)
+            closeQuietly(ss); for (sock in toClose) closeQuietly(sock)
             if (unexpected) try { onFatalStop?.invoke(fatalReason.ifBlank { "Сервер неожиданно остановлен" }) } catch (_: Throwable) {}
         }
     }
@@ -194,24 +172,20 @@ class LanWebRemoteServer(
     private fun rejectClient(client: Socket, status: Int, code: String, extra: Map<String, String>) {
         try {
             if (running) {
-                client.soTimeout = if (status == 403) 250 else 1000
-                writeHttpResponse(client.getOutputStream(), jsonError(status, code, extra))
-                shutdownAndLinger(client, drain = status == 503)
+                try { client.tcpNoDelay = true } catch (_: Throwable) {}; client.soTimeout = if (status == 403) 250 else 1000
+                writeHttpResponse(client, client.getOutputStream(), jsonError(status, code, extra)); shutdownAndLinger(client, drain = status == 503)
             }
-        } catch (_: Throwable) {
-        } finally { workerBufs.get()?.wipe(); untrackSocket(client); closeQuietly(client) }
+        } catch (_: Throwable) {} finally { workerBufs.get()?.wipe(); untrackSocket(client); closeQuietly(client) }
     }
 
     internal fun handleClient(socket: Socket, ipKey: String, perIp: ConcurrentHashMap<String, AtomicInteger>) {
         var holdsUploadPermit = false; val wb = workerBuf()
         try {
             if (!running) return
-            socket.soTimeout = effSocketTimeoutMs
+            try { socket.tcpNoDelay = true } catch (_: Throwable) {}
+            socket.soTimeout = effSocketTimeoutMs; wb.lastSoTimeoutMs = effSocketTimeoutMs
             val output = socket.getOutputStream()
-            if (!isAllowedLanAddress(socket.inetAddress)) {
-                writeHttpResponse(output, jsonError(403, "forbidden"))
-                shutdownAndLinger(socket, drain = true); return
-            }
+            if (!isAllowedLanAddress(socket.inetAddress)) { writeHttpResponse(socket, output, jsonError(403, "forbidden")); shutdownAndLinger(socket, drain = true); return }
             val input = wb.inBuf.reset(socket.getInputStream())
             val parsed = readHttpRequest(socket, input, output, wb) { if (uploadGate.tryAcquire()) { holdsUploadPermit = true; true } else false }
             val (response, earlyError) = when (parsed) {
@@ -222,16 +196,13 @@ class LanWebRemoteServer(
                     (if (parsed.isHead) rawErr.copy(body = ByteArray(0), declaredContentLength = rawErr.body.size) else rawErr) to isEarlyErrorStatus(parsed.status)
                 }
             }
-            writeHttpResponse(output, response)
-            shutdownAndLinger(socket, drain = earlyError)
+            writeHttpResponse(socket, output, response); shutdownAndLinger(socket, drain = earlyError)
         } catch (_: SocketException) {
         } catch (e: IOException) { if (running) safeLogWarn("handleClient IO error", e)
         } catch (t: Throwable) { if (running) safeLogWarn("handleClient unexpected error", t)
         } finally {
-            wb.wipe()
-            if (holdsUploadPermit) uploadGate.release()
-            untrackSocket(socket); closeQuietly(socket)
-            releaseIpSlot(perIp, ipKey)
+            wb.wipe(); if (holdsUploadPermit) uploadGate.release()
+            untrackSocket(socket); closeQuietly(socket); releaseIpSlot(perIp, ipKey)
         }
     }
 
@@ -420,16 +391,16 @@ class LanWebRemoteServer(
     }
 
     private fun applyRemainingTimeout(socket: Socket, input: InputStream, deadlineNs: Long): Boolean {
-        val remNs = deadlineNs - System.nanoTime()
-        if (remNs <= 0L) return false
-        if (input.available() == 0) socket.soTimeout = ((remNs + 999_999L) / 1_000_000L).coerceIn(1L, effSocketTimeoutMs.toLong()).toInt()
+        val remNs = deadlineNs - System.nanoTime(); if (remNs <= 0L) return false
+        if (input.available() == 0) {
+            val want = ((remNs + 999_999L) / 1_000_000L).coerceIn(1L, effSocketTimeoutMs.toLong()).toInt(); val wb = workerBuf()
+            if (wb.lastSoTimeoutMs != want && (wb.lastSoTimeoutMs < 0 || want <= 250 || kotlin.math.abs(want - wb.lastSoTimeoutMs) >= 250)) { socket.soTimeout = want; wb.lastSoTimeoutMs = want }
+        }
         return true
     }
 
     private fun readByteBefore(socket: Socket, input: InputStream, deadlineNs: Long): Int =
-        if (input.available() > 0) input.read()
-        else if (!applyRemainingTimeout(socket, input, deadlineNs)) -2
-        else try { input.read() } catch (_: SocketTimeoutException) { -2 }
+        if (input.available() > 0) input.read() else if (!applyRemainingTimeout(socket, input, deadlineNs)) -2 else try { input.read() } catch (_: SocketTimeoutException) { -2 }
 
     private fun readCrlfLine(socket: Socket, input: InputStream, deadlineNs: Long, maxBytes: Int): Pair<Int, String?> {
         val line = ByteArrayOutputStream(64); var sawCr = false
@@ -453,8 +424,7 @@ class LanWebRemoteServer(
             val (st, line) = readCrlfLine(socket, input, deadlineNs, MAX_CHUNK_LINE_BYTES)
             if (st == 408) return BodyRead.Err(408, "request_timeout"); if (st < 0) return BodyRead.Err(400, "incomplete_body")
             if (st != 0 || line == null) return BodyRead.Err(400, "invalid_chunk")
-            framingBytes += line.length + 2
-            if (framingBytes > MAX_CHUNK_FRAMING_BYTES) return BodyRead.Err(400, "invalid_chunk")
+            framingBytes += line.length + 2; if (framingBytes > MAX_CHUNK_FRAMING_BYTES) return BodyRead.Err(400, "invalid_chunk")
             var hexEnd = 0
             while (hexEnd < line.length && (line[hexEnd] in '0'..'9' || line[hexEnd] in 'a'..'f' || line[hexEnd] in 'A'..'F')) hexEnd++
             if (hexEnd == 0 || !WebRemoteProtocol.isValidChunkExt(line, hexEnd)) return BodyRead.Err(400, "invalid_chunk")
@@ -469,9 +439,7 @@ class LanWebRemoteServer(
                     if (ts != 0 || tl == null) return BodyRead.Err(400, "invalid_chunk")
                     if (tl.isEmpty()) return BodyRead.Bytes(acc.toByteArray())
                     tLines++; tBytes += tl.length + 2; val colon = tl.indexOf(':')
-                    if (tLines > MAX_TRAILER_LINES || tBytes > MAX_TRAILER_BYTES || colon <= 0 || !isHttpToken(tl.substring(0, colon)) || hasInvalidFieldValueChar(tl, colon + 1)) {
-                        return BodyRead.Err(400, "invalid_chunk")
-                    }
+                    if (tLines > MAX_TRAILER_LINES || tBytes > MAX_TRAILER_BYTES || colon <= 0 || !isHttpToken(tl.substring(0, colon)) || hasInvalidFieldValueChar(tl, colon + 1)) return BodyRead.Err(400, "invalid_chunk")
                 }
             }
             chunkCount++; framingBytes += 2
@@ -494,22 +462,35 @@ class LanWebRemoteServer(
         }
     }
 
-    private fun readExactWithDeadline(socket: Socket, input: InputStream, size: Int, uploadFileName: String?): BodyRead {
-        val deadlineNs = System.nanoTime() + effBodyDeadlineMs * 1_000_000L
-        val needMagic = WebRemoteProtocol.imageMagicMinBytes(uploadFileName); var magicOk = needMagic == 0
-        val acc = HttpDeadlineSupport.SegmentedByteAccum(size, minOf(size, 8192))
-        val buf = ByteArray(minOf(size, 8192)); var remaining = size
-        while (remaining > 0) {
-            if (!applyRemainingTimeout(socket, input, deadlineNs)) return BodyRead.Err(408, "request_timeout")
-            val n = try { input.read(buf, 0, minOf(remaining, buf.size)) } catch (_: SocketTimeoutException) { return BodyRead.Err(408, "request_timeout") }
-            if (n <= 0) return BodyRead.Err(400, "incomplete_body")
-            acc.write(buf, 0, n); remaining -= n
-            if (!magicOk && acc.total >= needMagic) {
-                if (!WebRemoteProtocol.hasValidImageMagic(acc.copyPrefix(needMagic), uploadFileName!!)) return BodyRead.Err(400, "invalid_image_magic")
+    private fun fillExactSlice(socket: Socket, input: InputStream, dst: ByteArray, startOff: Int, targetOff: Int, deadlineNs: Long, needMagic: Int, uploadFileName: String?, checkMagic: Boolean): Pair<BodyRead.Err?, Boolean> {
+        var off = startOff; var magicOk = !checkMagic
+        while (off < targetOff) {
+            if (!applyRemainingTimeout(socket, input, deadlineNs)) return BodyRead.Err(408, "request_timeout") to magicOk
+            val n = try { input.read(dst, off, minOf(65_536, targetOff - off)) } catch (_: SocketTimeoutException) { return BodyRead.Err(408, "request_timeout") to magicOk }
+            if (n <= 0) return BodyRead.Err(400, "incomplete_body") to magicOk
+            off += n
+            if (!magicOk && off >= needMagic) {
+                if (!WebRemoteProtocol.hasValidImageMagic(dst.copyOf(needMagic), uploadFileName!!)) return BodyRead.Err(400, "invalid_image_magic") to false
                 magicOk = true
             }
         }
-        return BodyRead.Bytes(acc.toByteArray())
+        return null to magicOk
+    }
+
+    private fun readExactWithDeadline(socket: Socket, input: InputStream, size: Int, uploadFileName: String?): BodyRead {
+        val deadlineNs = System.nanoTime() + effBodyDeadlineMs * 1_000_000L
+        val needMagic = WebRemoteProtocol.imageMagicMinBytes(uploadFileName)
+        if (size <= 65_536) {
+            val out = ByteArray(size)
+            val (err, _) = fillExactSlice(socket, input, out, 0, size, deadlineNs, needMagic, uploadFileName, needMagic > 0)
+            return err ?: BodyRead.Bytes(out)
+        }
+        val prefixLen = maxOf(needMagic, 8192); val prefix = ByteArray(prefixLen)
+        val (pErr, _) = fillExactSlice(socket, input, prefix, 0, prefixLen, deadlineNs, needMagic, uploadFileName, needMagic > 0)
+        if (pErr != null) return pErr
+        val out = ByteArray(size); System.arraycopy(prefix, 0, out, 0, prefixLen)
+        val (rErr, _) = fillExactSlice(socket, input, out, prefixLen, size, deadlineNs, 0, null, false)
+        return rErr ?: BodyRead.Bytes(out)
     }
 
     private fun startsWithHead(raw: ByteArray, len: Int): Boolean = len >= 5 &&
@@ -542,7 +523,7 @@ class LanWebRemoteServer(
     }
 
     private fun reasonPhrase(status: Int): String = when (status) {
-        200 -> "OK"; 400 -> "Bad Request"; 401 -> "Unauthorized"; 403 -> "Forbidden"; 404 -> "Not Found"
+        200 -> "OK"; 304 -> "Not Modified"; 400 -> "Bad Request"; 401 -> "Unauthorized"; 403 -> "Forbidden"; 404 -> "Not Found"
         405 -> "Method Not Allowed"; 408 -> "Request Timeout"; 411 -> "Length Required"; 413 -> "Payload Too Large"
         414 -> "URI Too Long"; 417 -> "Expectation Failed"; 429 -> "Too Many Requests"
         431 -> "Request Header Fields Too Large"; 500 -> "Internal Server Error"; 501 -> "Not Implemented"
@@ -552,27 +533,36 @@ class LanWebRemoteServer(
         val emitted = HashSet<String>(STANDARD_RESPONSE_HEADERS.size + extra.size).apply { addAll(STANDARD_RESPONSE_HEADERS) }
         for ((k, v) in extra) if (isHttpToken(k) && emitted.add(k.lowercase(Locale.ROOT))) head.append(k).append(": ").append(sanitizeHeaderValue(v)).append("\r\n")
     }
-    private fun writeAscii(output: OutputStream, sb: StringBuilder, scratch: ByteArray) {
-        val len = sb.length; val dst = if (len <= scratch.size) scratch else ByteArray(len)
-        for (i in 0 until len) { val c = sb[i].code; dst[i] = if (c <= 0xFF) c.toByte() else '?'.code.toByte() }
-        output.write(dst, 0, len)
-    }
-    private fun writeHttpResponse(output: OutputStream, res: LanWebRemoteRouter.HttpResponse) {
+    private fun writeHttpResponse(socket: Socket, output: OutputStream, res: LanWebRemoteRouter.HttpResponse) {
         val hasExtra = res.extraHeaders.isNotEmpty(); val wb = workerBuf()
         val csp = if (hasExtra) res.extraHeaders.entries.firstOrNull { it.key.equals("Content-Security-Policy", true) }?.value ?: STRICT_CSP_HEADER else STRICT_CSP_HEADER
+        val cc = if (hasExtra) res.extraHeaders.entries.firstOrNull { it.key.equals("Cache-Control", true) }?.value?.let(::sanitizeHeaderValue) ?: "no-store" else "no-store"
         val ct = if (res.contentType === CT_JSON) CT_JSON else sanitizeHeaderValue(res.contentType)
         val cspSafe = if (csp === STRICT_CSP_HEADER) STRICT_CSP_HEADER else sanitizeHeaderValue(csp)
         val head = wb.outSb.apply { setLength(0) }
-            .append("HTTP/1.1 ").append(res.status).append(' ').append(reasonPhrase(res.status)).append("\r\n")
-            .append("Date: ").append(cachedHttpDate()).append("\r\n")
-            .append("Content-Type: ").append(ct).append("\r\n")
-            .append("Content-Length: ").append(res.declaredContentLength).append("\r\n")
-            .append("Connection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n")
-            .append("Content-Security-Policy: ").append(cspSafe).append("\r\nCache-Control: no-store\r\n")
+            .append("HTTP/1.1 ").append(res.status).append(' ').append(reasonPhrase(res.status)).append("\r\nDate: ").append(cachedHttpDate())
+            .append("\r\nContent-Type: ").append(ct).append("\r\nContent-Length: ").append(res.declaredContentLength)
+            .append("\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n")
+            .append("Content-Security-Policy: ").append(cspSafe).append("\r\nCache-Control: ").append(cc).append("\r\n")
         if (hasExtra) appendExtraHeaders(head, res.extraHeaders)
-        head.append("\r\n"); writeAscii(output, head, wb.outBytes)
-        if (res.body.isNotEmpty()) output.write(res.body)
-        output.flush()
+        head.append("\r\n")
+        val hLen = head.length; val bLen = res.body.size
+        val writeBudgetMs = maxOf(effBodyDeadlineMs, effSocketTimeoutMs.toLong()).coerceIn(200L, MAX_DEADLINE_MS)
+        val guard = if (bLen > 16_384) try { WRITE_WATCHDOG.schedule({ closeQuietly(socket) }, writeBudgetMs, TimeUnit.MILLISECONDS) } catch (_: Throwable) { null } else null
+        try {
+            if (bLen <= 16_384) {
+                val total = hLen + bLen; val dst = if (total <= wb.outBytes.size) wb.outBytes else ByteArray(total)
+                for (i in 0 until hLen) { val c = head[i].code; dst[i] = if (c <= 0xFF) c.toByte() else '?'.code.toByte() }
+                if (bLen > 0) System.arraycopy(res.body, 0, dst, hLen, bLen)
+                output.write(dst, 0, total)
+            } else {
+                val dst = if (hLen <= wb.outBytes.size) wb.outBytes else ByteArray(hLen)
+                for (i in 0 until hLen) { val c = head[i].code; dst[i] = if (c <= 0xFF) c.toByte() else '?'.code.toByte() }
+                output.write(dst, 0, hLen); var off = 0
+                while (off < bLen) { val chunk = minOf(32_768, bLen - off); output.write(res.body, off, chunk); off += chunk }
+            }
+            output.flush()
+        } finally { guard?.cancel(false) }
     }
 
     private fun closeQuietly(c: Closeable?) { try { c?.close() } catch (_: Throwable) {} }

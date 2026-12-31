@@ -71,6 +71,21 @@ object UiDesignSpec {
     const val ROW_BG_FOCUS_TOP: Int = 0xFF2C415C.toInt(); const val ROW_BG_FOCUS_BOT: Int = 0xFF1E2E44.toInt()
     const val ROW_BG_PRESS_TOP: Int = 0xFF324E54.toInt(); const val ROW_BG_PRESS_BOT: Int = 0xFF223842.toInt()
 
+    const val SETTINGS_BG_TOP: Int = 0xFF0D131D.toInt(); const val SETTINGS_BG_BOT: Int = 0xFF070A10.toInt()
+    const val SETTINGS_BG_NIGHT_TOP: Int = 0xFF141110.toInt(); const val SETTINGS_BG_NIGHT_BOT: Int = 0xFF090807.toInt()
+    const val SETTINGS_CARD_TOP: Int = 0xF2141D2B.toInt(); const val SETTINGS_CARD_BOT: Int = 0xF50B1018.toInt()
+    const val SETTINGS_CARD_NIGHT_TOP: Int = 0xF21C1714.toInt(); const val SETTINGS_CARD_NIGHT_BOT: Int = 0xF50F0C0A.toInt()
+    const val SETTINGS_CARD_RIM: Int = RIM_SPECULAR_TOP; const val SETTINGS_CARD_RIM_NIGHT: Int = 0x44F2C57C
+    const val SETTINGS_DPAD_FOOTER_TEXT: String = "◀/▶ изменить · OK выбрать · Назад — выход"
+
+    fun settingsBackdropColors(nightActive: Boolean): IntArray = if (nightActive) intArrayOf(SETTINGS_BG_NIGHT_TOP, SETTINGS_BG_NIGHT_BOT) else intArrayOf(SETTINGS_BG_TOP, SETTINGS_BG_BOT)
+    fun settingsDiagnosticsCardColors(nightActive: Boolean): IntArray = if (nightActive) intArrayOf(SETTINGS_CARD_NIGHT_TOP, SETTINGS_CARD_NIGHT_BOT) else intArrayOf(SETTINGS_CARD_TOP, SETTINGS_CARD_BOT)
+    fun settingsCardRimColor(nightActive: Boolean): Int = if (nightActive) SETTINGS_CARD_RIM_NIGHT else SETTINGS_CARD_RIM
+    @JvmOverloads fun maxSettingsColumnWidthPx(safeW: Int, u: Float = 1f): Int {
+        val safeU = if (u.isFinite() && u > 0f) u else 0.5f
+        return minOf(safeW.coerceAtLeast(0), (1480.0 * safeU.toDouble()).toLong().coerceIn(1L, Int.MAX_VALUE.toLong()).toInt())
+    }
+
     const val FOCUS_ANIM_MS: Float = 165f; const val FOCUS_SCALE_MAX: Float = 1.13f
     const val DOCK_FOCUS_LIFT_U: Float = 5f; const val GRID_FOCUS_LIFT_U: Float = 4f
     const val FOCUS_KEYLINE_EXPAND_U: Float = 1.0f; const val FOCUS_KEYLINE_STROKE_U: Float = 2.2f
@@ -80,63 +95,36 @@ object UiDesignSpec {
 
     // Pure Geometry Value Types
     data class RectSpec(val left: Float, val top: Float, val right: Float, val bottom: Float) {
-        val width: Float get() = (right - left).coerceAtLeast(0f)
-        val height: Float get() = (bottom - top).coerceAtLeast(0f)
-        val centerX: Float get() = (left + right) * 0.5f
-        val centerY: Float get() = (top + bottom) * 0.5f
+        val width: Float get() = (right - left).coerceAtLeast(0f); val height: Float get() = (bottom - top).coerceAtLeast(0f)
+        val centerX: Float get() = (left + right) * 0.5f; val centerY: Float get() = (top + bottom) * 0.5f
         val isEmpty: Boolean get() = right <= left || bottom <= top
-
-        fun contains(x: Float, y: Float): Boolean =
-            x.isFinite() && y.isFinite() && !isEmpty && x >= left && x <= right && y >= top && y <= bottom
-
-        fun intersects(other: RectSpec): Boolean =
-            !isEmpty && !other.isEmpty && left < other.right && right > other.left && top < other.bottom && bottom > other.top
-
-        fun containedIn(outer: RectSpec, eps: Float = 0.5f): Boolean =
-            !isEmpty && !outer.isEmpty && left >= outer.left - eps && top >= outer.top - eps &&
-                right <= outer.right + eps && bottom <= outer.bottom + eps
-
-        companion object {
-            val EMPTY = RectSpec(0f, 0f, 0f, 0f)
-        }
+        fun contains(x: Float, y: Float): Boolean = x.isFinite() && y.isFinite() && !isEmpty && x >= left && x <= right && y >= top && y <= bottom
+        fun intersects(other: RectSpec): Boolean = !isEmpty && !other.isEmpty && left < other.right && right > other.left && top < other.bottom && bottom > other.top
+        fun containedIn(outer: RectSpec, eps: Float = 0.5f): Boolean = !isEmpty && !outer.isEmpty && left >= outer.left - eps && top >= outer.top - eps && right <= outer.right + eps && bottom <= outer.bottom + eps
+        companion object { val EMPTY = RectSpec(0f, 0f, 0f, 0f) }
     }
-
-    data class DockLayoutSpec(
-        val rect: RectSpec, val totalItems: Int, val maxVisible: Int, val halfSpan: Float,
-        val iconSize: Float, val halfIcon: Float, val gap: Float, val step: Float,
-        val padY: Float, val scrollPadX: Float, val tileTop: Float, val chevronZone: Float, val u: Float, val safeTop: Float = 0f
+    class DockLayoutSpec(
+        val rect: RectSpec, val totalItems: Int, val maxVisible: Int, val halfSpan: Float, val iconSize: Float, val halfIcon: Float,
+        val gap: Float, val step: Float, val padY: Float, val scrollPadX: Float, val tileTop: Float, val chevronZone: Float, val u: Float, val safeTop: Float = 0f
     ) {
         fun canScrollLeft(scroll: Float): Boolean = scroll.isFinite() && totalItems > maxVisible && scroll > halfSpan + 0.15f
         fun canScrollRight(scroll: Float): Boolean = scroll.isFinite() && totalItems > maxVisible && scroll < (totalItems - 1) - halfSpan - 0.15f
     }
-
-    data class GridLayoutSpec(
-        val panelRect: RectSpec, val padX: Float, val gridLeft: Float, val gridRight: Float,
-        val gridTop: Float, val gridBottom: Float, val cellW: Float, val cellH: Float,
-        val iconSize: Float, val headerBaselineY: Float, val dividerY: Float,
-        val dotY: Float, val dotGap: Float, val u: Float
+    class GridLayoutSpec(
+        val panelRect: RectSpec, val padX: Float, val gridLeft: Float, val gridRight: Float, val gridTop: Float, val gridBottom: Float,
+        val cellW: Float, val cellH: Float, val iconSize: Float, val headerBaselineY: Float, val dividerY: Float, val dotY: Float, val dotGap: Float, val u: Float
     ) {
         fun dotsStartX(pages: Int): Float = panelRect.centerX - (pages.coerceAtLeast(1) - 1) * dotGap * 0.5f
     }
-
-    data class TopBarLayoutSpec(
-        val clockRect: RectSpec, val clockBaselineY: Float, val dateBaselineY: Float,
-        val btnH: Float, val top: Float, val gap: Float, val actionRects: List<RectSpec>, val u: Float
+    class TopBarLayoutSpec(val clockRect: RectSpec, val clockBaselineY: Float, val dateBaselineY: Float, val btnH: Float, val top: Float, val gap: Float, val actionRects: List<RectSpec>, val u: Float)
+    class NowPlayingLayoutSpec(val cardRect: RectSpec, val openRect: RectSpec, val playRect: RectSpec, val nextRect: RectSpec, val u: Float)
+    class AmbientSafeSpec(
+        val corner: Int, val rightAligned: Boolean, val topAnchored: Boolean, val u: Float, val anchorX: Float, val anchorY: Float,
+        val analogRadius: Float, val analogCx: Float, val analogCy: Float, val dateY: Float, val subY: Float, val nowPlayingY: Float,
+        val maxTextWidth: Float, val clusterRect: RectSpec, val scrimRect: RectSpec
     )
-
-    data class NowPlayingLayoutSpec(
-        val cardRect: RectSpec, val openRect: RectSpec, val playRect: RectSpec, val nextRect: RectSpec, val u: Float
-    )
-
-    data class AmbientSafeSpec(
-        val corner: Int, val rightAligned: Boolean, val topAnchored: Boolean, val u: Float,
-        val anchorX: Float, val anchorY: Float, val analogRadius: Float, val analogCx: Float, val analogCy: Float,
-        val dateY: Float, val subY: Float, val nowPlayingY: Float, val maxTextWidth: Float,
-        val clusterRect: RectSpec, val scrimRect: RectSpec
-    )
-
     data class AnalogHandAngles(val hourDeg: Float, val minuteDeg: Float)
-    data class ClockScrimSpec(val width: Float, val height: Float, val cx: Float, val cy: Float, val rx: Float, val ry: Float)
+    class ClockScrimSpec(val width: Float, val height: Float, val cx: Float, val cy: Float, val rx: Float, val ry: Float)
 
     fun computeClockScrimSpec(w: Int, h: Int): ClockScrimSpec {
         val sw = w.coerceAtLeast(0); val sh = h.coerceAtLeast(0); val u = scaleUnit(sh)
@@ -161,17 +149,11 @@ object UiDesignSpec {
     }
 
     // WCAG 2.2 Contrast Engine
-    fun srgbToLinear(c: Int): Double {
-        val cs = c.coerceIn(0, 255) / 255.0
-        return if (cs <= 0.04045) cs / 12.92 else ((cs + 0.055) / 1.055).pow(2.4)
-    }
-
-    fun relativeLuminance(argb: Int): Double =
-        0.2126 * srgbToLinear((argb ushr 16) and 0xFF) + 0.7152 * srgbToLinear((argb ushr 8) and 0xFF) + 0.0722 * srgbToLinear(argb and 0xFF)
+    fun srgbToLinear(c: Int): Double { val cs = c.coerceIn(0, 255) / 255.0; return if (cs <= 0.04045) cs / 12.92 else ((cs + 0.055) / 1.055).pow(2.4) }
+    fun relativeLuminance(argb: Int): Double = 0.2126 * srgbToLinear((argb ushr 16) and 0xFF) + 0.7152 * srgbToLinear((argb ushr 8) and 0xFF) + 0.0722 * srgbToLinear(argb and 0xFF)
 
     fun compositeOver(fgArgb: Int, bgArgb: Int): Int {
-        val fa = ((fgArgb ushr 24) and 0xFF) / 255.0; val ba = ((bgArgb ushr 24) and 0xFF) / 255.0
-        val outA = fa + ba * (1.0 - fa)
+        val fa = ((fgArgb ushr 24) and 0xFF) / 255.0; val ba = ((bgArgb ushr 24) and 0xFF) / 255.0; val outA = fa + ba * (1.0 - fa)
         if (outA <= 1e-6) return 0
         val r = ((((fgArgb ushr 16) and 0xFF) * fa + ((bgArgb ushr 16) and 0xFF) * ba * (1.0 - fa)) / outA).roundToInt().coerceIn(0, 255)
         val g = ((((fgArgb ushr 8) and 0xFF) * fa + ((bgArgb ushr 8) and 0xFF) * ba * (1.0 - fa)) / outA).roundToInt().coerceIn(0, 255)
@@ -180,7 +162,9 @@ object UiDesignSpec {
     }
 
     fun contrastRatio(fgArgb: Int, bgArgb: Int): Double {
-        val l1 = relativeLuminance(fgArgb); val l2 = relativeLuminance(bgArgb)
+        val opaqueBg = bgArgb or 0xFF000000.toInt()
+        val effFg = if (((fgArgb ushr 24) and 0xFF) < 0xFF) compositeOver(fgArgb, opaqueBg) else fgArgb
+        val l1 = relativeLuminance(effFg); val l2 = relativeLuminance(opaqueBg)
         return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
     }
 
@@ -197,9 +181,7 @@ object UiDesignSpec {
     // Dock Layout & Hit-Test
     fun maxDockVisible(w: Int, h: Int): Int {
         if (w <= 0 || h <= 0) return 1
-        val u = scaleUnit(h)
-        val sx = safeMarginX(w, u)
-        val avail = max(0f, w - 2f * sx - 136f * u)
+        val u = scaleUnit(h); val avail = max(0f, w - 2f * safeMarginX(w, u) - 136f * u)
         return floor(((avail + 34f * u) / (162f * u)).toDouble()).toInt().coerceIn(1, 9)
     }
 
@@ -253,11 +235,12 @@ object UiDesignSpec {
     }
 
     fun dockTitlePillRect(layout: DockLayoutSpec, pillW: Float, anchorX: Float = layout.rect.centerX): RectSpec {
-        if (layout.rect.isEmpty || !pillW.isFinite()) return RectSpec.EMPTY
+        val availW = layout.rect.width
+        if (layout.rect.isEmpty || availW <= 0f || !pillW.isFinite()) return RectSpec.EMPTY
         val u = layout.u; val pillH = 44f * u
         val bottom = layout.rect.top - 16f * u; val top = bottom - pillH
         if (top < layout.safeTop.coerceAtLeast(0f)) return RectSpec.EMPTY
-        val safeW = pillW.coerceIn(pillH, max(pillH, layout.rect.width))
+        val safeW = pillW.coerceIn(min(pillH, availW), availW)
         val cx = if (anchorX.isFinite()) anchorX else layout.rect.centerX
         val left = (cx - safeW * 0.5f).coerceIn(layout.rect.left, max(layout.rect.left, layout.rect.right - safeW))
         return safeBox(left, top, left + safeW, bottom)
@@ -310,18 +293,14 @@ object UiDesignSpec {
         return safeBox(left, top, left + layout.cellW, top + layout.cellH)
     }
 
-    fun gridTileCenterX(layout: GridLayoutSpec, localIdx: Int): Float =
-        layout.gridLeft + layout.cellW * ((localIdx % HomeNavigation.GRID_COLS) + 0.5f)
-
-    fun gridTileCenterY(layout: GridLayoutSpec, localIdx: Int): Float =
-        layout.gridTop + layout.cellH * ((localIdx / HomeNavigation.GRID_COLS) + 0.5f) - 18f * layout.u
+    fun gridTileCenterX(layout: GridLayoutSpec, localIdx: Int): Float = layout.gridLeft + layout.cellW * ((localIdx % HomeNavigation.GRID_COLS) + 0.5f)
+    fun gridTileCenterY(layout: GridLayoutSpec, localIdx: Int): Float = layout.gridTop + layout.cellH * ((localIdx / HomeNavigation.GRID_COLS) + 0.5f) - 18f * layout.u
+    fun gridDotCenterX(layout: GridLayoutSpec, pages: Int, page: Int): Float = layout.dotsStartX(pages) + page * layout.dotGap
 
     fun gridFocusHaloRect(layout: GridLayoutSpec, localIdx: Int, focusProgress: Float): RectSpec {
         val p = if (focusProgress.isFinite()) focusProgress.coerceIn(0f, 1f) else 0f
-        val cx = gridTileCenterX(layout, localIdx)
-        val cy = gridTileCenterY(layout, localIdx) + focusLiftPx(p, layout.u, isDock = false)
-        val halfDraw = layout.iconSize * (1f + (FOCUS_SCALE_MAX - 1f) * p) * 0.5f
-        val pad = FOCUS_OUTER_HALO_PAD_U * layout.u
+        val cx = gridTileCenterX(layout, localIdx); val cy = gridTileCenterY(layout, localIdx) + focusLiftPx(p, layout.u, isDock = false)
+        val halfDraw = layout.iconSize * (1f + (FOCUS_SCALE_MAX - 1f) * p) * 0.5f; val pad = FOCUS_OUTER_HALO_PAD_U * layout.u
         return safeBox(cx - halfDraw - pad, cy - halfDraw - pad, cx + halfDraw + pad, cy + halfDraw + pad)
     }
 
@@ -329,9 +308,6 @@ object UiDesignSpec {
         val p = if (focusProgress.isFinite()) focusProgress.coerceIn(0f, 1f) else 0f
         return gridTileCenterY(layout, localIdx) + layout.iconSize * 0.5f + 46f * layout.u + 4f * layout.u * p
     }
-
-    fun gridDotCenterX(layout: GridLayoutSpec, pages: Int, page: Int): Float =
-        layout.dotsStartX(pages) + page * layout.dotGap
 
     fun hitTestGridCell(layout: GridLayoutSpec, page: Int, appCount: Int, x: Float, y: Float): Int {
         if (!x.isFinite() || !y.isFinite() || appCount <= 0 || page < 0 || layout.cellW <= 0f || layout.cellH <= 0f) return -1
@@ -361,19 +337,29 @@ object UiDesignSpec {
         val sw = w.coerceAtLeast(0); val sh = h.coerceAtLeast(0); val u = scaleUnit(sh)
         val sx = safeMarginX(sw, u); val sy = safeMarginY(sh, u)
         val btnH = 54f * u; val gap = 12f * u; val rightEdge = max(sx, sw - sx)
-        val clockW = if (showClock) min(360f * u, max(0f, sw - 2f * sx)) else 0f
+        val clockW = if (showClock) min(360f * u, max(0f, (sw - 2f * sx) * 0.55f)) else 0f
         val clockRect = if (showClock) safeBox(sx, sy, sx + clockW, min(sh - sy, sy + 142f * u)) else RectSpec.EMPTY
         val safeClockR = if (clockRightX.isFinite() && clockRightX > sx) min(rightEdge, clockRightX) else sx
         val minLeft = if (showClock && !clockRect.isEmpty) min(rightEdge, max(clockRect.right, safeClockR) + 14f * u) else sx
-        val availW = max(0f, rightEdge - minLeft); val btnBottom = min(sh - sy, sy + btnH)
-        val n = actionWidths.size; val rawW = FloatArray(n); var sumW = 0f
-        for (i in 0 until n) { rawW[i] = if (actionWidths[i].isFinite()) actionWidths[i].coerceAtLeast(btnH) else btnH; sumW += rawW[i] }
-        val totalNeed = sumW + gap * (n - 1).coerceAtLeast(0)
-        val scale = if (availW <= 0f || totalNeed <= 0f) 0f else if (totalNeed > availW) availW / totalNeed else 1f
-        val effGap = gap * scale; val rects = arrayOfNulls<RectSpec>(n); var cursorRight = rightEdge
+        val availW = max(0f, rightEdge - minLeft); val maxBtnCap = max(availW, btnH)
+        val n = actionWidths.size; val rawW = FloatArray(n); var sumW = 0.0
+        for (i in 0 until n) {
+            val wi = actionWidths[i]
+            rawW[i] = if (wi.isFinite()) wi.coerceIn(btnH, maxBtnCap) else btnH
+            sumW += rawW[i].toDouble()
+        }
+        val totalNeed = sumW + gap.toDouble() * (n - 1).coerceAtLeast(0)
+        val scaleD = if (availW <= 0f || totalNeed <= 0.0) 0.0 else if (totalNeed > availW.toDouble()) availW.toDouble() / totalNeed else 1.0
+        val effGap = (gap.toDouble() * scaleD).toFloat()
+        val maxBtnH = (sh - sy).coerceAtLeast(0f)
+        val effH = min(maxBtnH, (btnH.toDouble() * scaleD).toFloat())
+        val btnBottom = sy + effH
+        val rects = arrayOfNulls<RectSpec>(n); var cursorRight = rightEdge
         for (i in n - 1 downTo 0) {
-            if (scale <= 0f) { rects[i] = RectSpec.EMPTY; continue }
-            val left = max(minLeft, cursorRight - rawW[i] * scale)
+            if (scaleD <= 0.0 || effH <= 0f) { rects[i] = RectSpec.EMPTY; continue }
+            val scaledW = (rawW[i].toDouble() * scaleD).toFloat()
+            val itemW = if (abs(rawW[i] - btnH) <= 1e-3f) min(scaledW, effH) else scaledW
+            val left = max(minLeft, cursorRight - itemW)
             rects[i] = safeBox(left, sy, cursorRight, btnBottom)
             cursorRight = max(minLeft, left - effGap)
         }
@@ -496,26 +482,40 @@ object UiDesignSpec {
         return safeBox(left, max(safe.top, safe.bottom - pillH), left + pillW, safe.bottom)
     }
 
-    /** Zero-allocation HH:mm parser returning packed `(hour shl 8) or minute` with floorMod safety. */
+    /** Zero-allocation HH:mm(:ss) + 12h AM/PM + Unicode-digit parser returning packed `(hour shl 8) or minute`. */
     fun parseHourMinute(time: String): Int {
-        val firstColon = time.indexOf(':')
-        if (firstColon < 0) return 0
-        val secondColon = time.indexOf(':', firstColon + 1)
-        val rawH = parseSignedIntSegment(time, 0, firstColon)
-        val rawM = parseSignedIntSegment(time, firstColon + 1, if (secondColon < 0) time.length else secondColon)
+        var s = 0; var e = time.length
+        while (s < e && isUnicodeSpace(time[s])) s++
+        while (e > s && isUnicodeSpace(time[e - 1])) e--
+        val firstColon = time.indexOf(':', s)
+        if (firstColon < 0 || firstColon >= e) return 0
+        val amPm = stripTrailingAmPm(time, firstColon + 1, e)
+        if (amPm == -1) return 0
+        val numEnd = amPm ushr 2; val meridiem = amPm and 3 // 0=none, 1=AM, 2=PM
+        val secondColon = time.indexOf(':', firstColon + 1).let { if (it in (firstColon + 1) until numEnd) it else -1 }
+        if (secondColon >= 0 && time.indexOf(':', secondColon + 1) in (secondColon + 1) until numEnd) return 0
+        val hParsed = parseStrictSignedSegment(time, s, firstColon)
+        if (hParsed == Long.MIN_VALUE) return 0
+        val mParsed = parseStrictSignedSegment(time, firstColon + 1, if (secondColon < 0) numEnd else secondColon)
+        if (mParsed == Long.MIN_VALUE) return 0
+        if (secondColon >= 0) {
+            val sParsed = parseStrictSignedSegment(time, secondColon + 1, numEnd)
+            if (sParsed == Long.MIN_VALUE || (meridiem != 0 && sParsed !in 0L..59L)) return 0
+        }
+        val rawH = hParsed.toInt(); val rawM = mParsed.toInt()
+        if (meridiem != 0) {
+            if (rawH !in 1..12 || rawM !in 0..59) return 0
+            val h24 = (rawH % 12) + (if (meridiem == 2) 12 else 0)
+            return (h24 shl 8) or rawM
+        }
         return (floorModInt(rawH, 24) shl 8) or floorModInt(rawM, 60)
     }
 
     fun unpackHour(packed: Int): Int = (packed ushr 8) and 0xFF
     fun unpackMinute(packed: Int): Int = packed and 0xFF
-
-    fun analogHourAngleDeg(hour: Int, minute: Int): Float =
-        ((floorModInt(hour, 12) + floorModInt(minute, 60) / 60.0) * 30.0 - 90.0).toFloat()
-
+    fun analogHourAngleDeg(hour: Int, minute: Int): Float = ((floorModInt(hour, 12) + floorModInt(minute, 60) / 60.0) * 30.0 - 90.0).toFloat()
     fun analogMinuteAngleDeg(minute: Int): Float = (floorModInt(minute, 60) * 6.0 - 90.0).toFloat()
-
-    fun computeAnalogAngles(hour: Int, minute: Int): AnalogHandAngles =
-        AnalogHandAngles(analogHourAngleDeg(hour, minute), analogMinuteAngleDeg(minute))
+    fun computeAnalogAngles(hour: Int, minute: Int): AnalogHandAngles = AnalogHandAngles(analogHourAngleDeg(hour, minute), analogMinuteAngleDeg(minute))
 
     // Animation Curves & Responsive Dialogs
     fun focusProgressAt(elapsedMs: Float): Float {
@@ -526,9 +526,7 @@ object UiDesignSpec {
     }
 
     fun focusScaleAt(elapsedMs: Float): Float = 1f + (FOCUS_SCALE_MAX - 1f) * focusProgressAt(elapsedMs)
-
-    fun focusProgressFromScale(scale: Float): Float =
-        if (!scale.isFinite()) 0f else ((scale - 1f) / (FOCUS_SCALE_MAX - 1f)).coerceIn(0f, 1f)
+    fun focusProgressFromScale(scale: Float): Float = if (!scale.isFinite()) 0f else ((scale - 1f) / (FOCUS_SCALE_MAX - 1f)).coerceIn(0f, 1f)
 
     fun focusLiftPx(progress: Float, u: Float, isDock: Boolean): Float {
         val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
@@ -540,11 +538,11 @@ object UiDesignSpec {
         if (!target.isFinite()) return 0f
         if (!current.isFinite()) return target
         if (!dtMs.isFinite() || dtMs <= 0f) return current
-        val diff = target - current
-        if (abs(diff) <= DOCK_SCROLL_SNAP_EPS) return target
-        val alpha = (1f - exp(-dtMs.coerceIn(1f, 50f) * 0.016f)).coerceIn(0.09f, 0.55f)
-        val next = current + diff * alpha
-        return if (abs(target - next) <= DOCK_SCROLL_SNAP_EPS) target else next
+        val diff = target.toDouble() - current.toDouble()
+        if (abs(diff) <= DOCK_SCROLL_SNAP_EPS.toDouble()) return target
+        val alpha = (1.0 - exp(-dtMs.coerceIn(1f, 50f).toDouble() * 0.016)).coerceIn(0.09, 0.55)
+        val next = (current.toDouble() + diff * alpha).coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble()).toFloat()
+        return if (!next.isFinite() || abs(target.toDouble() - next.toDouble()) <= DOCK_SCROLL_SNAP_EPS.toDouble()) target else next
     }
 
     fun clampDialogContentWidthPx(screenW: Int, desiredPx: Int, padHPx: Int): Int {
@@ -553,34 +551,39 @@ object UiDesignSpec {
         return desiredPx.coerceIn(1, maxContentW)
     }
 
-    fun clampDialogMaxHeightPx(screenH: Int): Int =
-        if (screenH <= 0) 0 else (screenH.toDouble() * 0.80).toLong().coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+    fun clampDialogMaxHeightPx(screenH: Int): Int = if (screenH <= 0) 0 else (screenH.toDouble() * 0.80).toLong().coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+    private fun safeBox(l: Float, t: Float, r: Float, b: Float): RectSpec = if (!l.isFinite() || !t.isFinite() || !r.isFinite() || !b.isFinite() || r <= l || b <= t) RectSpec.EMPTY else RectSpec(l, t, r, b)
+    private fun floorModInt(value: Int, modulus: Int): Int { val rem = value % modulus; return if (rem < 0) rem + modulus else rem }
+    private fun isUnicodeSpace(c: Char): Boolean = c <= ' ' || c.isWhitespace() || c == '\u00A0' || c == '\u202F'
 
-    // Private Pure Helpers
-    private fun safeBox(l: Float, t: Float, r: Float, b: Float): RectSpec =
-        if (!l.isFinite() || !t.isFinite() || !r.isFinite() || !b.isFinite() || r <= l || b <= t) RectSpec.EMPTY
-        else RectSpec(l, t, r, b)
-
-    private fun floorModInt(value: Int, modulus: Int): Int {
-        val rem = value % modulus
-        return if (rem < 0) rem + modulus else rem
+    private fun stripTrailingAmPm(s: String, start: Int, end: Int): Int {
+        var j = end; if (j > start && s[j - 1] == '.') j--
+        if (j - start >= 2 && (s[j - 1] == 'm' || s[j - 1] == 'M')) {
+            var k = j - 1; if (k > start && s[k - 1] == '.') k--
+            val ap = if (k > start) when (s[k - 1]) { 'a', 'A' -> 1; 'p', 'P' -> 2; else -> 0 } else 0
+            if (ap != 0) {
+                var numEnd = k - 1; while (numEnd > start && isUnicodeSpace(s[numEnd - 1])) numEnd--
+                return (numEnd shl 2) or ap
+            }
+        }
+        return end shl 2
     }
 
-    private fun parseSignedIntSegment(s: String, start: Int, end: Int): Int {
+    private fun parseStrictSignedSegment(s: String, start: Int, end: Int): Long {
         var i = start; var j = end
-        while (i < j && s[i] == ' ') i++
-        while (j > i && s[j - 1] == ' ') j--
-        if (i >= j) return 0
+        while (i < j && isUnicodeSpace(s[i])) i++
+        while (j > i && isUnicodeSpace(s[j - 1])) j--
+        if (i >= j) return Long.MIN_VALUE
         var neg = false
         when (s[i]) { '-' -> { neg = true; i++ }; '+' -> i++ }
-        if (i >= j) return 0
+        if (i >= j) return Long.MIN_VALUE
         var acc = 0L
         while (i < j) {
-            val ch = s[i]
-            if (ch !in '0'..'9') return 0
-            acc = (acc * 10L + (ch - '0')).coerceAtMost(1_000_000L)
+            val d = Character.digit(s[i], 10)
+            if (d !in 0..9) return Long.MIN_VALUE
+            acc = (acc * 10L + d).coerceAtMost(1_000_000L)
             i++
         }
-        return if (neg) -acc.toInt() else acc.toInt()
+        return if (neg) -acc else acc
     }
 }

@@ -224,3 +224,59 @@ the Kotlin NOTICE attribution and full Apache License 2.0 text follow below.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+------------------------------------------------------------------------
+3. Wikimedia Commons Picture of the Day & Bundled Ambient Wallpapers
+------------------------------------------------------------------------
+   3.1 Wikimedia Commons Picture of the Day (CC BY 4.0 / CC BY-SA 4.0)
+   When the optional "Photo of the Day" online wallpaper source is enabled,
+   Ambient Home retrieves featured images and creator/license attribution
+   metadata (Artist, LicenseShortName, LicenseUrl, descriptionurl) from
+   Wikimedia Commons (https://commons.wikimedia.org/).
+
+   Individual Wikimedia Commons photographs remain the property of their
+   respective creators and are licensed under the Creative Commons license
+   indicated in each image's on-screen caption and saved attribution sidecar,
+   most commonly:
+     - Creative Commons Attribution 4.0 International (CC BY 4.0):
+       https://creativecommons.org/licenses/by/4.0/
+       https://creativecommons.org/licenses/by/4.0/legalcode
+     - Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0):
+       https://creativecommons.org/licenses/by-sa/4.0/
+       https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+   Section 3(a)(1)(B) Modification Notice:
+   For television display and local caching/saving, Ambient Home may resize or
+   downsample downloaded images, center-crop them to the display aspect ratio
+   (16:9), and overlay reversible UI dimming and warm night-cinema tinting for
+   clock/tile legibility while preserving creator and license attribution.
+
+   3.2 Bundled Offline Ambient Wallpapers (res/drawable-nodpi/w1.webp..w5.webp)
+   Distributed APKs include five offline ambient landscape wallpapers
+   (w1.webp, w2.webp, w3.webp, w4.webp, and w5.webp) packaged under
+   res/drawable-nodpi/ for zero-network default TV display. These bundled
+   curated images were resized to 1080p 16:9 and encoded in WebP format for
+   bounded-memory Android TV decoding and are distributed under permissive
+   royalty-free terms compatible with the MIT License.
+
+------------------------------------------------------------------------
+4. Open-Meteo Weather & Geocoding Data (CC BY 4.0 & Non-Commercial API)
+------------------------------------------------------------------------
+   Weather forecast and city geocoding data displayed by Ambient Home and its
+   LAN Web Remote are provided by Open-Meteo.com:
+     https://open-meteo.com/
+
+   Data Attribution & License:
+   Open-Meteo weather and geocoding data are licensed under the Creative
+   Commons Attribution 4.0 International License (CC BY 4.0):
+     https://creativecommons.org/licenses/by/4.0/
+     https://creativecommons.org/licenses/by/4.0/legalcode
+
+   Open-Meteo Free API Non-Commercial Restriction (https://open-meteo.com/en/terms):
+   Ambient Home queries the public Open-Meteo Free API endpoints
+   (api.open-meteo.com and geocoding-api.open-meteo.com), which are offered
+   strictly for non-commercial use under a fair-use quota of less than 10,000
+   API calls per day (<10,000 calls/day, <5,000/hour, <600/minute). Any
+   commercial use, commercial redistribution, or commercial fork of Ambient
+   Home must configure a paid Open-Meteo commercial API subscription or a
+   self-hosted Open-Meteo instance.

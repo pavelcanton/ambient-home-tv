@@ -98,8 +98,19 @@ internal object HttpDeadlineSupport {
         }
     }
 
-    private fun isJdkSunHttpConn(conn: HttpURLConnection): Boolean =
-        conn.javaClass.name.startsWith("sun.net.www.protocol.")
+    private val ABORT_EXEC: ThreadPoolExecutor by lazy {
+        ThreadPoolExecutor(
+            0, 12, 5L, TimeUnit.SECONDS, SynchronousQueue(),
+            { r -> Thread(r, "ambient-http-abort").apply { isDaemon = true } },
+            ThreadPoolExecutor.DiscardPolicy()
+        )
+    }
+
+    private fun isJdkSunHttpConn(conn: HttpURLConnection): Boolean = conn.javaClass.name.startsWith("sun.net.www.protocol.")
+
+    private fun runAsyncAbort(action: () -> Unit) {
+        try { ABORT_EXEC.execute { try { action() } catch (_: Throwable) {} } } catch (_: Throwable) {}
+    }
 
     fun clampTimeoutMs(totalTimeoutMs: Long): Long = totalTimeoutMs.coerceIn(1L, MAX_TIMEOUT_MS)
 
@@ -225,27 +236,32 @@ internal object HttpDeadlineSupport {
         }
 
         private fun deliverTerminal(marker: Any) {
+            if (closed.get() || timedOutAbort.get()) return
             terminalState.compareAndSet(null, marker)
             offerUntilDeadline(marker)
         }
 
         internal fun abortForTimeoutOrCancel() {
             if (!timedOutAbort.compareAndSet(false, true)) return
-            releasePermitOnce()
+            terminalState.set(timeoutMarker)
             queue.clear()
             queue.offer(timeoutMarker)
             pumpFuture.cancel(true)
-            // On Desktop JDK sun.net.www.protocol.*, conn.disconnect() blocks on MeteredStream.readLock while pump reads
-            if (pumpStopped.get() || !isJdkSunHttpConn(conn)) onAbortConn()
+            runAsyncAbort(onAbortConn)
         }
 
         private fun nextChunk(): ByteArray? {
             if (closed.get()) throw IOException("Stream closed")
+            if (Thread.currentThread().isInterrupted) throw IOException("HTTP read interrupted")
+            if (timedOutAbort.get()) throw IOException("HTTP total timeout exceeded")
+            if (deadlineNs - System.nanoTime() <= 0L) throw IOException("HTTP total timeout exceeded")
             if (reachedEof) return null
             if (curBuf != null && curOff < curBuf!!.size) return curBuf
             curBuf = null; curOff = 0
             while (true) {
                 if (closed.get()) throw IOException("Stream closed")
+                if (Thread.currentThread().isInterrupted) throw IOException("HTTP read interrupted")
+                if (timedOutAbort.get()) throw IOException("HTTP total timeout exceeded")
                 val remNs = deadlineNs - System.nanoTime()
                 if (remNs <= 0L) throw IOException("HTTP total timeout exceeded")
                 val item = try {
@@ -256,7 +272,7 @@ internal object HttpDeadlineSupport {
                 }
                 if (item == null) {
                     if (closed.get()) throw IOException("Stream closed")
-                    if (deadlineNs - System.nanoTime() <= 0L) throw IOException("HTTP total timeout exceeded")
+                    if (timedOutAbort.get() || deadlineNs - System.nanoTime() <= 0L) throw IOException("HTTP total timeout exceeded")
                     val term = terminalState.get()
                     if (term != null && queue.isEmpty()) return handleTerminal(term)
                     continue
@@ -273,6 +289,8 @@ internal object HttpDeadlineSupport {
         }
 
         private fun handleTerminal(term: Any): ByteArray? = when (term) {
+            closedMarker -> throw IOException("Stream closed")
+            timeoutMarker -> throw IOException(if (Thread.currentThread().isInterrupted) "HTTP read interrupted" else "HTTP total timeout exceeded")
             eofMarker -> { reachedEof = true; null }
             is Throwable -> throw IOException("HTTP stream error", term)
             else -> null
@@ -296,12 +314,11 @@ internal object HttpDeadlineSupport {
 
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
-            releasePermitOnce()
+            terminalState.set(closedMarker)
             queue.clear()
             queue.offer(closedMarker)
             pumpFuture.cancel(true)
-            // Avoid blocking caller on JDK 17 MeteredStream.readLock while pump is inside socketRead0()
-            if (pumpStopped.get() || !isJdkSunHttpConn(conn)) onAbortConn()
+            runAsyncAbort(onAbortConn)
         }
     }
 
@@ -313,6 +330,7 @@ internal object HttpDeadlineSupport {
         private val safeTimeoutMs: Long = clampTimeoutMs(totalTimeoutMs)
         private val deadlineNs: Long = System.nanoTime() + safeTimeoutMs * 1_000_000L
         private val ownerThread: Thread = Thread.currentThread()
+        private val pumpLock = Any()
         private val finished = AtomicBoolean(false)
         private val timedOut = AtomicBoolean(false)
         private val aborted = AtomicBoolean(false)
@@ -384,10 +402,11 @@ internal object HttpDeadlineSupport {
 
         private fun abortActiveResources(disconnectConn: Boolean) {
             closeTrackedSocketsQuietly()
-            val pump = activePump.get()
-            pump?.abortForTimeoutOrCancel()
-            if (disconnectConn && (pump == null || pumpDone.get() || !isJdkSunHttpConn(conn))) {
-                try { conn.disconnect() } catch (_: Throwable) {}
+            val pump = synchronized(pumpLock) { activePump.get() }
+            if (pump != null) {
+                pump.abortForTimeoutOrCancel()
+            } else if (disconnectConn) {
+                runAsyncAbort { conn.disconnect() }
             }
         }
 
@@ -403,12 +422,17 @@ internal object HttpDeadlineSupport {
                 )
             }
             val rem = remainingMs().coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
-            var hasTrackedSsl = false
-            for (s in sockets) {
-                hasTrackedSsl = true
-                try { s.soTimeout = rem } catch (_: Throwable) {}
+            val connReadCap = try { conn.readTimeout } catch (_: Throwable) { 0 }
+            val effSoTimeout = if (connReadCap > 0) minOf(connReadCap, rem) else rem
+            var hasLiveTrackedSsl = false
+            val it = sockets.iterator()
+            while (it.hasNext()) {
+                val s = it.next()
+                if (s.isClosed) { it.remove(); continue }
+                if (!s.isConnected) continue
+                try { s.soTimeout = effSoTimeout; hasLiveTrackedSsl = true } catch (_: Throwable) {}
             }
-            if (hasTrackedSsl) return stream
+            if (hasLiveTrackedSsl) return stream
 
             usedPump.set(true)
             val wrapped = try {
@@ -418,7 +442,7 @@ internal object HttpDeadlineSupport {
                     deadlineNs = deadlineNs,
                     onAbortConn = {
                         closeTrackedSocketsQuietly()
-                        try { conn.disconnect() } catch (_: Throwable) {}
+                        conn.disconnect()
                     },
                     onPumpDone = { pumpDone.set(true) }
                 )
@@ -427,13 +451,18 @@ internal object HttpDeadlineSupport {
                 try { stream.close() } catch (_: Throwable) {}
                 throw t
             }
-            if (!activePump.compareAndSet(null, wrapped)) {
-                wrapped.close()
-                throw IOException("HTTP stream already wrapped")
+            val errMsg = synchronized(pumpLock) {
+                when {
+                    !activePump.compareAndSet(null, wrapped) -> "HTTP stream already wrapped"
+                    finished.get() || timedOut.get() || aborted.get() ->
+                        if (timedOut.get()) "HTTP total timeout exceeded" else "HTTP guard closed"
+                    else -> null
+                }
             }
-            if (finished.get() || timedOut.get() || aborted.get()) {
+            if (errMsg != null) {
+                if (errMsg != "HTTP stream already wrapped") synchronized(pumpLock) { activePump.compareAndSet(wrapped, null) }
                 wrapped.close()
-                throw IOException(if (timedOut.get()) "HTTP total timeout exceeded" else "HTTP guard closed")
+                throw IOException(errMsg)
             }
             return wrapped
         }
@@ -448,11 +477,12 @@ internal object HttpDeadlineSupport {
             pulseRef.getAndSet(null)?.cancel(false)
             interruptWatchRef.getAndSet(null)?.cancel(false)
             closeTrackedSocketsQuietly()
-            val pump = activePump.getAndSet(null)
+            val pump = synchronized(pumpLock) { activePump.getAndSet(null) }
             if (pump != null) {
                 try { pump.close() } catch (_: Throwable) {}
             } else if (!usedPump.get() || pumpDone.get()) {
-                try { conn.disconnect() } catch (_: Throwable) {}
+                if (isJdkSunHttpConn(conn)) runAsyncAbort { conn.disconnect() }
+                else try { conn.disconnect() } catch (_: Throwable) {}
             }
         }
     }

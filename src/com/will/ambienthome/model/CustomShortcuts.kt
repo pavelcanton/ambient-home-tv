@@ -1,7 +1,7 @@
 package com.will.ambienthome.model
 
 /**
- * Чистая логика Wake-on-LAN и виртуальных ярлыков Дока (Ambient Home 3.2.1).
+ * Чистая логика Wake-on-LAN и виртуальных ярлыков Дока (Ambient Home 3.2.2).
  * Проверяет/нормализует MAC-адрес и собирает стандартный Magic Packet (6x0xFF + 16xMAC = 102 байта).
  */
 object CustomShortcuts {
@@ -72,7 +72,7 @@ object CustomShortcuts {
         val isLimited = a == 255 && b == 255 && c == 255 && d == 255
         if (!isLimited) {
             val bytes = byteArrayOf(a.toByte(), b.toByte(), c.toByte(), d.toByte())
-            if (!WebRemoteProtocol.isAllowedLanBytes(bytes) || isBaseLanNetworkZero(a, b, c, d)) return null
+            if (!WebRemoteProtocol.isAllowedLanBytes(bytes) || d == 0 || isBaseLanNetworkZero(a, b, c, d)) return null
         }
         return "$a.$b.$c.$d"
     }

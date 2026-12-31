@@ -1,7 +1,7 @@
 package com.will.ambienthome.model
 
 /**
- * Чистая конечная машина Wi-Fi-aware холодного автозапуска приложения (Ambient Home 3.2.1).
+ * Чистая конечная машина Wi-Fi-aware холодного автозапуска приложения (Ambient Home 3.2.2).
  * Опирается на /proc/sys/kernel/random/boot_id вместо фонового BOOT_COMPLETED-демона.
  */
 object BootAutoLaunch {

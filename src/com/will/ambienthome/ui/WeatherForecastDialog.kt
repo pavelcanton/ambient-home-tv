@@ -24,7 +24,8 @@ object WeatherForecastDialog {
 
     internal const val MAX_HOURLY_SLOTS: Int = 8
     private const val HOURLY_COLS_PER_ROW: Int = 4
-    internal const val OPEN_METEO_ATTRIBUTION: String = "Weather data by Open-Meteo.com (CC BY 4.0)"
+    internal const val OPEN_METEO_LICENSE_URI: String = "https://creativecommons.org/licenses/by/4.0/"
+    internal const val OPEN_METEO_ATTRIBUTION: String = WeatherSnapshot.OPEN_METEO_ATTRIBUTION
 
     internal enum class InitialFocusTarget { HOURLY_BOX, DAILY_BOX, REFRESH_ROW }
 
@@ -57,7 +58,7 @@ object WeatherForecastDialog {
     }
 
     internal fun computeDailyInnerWidthPx(outerWidthPx: Int, horizontalPadPx: Int): Int =
-        (outerWidthPx.coerceAtLeast(0) - horizontalPadPx.coerceAtLeast(0) * 2).coerceAtLeast(0)
+        (outerWidthPx.coerceAtLeast(0).toLong() - horizontalPadPx.coerceAtLeast(0).toLong() * 2L).coerceAtLeast(0L).toInt()
 
     internal fun formatHourlyPrecipLabel(precipProb: Int): String? =
         if (precipProb in 20..100) "$precipProb%" else null

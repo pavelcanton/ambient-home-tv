@@ -42,19 +42,29 @@ FINAL_TMP=""
 VER_TMP=""
 SHA_TMP=""
 KS_TMP=""
+PRE_PACKDEX_DIR=""
 LOCK_DIR=""
 LOCK_HELD=0
+LOCK_TOKEN=""
 _CLEANED=0
 
 cleanup_build() {
     [ "$_CLEANED" -eq 1 ] && return 0
     _CLEANED=1
+    if [ -n "${PRE_PACKDEX_DIR:-}" ]; then rm -rf "$PRE_PACKDEX_DIR" 2>/dev/null || true; fi
     if [ -n "$KS_TMP" ]; then rm -f "$KS_TMP" 2>/dev/null || true; fi
     if [ -n "$FINAL_TMP" ]; then rm -f "$FINAL_TMP" 2>/dev/null || true; fi
     if [ -n "$VER_TMP" ]; then rm -f "$VER_TMP" 2>/dev/null || true; fi
     if [ -n "$SHA_TMP" ]; then rm -f "$SHA_TMP" 2>/dev/null || true; fi
     if [ "$LOCK_HELD" -eq 1 ] && [ -n "$LOCK_DIR" ]; then
-        rm -rf "$LOCK_DIR" 2>/dev/null || true
+        _cur_owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+        if [ -n "${LOCK_TOKEN:-}" ] && [ "$_cur_owner" = "$$ $LOCK_TOKEN" ]; then
+            rm -f "$LOCK_DIR/pid" 2>/dev/null || true
+            rmdir "$LOCK_DIR" 2>/dev/null || true
+        elif [ -z "${LOCK_TOKEN:-}" ] && [ "$_cur_owner" = "$$" ]; then
+            rm -f "$LOCK_DIR/pid" 2>/dev/null || true
+            rmdir "$LOCK_DIR" 2>/dev/null || true
+        fi
     fi
 }
 on_exit() {
@@ -63,8 +73,20 @@ on_exit() {
     exit "$_exit_rc"
 }
 trap on_exit EXIT
+trap 'cleanup_build; exit 129' HUP
 trap 'cleanup_build; exit 130' INT
 trap 'cleanup_build; exit 143' TERM
+
+fsync_file() {
+    _fsf_target="$1"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)' "$_fsf_target" 2>/dev/null || sync 2>/dev/null || true
+    elif command -v python >/dev/null 2>&1; then
+        python -c 'import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)' "$_fsf_target" 2>/dev/null || sync 2>/dev/null || true
+    else
+        sync 2>/dev/null || true
+    fi
+}
 
 abs_dir_path() {
     _adp_in="$1"
@@ -236,14 +258,26 @@ if [ "$UNSIGNED" -eq 0 ]; then
         echo "apksigner (lib/apksigner.jar or apksigner) not found in $BT (required unless --unsigned)" >&2
         exit 1
     fi
-    if [ -n "${AMBIENT_KEYSTORE:-}" ]; then
+    _any_rel_ks=0
+    if [ -n "${AMBIENT_KEYSTORE:-}" ] || [ -n "${AMBIENT_KEYSTORE_PASS:-}" ] || [ -n "${AMBIENT_KEY_ALIAS:-}" ] || [ -n "${AMBIENT_KEY_PASS:-}" ] || [ -n "${AMBIENT_KEYSTORE+x}" ] || [ -n "${AMBIENT_KEYSTORE_PASS+x}" ] || [ -n "${AMBIENT_KEY_ALIAS+x}" ] || [ -n "${AMBIENT_KEY_PASS+x}" ]; then
+        if [ -n "${AMBIENT_KEYSTORE:-}" ] || [ -n "${AMBIENT_KEYSTORE_PASS:-}" ] || [ -n "${AMBIENT_KEY_ALIAS:-}" ] || [ -n "${AMBIENT_KEY_PASS:-}" ]; then
+            _any_rel_ks=1
+        elif [ "${AMBIENT_KEYSTORE+x}" = "x" ] || [ "${AMBIENT_KEYSTORE_PASS+x}" = "x" ] || [ "${AMBIENT_KEY_ALIAS+x}" = "x" ] || [ "${AMBIENT_KEY_PASS+x}" = "x" ]; then
+            _any_rel_ks=1
+        fi
+    fi
+    if [ "$_any_rel_ks" -eq 1 ]; then
         USE_RELEASE_KS=1
-        if [ ! -f "$AMBIENT_KEYSTORE" ] || [ ! -s "$AMBIENT_KEYSTORE" ]; then
-            echo "AMBIENT_KEYSTORE not found or empty: $AMBIENT_KEYSTORE" >&2
+        if [ -z "${AMBIENT_KEYSTORE:-}" ] || [ -z "${AMBIENT_KEYSTORE_PASS:-}" ] || [ -z "${AMBIENT_KEY_ALIAS:-}" ]; then
+            echo "Incomplete release signing configuration: AMBIENT_KEYSTORE, AMBIENT_KEYSTORE_PASS, and AMBIENT_KEY_ALIAS must all be non-empty when any AMBIENT_KEY* variable is set" >&2
             exit 1
         fi
-        if [ -z "${AMBIENT_KEYSTORE_PASS:-}" ] || [ -z "${AMBIENT_KEY_ALIAS:-}" ]; then
-            echo "AMBIENT_KEYSTORE is set, but AMBIENT_KEYSTORE_PASS and/or AMBIENT_KEY_ALIAS is empty" >&2
+        if [ "${AMBIENT_KEY_PASS+x}" = "x" ] && [ -z "${AMBIENT_KEY_PASS:-}" ]; then
+            echo "Incomplete release signing configuration: AMBIENT_KEY_PASS is set to empty (unset it or provide non-empty key password alongside AMBIENT_KEYSTORE)" >&2
+            exit 1
+        fi
+        if [ ! -f "$AMBIENT_KEYSTORE" ] || [ ! -s "$AMBIENT_KEYSTORE" ]; then
+            echo "AMBIENT_KEYSTORE not found or empty: $AMBIENT_KEYSTORE" >&2
             exit 1
         fi
         RELEASE_KS="$(abs_file_path "$AMBIENT_KEYSTORE")"
@@ -255,25 +289,50 @@ fi
 
 run_apksigner() {
     if [ -f "$BT/lib/apksigner.jar" ]; then
-        "$JAVA_BIN" -Dfile.encoding=UTF-8 -jar "$BT/lib/apksigner.jar" "$@"
+        "$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 -jar "$BT/lib/apksigner.jar" "$@"
     else
-        "$BT/apksigner" "$@"
+        JAVA_HOME="$JDK_HOME" PATH="$JDK_HOME/bin:$PATH" "$BT/apksigner" "$@"
     fi
 }
 
+run_packdex() {
+    if [ -f "$OUT/packdex-classes/PackDex.class" ]; then
+        "$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 -cp "$OUT/packdex-classes" PackDex "$@"
+    elif [ -n "${PRE_PACKDEX_DIR:-}" ] && [ -f "$PRE_PACKDEX_DIR/PackDex.class" ]; then
+        "$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 -cp "$PRE_PACKDEX_DIR" PackDex "$@"
+    else
+        "$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 "$PACK_JAVA" "$@"
+    fi
+}
+
+# Precompile PackDex.java once before manifest version check (falls back cleanly under stub javac harnesses)
+if [ -n "${TMPDIR:-}" ]; then
+    if [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ] || [ ! -x "$TMPDIR" ]; then
+        echo "Invalid or inaccessible TMPDIR: $TMPDIR" >&2
+        exit 1
+    fi
+    _PRE_TMP_BASE="$(abs_dir_path "$TMPDIR")"
+else
+    _PRE_TMP_BASE="$ROOT"
+fi
+PRE_PACKDEX_DIR="$_PRE_TMP_BASE/.packdex-pre.$$"
+rm -rf "$PRE_PACKDEX_DIR" 2>/dev/null || true
+mkdir -p "$PRE_PACKDEX_DIR"
+"$JAVAC_BIN" -J-Dfile.encoding=UTF-8 -encoding UTF-8 -source 11 -target 11 -d "$PRE_PACKDEX_DIR" "$PACK_JAVA"
+
 # Real XML parser for android:versionName (handles comments, quotes, whitespace; rejects traversal)
-VER_NAME="$("$JAVA_BIN" -Dfile.encoding=UTF-8 "$PACK_JAVA" --manifest-version "$ROOT/AndroidManifest.xml")"
+VER_NAME="$(run_packdex --manifest-version "$ROOT/AndroidManifest.xml")"
 if [ -z "$VER_NAME" ]; then
     echo "Failed to parse android:versionName from $ROOT/AndroidManifest.xml" >&2
     exit 1
 fi
 case "$VER_NAME" in
-    *..*|*/*|*\\*)
+    *..*|*/*|*\\*|*.)
         echo "Unsafe android:versionName rejected: $VER_NAME" >&2
         exit 1
         ;;
 esac
-if ! printf '%s\n' "$VER_NAME" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$'; then
+if [ "$(printf '%s\n' "$VER_NAME" | wc -l | tr -d ' ')" != "1" ] || ! printf '%s\n' "$VER_NAME" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$'; then
     echo "Invalid android:versionName format rejected: $VER_NAME" >&2
     exit 1
 fi
@@ -307,22 +366,63 @@ case "$LOCK_TIMEOUT" in
         exit 1
         ;;
 esac
+if [ -n "${TMPDIR:-}" ]; then
+    if [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ] || [ ! -x "$TMPDIR" ]; then
+        echo "Invalid or inaccessible TMPDIR for build lock: $TMPDIR" >&2
+        exit 1
+    fi
+    _LOCK_UID="$(id -u 2>/dev/null || printf '0')"
+    LOCK_BASE="$( (CDPATH='' cd -- "$TMPDIR" && pwd) )/ambient-uid-${_LOCK_UID}"
+    ( umask 077 && mkdir -p "$LOCK_BASE" ) 2>/dev/null || true
+    if [ ! -d "$LOCK_BASE" ] || [ ! -w "$LOCK_BASE" ] || [ ! -x "$LOCK_BASE" ]; then
+        echo "Failed to create private user lock directory under TMPDIR: $LOCK_BASE" >&2
+        exit 1
+    fi
+else
+    LOCK_BASE="$ROOT"
+fi
 LOCK_KEY="$(printf '%s' "$ROOT" | cksum | awk '{print $1 "_" $2}')"
-LOCK_BASE="${TMPDIR:-/tmp}"
-LOCK_DIR="$LOCK_BASE/ambient-home-build-${LOCK_KEY}.lock.d"
+LOCK_DIR="$LOCK_BASE/.ambient-home-build-${LOCK_KEY}.lock.d"
+LOCK_TOKEN="$$_$(date +%s 2>/dev/null || printf '0')"
 LOCK_WAITED=0
+_EMPTY_SEEN=0
 while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    _RECLAIMED=0
     if [ -f "$LOCK_DIR/pid" ]; then
-        _owner_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+        _EMPTY_SEEN=0
+        _owner_raw="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+        _owner_pid="$(printf '%s' "$_owner_raw" | awk '{print $1}')"
         case "$_owner_pid" in
             ''|*[!0-9]*) ;;
             *)
-                if ! kill -0 "$_owner_pid" 2>/dev/null; then
-                    rm -rf "$LOCK_DIR" 2>/dev/null || true
-                    continue
+                _owner_alive=0
+                if kill -0 "$_owner_pid" 2>/dev/null || [ -d "/proc/$_owner_pid" ]; then
+                    _owner_alive=1
+                elif command -v ps >/dev/null 2>&1 && ps -p "$_owner_pid" >/dev/null 2>&1; then
+                    _owner_alive=1
+                fi
+                if [ "$_owner_alive" -eq 0 ] && mkdir "$LOCK_DIR/.reclaim" 2>/dev/null; then
+                    _recheck_raw="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+                    if [ "$_recheck_raw" = "$_owner_raw" ]; then
+                        rm -f "$LOCK_DIR/pid" 2>/dev/null || true
+                    fi
+                    rmdir "$LOCK_DIR/.reclaim" 2>/dev/null || true
+                    if rmdir "$LOCK_DIR" 2>/dev/null; then
+                        _RECLAIMED=1
+                    fi
                 fi
                 ;;
         esac
+    else
+        _EMPTY_SEEN=$((_EMPTY_SEEN + 1))
+        if [ "$_EMPTY_SEEN" -ge 2 ] && [ ! -f "$LOCK_DIR/pid" ]; then
+            if rmdir "$LOCK_DIR" 2>/dev/null; then
+                _RECLAIMED=1
+            fi
+        fi
+    fi
+    if [ "$_RECLAIMED" -eq 1 ] && mkdir "$LOCK_DIR" 2>/dev/null; then
+        break
     fi
     if [ "$LOCK_WAITED" -ge "$LOCK_TIMEOUT" ]; then
         echo "Concurrent build lock timeout (${LOCK_TIMEOUT}s): another build is running for $ROOT" >&2
@@ -332,7 +432,7 @@ while ! mkdir "$LOCK_DIR" 2>/dev/null; do
     LOCK_WAITED=$((LOCK_WAITED + 1))
 done
 LOCK_HELD=1
-printf '%s\n' "$$" > "$LOCK_DIR/pid"
+printf '%s %s\n' "$$" "$LOCK_TOKEN" > "$LOCK_DIR/pid"
 
 DEBUG_KS="$OUT/debug.keystore"
 LEGACY_KS="$ROOT/debug.keystore"
@@ -344,7 +444,14 @@ fi
 if [ -d "$OUT" ]; then
     find "$OUT" -mindepth 1 -maxdepth 1 ! -name 'debug.keystore' -exec rm -rf {} +
 fi
-mkdir -p "$OUT/gen" "$OUT/r-classes" "$OUT/kt-classes" "$OUT/test-classes" "$OUT/dex"
+mkdir -p "$OUT/gen" "$OUT/r-classes" "$OUT/kt-classes" "$OUT/test-classes" "$OUT/dex" "$OUT/packdex-classes"
+if [ -n "${PRE_PACKDEX_DIR:-}" ] && [ -f "$PRE_PACKDEX_DIR/PackDex.class" ]; then
+    cp "$PRE_PACKDEX_DIR"/*.class "$OUT/packdex-classes/"
+    rm -rf "$PRE_PACKDEX_DIR" 2>/dev/null || true
+    PRE_PACKDEX_DIR=""
+else
+    "$JAVAC_BIN" -J-Dfile.encoding=UTF-8 -encoding UTF-8 -source 11 -target 11 -d "$OUT/packdex-classes" "$PACK_JAVA"
+fi
 
 cd "$ROOT"
 
@@ -389,11 +496,12 @@ com.will.ambienthome.ui.UiRendererDialogsTest
     DISCOVERED_FILES="$OUT/discovered-test-files.lst"
     DISCOVERED_SUITES="$OUT/discovered-suites.lst"
     REGISTERED_SUITES="$OUT/registered-suites.lst"
+    BOM_UTF8="$(printf '\357\273\277')"
     find test -type f -name '*Test.kt' | LC_ALL=C sort > "$DISCOVERED_FILES"
     : > "$DISCOVERED_SUITES"
     while IFS= read -r tf; do
         [ -n "$tf" ] || continue
-        _pkg="$(sed -n 's/^[[:space:]]*package[[:space:]]\{1,\}\([A-Za-z0-9_.]*\).*/\1/p' "$tf" | head -n 1)"
+        _pkg="$(sed -n "1s/^${BOM_UTF8}//; s/^[[:space:]]*package[[:space:]]\\{1,\\}\\([A-Za-z0-9_.]*\\).*/\\1/p" "$tf" | head -n 1)"
         _cls="$(basename -- "$tf" .kt)"
         if [ -n "$_pkg" ]; then
             printf '%s.%s\n' "$_pkg" "$_cls" >> "$DISCOVERED_SUITES"
@@ -420,15 +528,15 @@ com.will.ambienthome.ui.UiRendererDialogsTest
         find src/com/will/ambienthome/ui -type f -name '*.kt' | LC_ALL=C sort
         find test -type f -name '*.kt' | LC_ALL=C sort
     } | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/"/' > "$TEST_LIST"
-    "$JAVA_BIN" -Dfile.encoding=UTF-8 -Xmx1024m -cp "$KT/lib/kotlin-compiler.jar" \
+    "$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 -Xmx1024m -cp "$KT/lib/kotlin-compiler.jar" \
         org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
         -no-stdlib -jvm-target 11 -classpath "$ANDROID_JAR:$KT/lib/kotlin-stdlib.jar:build/r-classes" \
         -d "build/test-classes" "@$TEST_LIST"
     for suite in $TEST_SUITES; do
         if [ "$suite" = "com.will.ambienthome.AppLifecycleHardTest" ]; then
-            "$JAVA_BIN" -Dfile.encoding=UTF-8 -Dambient.requireAppShellClasses=true -cp "$OUT/test-classes:$KT/lib/kotlin-stdlib.jar:$ANDROID_JAR:$OUT/r-classes" "$suite"
+            "$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 -Dambient.requireAppShellClasses=true -cp "$OUT/test-classes:$KT/lib/kotlin-stdlib.jar:$ANDROID_JAR:$OUT/r-classes" "$suite"
         else
-            "$JAVA_BIN" -Dfile.encoding=UTF-8 -cp "$OUT/test-classes:$KT/lib/kotlin-stdlib.jar:$ANDROID_JAR:$OUT/r-classes" "$suite"
+            "$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 -cp "$OUT/test-classes:$KT/lib/kotlin-stdlib.jar:$ANDROID_JAR:$OUT/r-classes" "$suite"
         fi
     done
 
@@ -437,7 +545,9 @@ com.will.ambienthome.ui.UiRendererDialogsTest
         exit 1
     fi
     echo "== 0a. PackDex deterministic & verification unit tests (PackDexTest.java) =="
-    "$JAVA_BIN" -Dfile.encoding=UTF-8 "$ROOT/test/PackDexTest.java" "$PACK_JAVA"
+    mkdir -p "$OUT/packdex-test-classes"
+    "$JAVAC_BIN" -J-Dfile.encoding=UTF-8 -encoding UTF-8 -source 11 -target 11 -d "$OUT/packdex-test-classes" "$ROOT/test/PackDexTest.java"
+    "$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 -cp "$OUT/packdex-test-classes" PackDexTest "$PACK_JAVA"
 
     if [ ! -f "$ROOT/test/web_remote_test.mjs" ]; then
         echo "Required web_remote_test.mjs missing: $ROOT/test/web_remote_test.mjs" >&2
@@ -457,14 +567,14 @@ fi
 echo "== 4. kotlinc (Kotlin 2.1.10 -> JVM 11) =="
 KT_LIST="build/kt-sources.lst"
 find src -type f -name '*.kt' | LC_ALL=C sort | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/"/' > "$KT_LIST"
-"$JAVA_BIN" -Dfile.encoding=UTF-8 -Xmx1024m -cp "$KT/lib/kotlin-compiler.jar" \
+"$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 -Xmx1024m -cp "$KT/lib/kotlin-compiler.jar" \
     org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
     -no-stdlib -jvm-target 11 -classpath "$ANDROID_JAR:$KT/lib/kotlin-stdlib.jar:build/r-classes" \
     -d "build/kt-classes" "@$KT_LIST"
 
 echo "== 5. jar + R8 shrinking (kotlin-stdlib -> lean DEX) =="
 "$JAR_BIN" -J-Dfile.encoding=UTF-8 --create --file "$OUT/app-classes.jar" -C "$OUT/r-classes" . -C "$OUT/kt-classes" .
-"$JAVA_BIN" -Dfile.encoding=UTF-8 -Xmx1024m -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 \
+"$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 -Xmx1024m -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 \
     --release --min-api 26 --lib "$ANDROID_JAR" --pg-conf "$ROOT/proguard-rules.pro" \
     --pg-map-output "$OUT/dex/r8-mapping.txt" \
     --output "$OUT/dex" "$OUT/app-classes.jar" "$KT/lib/kotlin-stdlib.jar"
@@ -481,7 +591,7 @@ DEX_BYTES="$(wc -c < "$OUT/dex/classes.dex" | tr -d ' ')"
 echo "  classes.dex (R8-shrunk Kotlin): $DEX_BYTES bytes"
 
 echo "== 6. pack classes.dex (STORED) + META-INF/THIRD_PARTY_NOTICES.txt deterministically =="
-"$JAVA_BIN" -Dfile.encoding=UTF-8 "$PACK_JAVA" "$OUT/app-unsigned.apk" "$OUT/dex/classes.dex" "$OUT/app-packed.apk" --notice "$NOTICES_FILE"
+run_packdex "$OUT/app-unsigned.apk" "$OUT/dex/classes.dex" "$OUT/app-packed.apk" --notice "$NOTICES_FILE"
 
 echo "== 7. zipalign (-f -p 4) =="
 "$BT/zipalign" -f -p 4 "$OUT/app-packed.apk" "$OUT/aligned.apk"
@@ -545,8 +655,13 @@ if ! "$BT/zipalign" -c -v -p 4 "$STAGED" > "$OUT/zipalign.log" 2>&1; then
     cat "$OUT/zipalign.log" >&2
     exit 1
 fi
-DEX_ZA_LINE="$(grep 'classes\.dex' "$OUT/zipalign.log" || true)"
+# Anchored entry match so decoy names like foo_classes.dex never satisfy the alignment check
+DEX_ZA_LINE="$(grep -E '^[[:space:]]*[0-9]+[[:space:]]+classes\.dex[[:space:]]+\(' "$OUT/zipalign.log" || true)"
 echo "  zipalign: $DEX_ZA_LINE"
+if [ "$(printf '%s\n' "$DEX_ZA_LINE" | sed '/^$/d' | wc -l | tr -d ' ')" != "1" ]; then
+    echo "classes.dex missing or duplicated in zipalign: $DEX_ZA_LINE" >&2
+    exit 1
+fi
 case "$DEX_ZA_LINE" in
     *"(OK)"*) ;;
     *) echo "classes.dex not aligned in zipalign: $DEX_ZA_LINE" >&2; exit 1 ;;
@@ -554,8 +669,12 @@ esac
 case "$DEX_ZA_LINE" in
     *compressed*) echo "classes.dex is compressed in zipalign: $DEX_ZA_LINE" >&2; exit 1 ;;
 esac
-ARSC_ZA_LINE="$(grep 'resources\.arsc' "$OUT/zipalign.log" || true)"
+ARSC_ZA_LINE="$(grep -E '^[[:space:]]*[0-9]+[[:space:]]+resources\.arsc[[:space:]]+\(' "$OUT/zipalign.log" || true)"
 echo "  zipalign: $ARSC_ZA_LINE"
+if [ "$(printf '%s\n' "$ARSC_ZA_LINE" | sed '/^$/d' | wc -l | tr -d ' ')" != "1" ]; then
+    echo "resources.arsc missing or duplicated in zipalign: $ARSC_ZA_LINE" >&2
+    exit 1
+fi
 case "$ARSC_ZA_LINE" in
     *"(OK)"*) ;;
     *) echo "resources.arsc not aligned in zipalign: $ARSC_ZA_LINE" >&2; exit 1 ;;
@@ -564,7 +683,7 @@ case "$ARSC_ZA_LINE" in
     *compressed*) echo "resources.arsc is compressed in zipalign: $ARSC_ZA_LINE" >&2; exit 1 ;;
 esac
 
-"$JAVA_BIN" -Dfile.encoding=UTF-8 "$PACK_JAVA" --verify --require-notice "$STAGED"
+run_packdex --verify --require-notice "$STAGED"
 
 if [ "$UNSIGNED" -eq 1 ]; then
     FINAL="$ROOT/AmbientHome-unsigned.apk"
@@ -573,18 +692,25 @@ else
     FINAL="$ROOT/AmbientHome.apk"
     VER_APK_NAME="AmbientHome-$VER_NAME.apk"
 fi
-rm -f "$FINAL.idsig"
-FINAL_TMP="$FINAL.tmp.$$"
-cp "$STAGED" "$FINAL_TMP"
-mv -f "$FINAL_TMP" "$FINAL"
-FINAL_TMP=""
-
+if [ ! -f "$STAGED" ] || [ ! -s "$STAGED" ]; then
+    echo "Staged APK missing or empty before SHA-256 hashing: $STAGED" >&2
+    exit 1
+fi
+RAW_SHA_OUT=""
 if command -v sha256sum >/dev/null 2>&1; then
-    APK_SHA256="$(sha256sum "$FINAL" | awk '{print $1}')"
+    if ! RAW_SHA_OUT="$(sha256sum < "$STAGED")"; then
+        echo "sha256sum failed on staged APK: $STAGED" >&2
+        exit 1
+    fi
 elif command -v shasum >/dev/null 2>&1; then
-    APK_SHA256="$(shasum -a 256 "$FINAL" | awk '{print $1}')"
+    if ! RAW_SHA_OUT="$(shasum -a 256 < "$STAGED")"; then
+        echo "shasum -a 256 failed on staged APK: $STAGED" >&2
+        exit 1
+    fi
 else
+    SHA_CLASSES="$OUT/sha256-classes"
     SHA_JAVA="$OUT/Sha256File.java"
+    mkdir -p "$SHA_CLASSES"
     cat <<'EOF' > "$SHA_JAVA"
 import java.nio.file.*;
 import java.security.*;
@@ -599,15 +725,33 @@ public class Sha256File {
     }
 }
 EOF
-    APK_SHA256="$("$JAVA_BIN" -Dfile.encoding=UTF-8 "$SHA_JAVA" "$FINAL")"
+    "$JAVAC_BIN" -J-Dfile.encoding=UTF-8 -encoding UTF-8 -source 11 -target 11 -d "$SHA_CLASSES" "$SHA_JAVA"
+    if ! RAW_SHA_OUT="$("$JAVA_BIN" -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8 -cp "$SHA_CLASSES" Sha256File "$STAGED")"; then
+        echo "Sha256File failed on staged APK: $STAGED" >&2
+        exit 1
+    fi
 fi
+APK_SHA256="$(printf '%s\n' "$RAW_SHA_OUT" | awk 'NR==1 {print tolower($1)}')"
+if ! printf '%s\n' "$APK_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "Invalid SHA-256 digest computed for staged APK ('$APK_SHA256' from '$RAW_SHA_OUT')" >&2
+    exit 1
+fi
+
+rm -f "$FINAL.idsig"
+FINAL_TMP="$FINAL.tmp.$$"
 VER_TMP="$OUT/$VER_APK_NAME.tmp.$$"
-cp "$FINAL" "$VER_TMP"
-mv -f "$VER_TMP" "$OUT/$VER_APK_NAME"
-VER_TMP=""
 SHA_FILE="$OUT/$VER_APK_NAME.sha256"
 SHA_TMP="$SHA_FILE.tmp.$$"
+cp "$STAGED" "$FINAL_TMP"
+cp "$STAGED" "$VER_TMP"
 printf '%s  %s\n' "$APK_SHA256" "$VER_APK_NAME" > "$SHA_TMP"
+fsync_file "$FINAL_TMP"
+fsync_file "$VER_TMP"
+fsync_file "$SHA_TMP"
+mv -f "$FINAL_TMP" "$FINAL"
+FINAL_TMP=""
+mv -f "$VER_TMP" "$OUT/$VER_APK_NAME"
+VER_TMP=""
 mv -f "$SHA_TMP" "$SHA_FILE"
 SHA_TMP=""
 echo "  SHA-256: $APK_SHA256 -> $SHA_FILE"

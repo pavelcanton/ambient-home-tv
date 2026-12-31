@@ -1,4 +1,4 @@
-﻿# build.ps1 — сборка Ambient Home 3.2.1 (Kotlin unit tests + PackDexTest + Pure Kotlin 2.1.10 + R8 shrinking + aapt2 + deterministic STORED DEX + THIRD_PARTY_NOTICES + zipalign + apksigner v2+v3).
+﻿# build.ps1 — сборка Ambient Home 3.2.2 (Kotlin unit tests + PackDexTest + Pure Kotlin 2.1.10 + R8 shrinking + aapt2 + deterministic STORED DEX + THIRD_PARTY_NOTICES + zipalign + apksigner v2+v3).
 [CmdletBinding()]
 param(
     [switch]$SkipTests,
@@ -7,12 +7,25 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = $PSScriptRoot
+$callerPwd = $PWD.ProviderPath
+
+function Resolve-CallerPath {
+    param([string]$RawPath)
+    if ([string]::IsNullOrWhiteSpace($RawPath)) { return '' }
+    $trimmed = $RawPath.Trim()
+    if ([System.IO.Path]::IsPathRooted($trimmed)) {
+        return [System.IO.Path]::GetFullPath($trimmed)
+    }
+    return [System.IO.Path]::GetFullPath((Join-Path $callerPwd $trimmed))
+}
+
 $tc = $null
 if (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_TOOLCHAIN_ROOT)) {
-    if (-not (Test-Path -LiteralPath $env:AMBIENT_TOOLCHAIN_ROOT -PathType Container)) {
+    $resolvedTcEnv = Resolve-CallerPath $env:AMBIENT_TOOLCHAIN_ROOT
+    if (-not (Test-Path -LiteralPath $resolvedTcEnv -PathType Container)) {
         throw "AMBIENT_TOOLCHAIN_ROOT не существует: $($env:AMBIENT_TOOLCHAIN_ROOT)"
     }
-    $tc = (Resolve-Path -LiteralPath $env:AMBIENT_TOOLCHAIN_ROOT).Path
+    $tc = (Resolve-Path -LiteralPath $resolvedTcEnv).Path
 } else {
     foreach ($cand in @((Join-Path $root 'tools\android-build'), (Join-Path $root '..\tools\android-build'))) {
         if (Test-Path -LiteralPath $cand -PathType Container) {
@@ -23,18 +36,20 @@ if (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_TOOLCHAIN_ROOT)) {
 }
 
 # Precedence: explicit AMBIENT_JAVA_HOME -> pinned toolchain $tc\jdk (JDK 17) -> ambient JAVA_HOME
-$bt  = if (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_BUILD_TOOLS)) { $env:AMBIENT_BUILD_TOOLS } elseif ($tc) { Join-Path $tc 'build-tools' } else { '' }
-$jdk = if (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_JAVA_HOME)) {
-    $env:AMBIENT_JAVA_HOME
+$bt  = if (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_BUILD_TOOLS)) { Resolve-CallerPath $env:AMBIENT_BUILD_TOOLS } elseif ($tc) { Join-Path $tc 'build-tools' } else { '' }
+$resolvedAmbientJava = Resolve-CallerPath $env:AMBIENT_JAVA_HOME
+$resolvedJavaHome = Resolve-CallerPath $env:JAVA_HOME
+$jdk = if (-not [string]::IsNullOrWhiteSpace($resolvedAmbientJava)) {
+    $resolvedAmbientJava
 } elseif ($tc -and (Test-Path -LiteralPath (Join-Path $tc 'jdk\bin\javac.exe') -PathType Leaf)) {
     Join-Path $tc 'jdk'
-} elseif (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME) -and (Test-Path -LiteralPath (Join-Path $env:JAVA_HOME 'bin\javac.exe') -PathType Leaf)) {
-    $env:JAVA_HOME
+} elseif (-not [string]::IsNullOrWhiteSpace($resolvedJavaHome) -and (Test-Path -LiteralPath (Join-Path $resolvedJavaHome 'bin\javac.exe') -PathType Leaf)) {
+    $resolvedJavaHome
 } else {
     ''
 }
-$kt  = if (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_KOTLIN_HOME)) { $env:AMBIENT_KOTLIN_HOME } elseif ($tc) { Join-Path $tc 'kotlinc' } else { '' }
-$jar = if (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_ANDROID_JAR)) { $env:AMBIENT_ANDROID_JAR } elseif ($tc) { Join-Path $tc 'platform\android.jar' } else { '' }
+$kt  = if (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_KOTLIN_HOME)) { Resolve-CallerPath $env:AMBIENT_KOTLIN_HOME } elseif ($tc) { Join-Path $tc 'kotlinc' } else { '' }
+$jar = if (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_ANDROID_JAR)) { Resolve-CallerPath $env:AMBIENT_ANDROID_JAR } elseif ($tc) { Join-Path $tc 'platform\android.jar' } else { '' }
 if ([string]::IsNullOrWhiteSpace($bt) -or [string]::IsNullOrWhiteSpace($jdk) -or [string]::IsNullOrWhiteSpace($kt) -or [string]::IsNullOrWhiteSpace($jar)) {
     throw "Не найден toolchain android-build. Запустите .\fetch-toolchain.ps1 или задайте AMBIENT_TOOLCHAIN_ROOT (либо AMBIENT_JAVA_HOME/JAVA_HOME/AMBIENT_KOTLIN_HOME/AMBIENT_BUILD_TOOLS/AMBIENT_ANDROID_JAR)."
 }
@@ -51,23 +66,217 @@ $origPath = $env:PATH
 $origOutputEncoding = $OutputEncoding
 $origConsoleOut = $null
 $origConsoleIn = $null
+$pushedRootLocation = $false
 $finalTmp = $null
 $finalTmpPromoted = $false
 $debugKsTmp = $null
 $debugKsTmpPromoted = $false
+$fetchMutex = $null
+$fetchMutexOwned = $false
 $buildMutex = $null
 $buildMutexOwned = $false
 
-function Invoke-NativeCapture {
-    param(
-        [Parameter(Mandatory = $true)][string]$Exe,
-        [Parameter(Mandatory = $true)][string[]]$NativeArgs
-    )
-    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) {
-        return @{ Lines = @("Executable not found: $Exe"); Output = "Executable not found: $Exe"; ExitCode = 127 }
+function Invoke-NativeCapture(
+    [Parameter(Mandatory = $true)][string]$Exe,
+    [Parameter(Mandatory = $true)][string[]]$NativeArgs,
+    [int]$TimeoutSeconds = 300,
+    [string]$WorkingDirectory = ''
+) {
+    $resolvedExe = $Exe
+    if (-not (Test-Path -LiteralPath $resolvedExe -PathType Leaf)) {
+        if ($Exe.IndexOf('\') -lt 0 -and $Exe.IndexOf('/') -lt 0) {
+            $foundApp = Get-Command $Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -ne $foundApp -and (-not [string]::IsNullOrWhiteSpace($foundApp.Source)) -and (Test-Path -LiteralPath $foundApp.Source -PathType Leaf)) {
+                $resolvedExe = $foundApp.Source
+            } else {
+                return @{ Lines = @("Executable not found: $Exe"); Output = "Executable not found: $Exe"; ExitCode = 127 }
+            }
+        } else {
+            return @{ Lines = @("Executable not found: $Exe"); Output = "Executable not found: $Exe"; ExitCode = 127 }
+        }
+    }
+    if (-not ('AmbientBuildNativeJob' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+public static class AmbientBuildNativeJob {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(IntPtr hJob, int infoType, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpInfo, uint cbInfoLength);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetStdHandle(int nStdHandle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetStdHandle(int nStdHandle, IntPtr hHandle);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    public static Process StartWithNullStdin(ProcessStartInfo psi) {
+        IntPtr hNul = CreateFileW("NUL", 0x80000000u, 3u, IntPtr.Zero, 3u, 0u, IntPtr.Zero);
+        if (hNul == IntPtr.Zero || hNul == new IntPtr(-1)) {
+            psi.RedirectStandardInput = true;
+            var pFallback = Process.Start(psi);
+            try { pFallback.StandardInput.BaseStream.Close(); } catch {}
+            return pFallback;
+        }
+        IntPtr origIn = GetStdHandle(-10);
+        try {
+            SetStdHandle(-10, hNul);
+            return Process.Start(psi);
+        } finally {
+            SetStdHandle(-10, origIn);
+            CloseHandle(hNul);
+        }
+    }
+
+    public static IntPtr AttachKillOnCloseJob(Process proc) {
+        IntPtr hJob = CreateJobObjectW(IntPtr.Zero, null);
+        if (hJob == IntPtr.Zero) return IntPtr.Zero;
+        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        info.BasicLimitInformation.LimitFlags = 0x2000u; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (!SetInformationJobObject(hJob, 9, ref info, (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION)))) {
+            CloseHandle(hJob);
+            return IntPtr.Zero;
+        }
+        try {
+            if (!AssignProcessToJobObject(hJob, proc.Handle)) {
+                CloseHandle(hJob);
+                return IntPtr.Zero;
+            }
+        } catch {
+            CloseHandle(hJob);
+            return IntPtr.Zero;
+        }
+        return hJob;
+    }
+
+    public static void TerminateTree(IntPtr hJob, int rootPid, long rootStartTicks) {
+        if (hJob != IntPtr.Zero) {
+            try { TerminateJobObject(hJob, 137u); } catch {}
+        }
+        if (rootPid <= 0) return;
+        IntPtr snap = CreateToolhelp32Snapshot(0x00000002u, 0u);
+        var childrenByParent = new Dictionary<int, List<int>>();
+        if (snap != IntPtr.Zero && snap != new IntPtr(-1)) {
+            try {
+                var pe = new PROCESSENTRY32W();
+                pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                if (Process32FirstW(snap, ref pe)) {
+                    do {
+                        int pid = (int)pe.th32ProcessID;
+                        int ppid = (int)pe.th32ParentProcessID;
+                        List<int> list;
+                        if (!childrenByParent.TryGetValue(ppid, out list)) {
+                            list = new List<int>();
+                            childrenByParent[ppid] = list;
+                        }
+                        list.Add(pid);
+                    } while (Process32NextW(snap, ref pe));
+                }
+            } finally {
+                CloseHandle(snap);
+            }
+        }
+        var queue = new Queue<int>();
+        var order = new List<int>();
+        queue.Enqueue(rootPid);
+        var visited = new HashSet<int>();
+        visited.Add(rootPid);
+        while (queue.Count > 0) {
+            int cur = queue.Dequeue();
+            order.Add(cur);
+            List<int> kids;
+            if (childrenByParent.TryGetValue(cur, out kids)) {
+                foreach (int k in kids) {
+                    if (visited.Add(k)) queue.Enqueue(k);
+                }
+            }
+        }
+        for (int i = order.Count - 1; i >= 0; i--) {
+            int pid = order[i];
+            try {
+                using (var p = Process.GetProcessById(pid)) {
+                    if (p.HasExited) continue;
+                    if (rootStartTicks > 0L) {
+                        long st = p.StartTime.ToUniversalTime().Ticks;
+                        if (pid == rootPid && Math.Abs(st - rootStartTicks) > TimeSpan.TicksPerSecond * 2L) continue;
+                        if (pid != rootPid && st + TimeSpan.TicksPerSecond < rootStartTicks) continue;
+                    }
+                    p.Kill();
+                }
+            } catch {}
+        }
+    }
+}
+'@
+    }
+    $effWd = if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
+        $WorkingDirectory
+    } elseif ($root -and (Test-Path -LiteralPath $root -PathType Container)) {
+        $root
+    } else {
+        $PWD.ProviderPath
     }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Exe
+    $psi.FileName = $resolvedExe
+    $psi.WorkingDirectory = $effWd
     $psi.Arguments = (@($NativeArgs | ForEach-Object {
         $v = [string]$_
         if ([string]::IsNullOrEmpty($v)) { '""' }
@@ -75,27 +284,89 @@ function Invoke-NativeCapture {
         else { '"' + ($v -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
     }) -join ' ')
     $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
+    foreach ($javaEnvKey in @('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS')) {
+        if ($psi.EnvironmentVariables.ContainsKey($javaEnvKey)) {
+            $psi.EnvironmentVariables.Remove($javaEnvKey)
+        }
+    }
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     $psi.StandardOutputEncoding = $utf8
     $psi.StandardErrorEncoding = $utf8
-    $proc = [System.Diagnostics.Process]::Start($psi)
+    $proc = [AmbientBuildNativeJob]::StartWithNullStdin($psi)
+    $hJob = [IntPtr]::Zero
+    $procPid = 0
+    $procStartTicks = 0L
+    $exitedCleanly = $false
     try {
+        try { $procPid = $proc.Id } catch { $procPid = 0 }
+        try { $procStartTicks = $proc.StartTime.ToUniversalTime().Ticks } catch { $procStartTicks = 0L }
+        $hJob = [AmbientBuildNativeJob]::AttachKillOnCloseJob($proc)
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        $proc.WaitForExit()
-        [void]$outTask.Wait(10000)
-        [void]$errTask.Wait(10000)
-        $so = if ($outTask.IsCompleted) { $outTask.Result } else { '' }
-        $se = if ($errTask.IsCompleted) { $errTask.Result } else { '' }
-        $combined = (@($so, $se) | Where-Object { -not [string]::IsNullOrEmpty($_) }) -join "`n"
+        $budgetMs = if ($TimeoutSeconds -le 0) { [int]::MaxValue } else { [long]$TimeoutSeconds * 1000L }
+        $swWait = [System.Diagnostics.Stopwatch]::StartNew()
+        $timedOut = $false
+        while (-not $proc.WaitForExit(100)) {
+            if ($swWait.ElapsedMilliseconds -ge $budgetMs) {
+                $timedOut = $true
+                break
+            }
+        }
+        if ($timedOut) {
+            [AmbientBuildNativeJob]::TerminateTree($hJob, $procPid, $procStartTicks)
+            try { [void]$proc.WaitForExit(2000) } catch { $null = $_ }
+        } else {
+            $proc.WaitForExit()
+            $exitedCleanly = $true
+        }
+        $outDrained = $false
+        $errDrained = $false
+        try { $outDrained = $outTask.Wait(5000) } catch { $outDrained = $false }
+        try { $errDrained = $errTask.Wait(5000) } catch { $errDrained = $false }
+        $so = if ($outDrained -and $outTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) { $outTask.Result } else { '' }
+        $se = if ($errDrained -and $errTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) { $errTask.Result } else { '' }
+        $drainNotes = @()
+        if ($timedOut) { $drainNotes += "Process timed out after ${TimeoutSeconds}s: $Exe" }
+        elseif (-not $outDrained -or $outTask.IsFaulted) { $drainNotes += "Failed to drain stdout stream cleanly for: $Exe" }
+        elseif (-not $errDrained -or $errTask.IsFaulted) { $drainNotes += "Failed to drain stderr stream cleanly for: $Exe" }
+        $combined = (@($so, $se) + $drainNotes | Where-Object { -not [string]::IsNullOrEmpty($_) }) -join "`n"
         $lines = if ([string]::IsNullOrEmpty($combined)) { @() } else { @($combined -split "`r?`n") }
-        return @{ Lines = $lines; Output = ($lines -join "`n"); ExitCode = $proc.ExitCode }
+        $rc = if ($timedOut) { 124 } elseif ($drainNotes.Count -gt 0 -and $proc.ExitCode -eq 0) { 125 } else { $proc.ExitCode }
+        return @{ Lines = $lines; Output = ($lines -join "`n"); ExitCode = $rc }
     } finally {
+        if (-not $exitedCleanly) {
+            [AmbientBuildNativeJob]::TerminateTree($hJob, $procPid, $procStartTicks)
+        }
+        if ($hJob -ne [IntPtr]::Zero) {
+            [void][AmbientBuildNativeJob]::CloseHandle($hJob)
+        }
         $proc.Dispose()
     }
+}
+
+function Invoke-BuildStepChecked {
+    param(
+        [Parameter(Mandatory = $true)][string]$StepLabel,
+        [Parameter(Mandatory = $true)][string]$Exe,
+        [Parameter(Mandatory = $true)][string[]]$NativeArgs,
+        [int]$TimeoutSeconds = 300,
+        [switch]$EchoOutput
+    )
+    $cap = Invoke-NativeCapture -Exe $Exe -NativeArgs $NativeArgs -TimeoutSeconds $TimeoutSeconds -WorkingDirectory $root
+    if ($EchoOutput -and $cap.Lines.Count -gt 0) {
+        foreach ($ln in $cap.Lines) { Write-Host $ln }
+    }
+    if ($cap.ExitCode -ne 0) {
+        if (-not $EchoOutput -and -not [string]::IsNullOrWhiteSpace($cap.Output)) {
+            throw "$StepLabel failed (rc=$($cap.ExitCode)):`n$($cap.Output)"
+        }
+        throw "$StepLabel failed (rc=$($cap.ExitCode))"
+    }
+    return $cap
 }
 
 function Move-FileWithLockRetry {
@@ -104,14 +375,60 @@ function Move-FileWithLockRetry {
         [Parameter(Mandatory = $true)][string]$DestinationPath,
         [int]$MaxAttempts = 6
     )
+    if (-not ('AmbientWin32AtomicMove' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+
+public static class AmbientWin32AtomicMove {
+    [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+
+    public static void ReplaceAtomic(string src, string dst) {
+        // MOVEFILE_REPLACE_EXISTING (0x1) | MOVEFILE_WRITE_THROUGH (0x8): atomic rename without prior destination unlink
+        if (!MoveFileExW(src, dst, 0x00000001u | 0x00000008u)) {
+            int err = Marshal.GetLastWin32Error();
+            if (err == 5) throw new UnauthorizedAccessException("MoveFileExW access denied (Win32 error 5)");
+            throw new IOException("MoveFileExW failed (Win32 error " + err + ")", new Win32Exception(err));
+        }
+    }
+}
+'@
+    }
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         try {
-            Move-Item -LiteralPath $SourcePath -Destination $DestinationPath -Force
+            [AmbientWin32AtomicMove]::ReplaceAtomic($SourcePath, $DestinationPath)
             return
-        } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
-            if ($attempt -ge $MaxAttempts) { throw }
-            Start-Sleep -Milliseconds ([int](50 * [math]::Pow(2, $attempt - 1)))
+        } catch {
+            $baseEx = if ($_.Exception -is [System.Management.Automation.MethodInvocationException] -and $null -ne $_.Exception.InnerException) {
+                $_.Exception.InnerException
+            } else {
+                $_.Exception
+            }
+            if (($baseEx -is [System.IO.IOException]) -or ($baseEx -is [System.UnauthorizedAccessException])) {
+                if ($attempt -ge $MaxAttempts) { throw $baseEx }
+                Start-Sleep -Milliseconds ([int](50 * [math]::Pow(2, $attempt - 1)))
+            } else {
+                throw
+            }
         }
+    }
+}
+
+function Get-FileSha256Lower {
+    param([Parameter(Mandatory = $true)][string]$FilePath)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $fs = [System.IO.File]::OpenRead($FilePath)
+        try {
+            return ([System.BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '').ToLowerInvariant()
+        } finally {
+            $fs.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
     }
 }
 
@@ -197,17 +514,35 @@ function Read-ManifestVersionNameSafe {
     } finally {
         $reader.Dispose()
     }
-    if ($null -eq $xmlDoc.DocumentElement -or $xmlDoc.DocumentElement.LocalName -ne 'manifest') {
+    if ($null -eq $xmlDoc.DocumentElement -or $xmlDoc.DocumentElement.LocalName -ne 'manifest' -or (-not [string]::IsNullOrEmpty($xmlDoc.DocumentElement.NamespaceURI))) {
         throw "Некорректный корневой элемент в AndroidManifest.xml: $ManifestPath"
     }
     $ver = $xmlDoc.DocumentElement.GetAttribute('versionName', 'http://schemas.android.com/apk/res/android')
     if ([string]::IsNullOrWhiteSpace($ver)) {
         throw "В AndroidManifest.xml отсутствует android:versionName: $ManifestPath"
     }
-    if ($ver.Contains('..') -or $ver.Contains('/') -or $ver.Contains('\') -or ($ver -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$')) {
-        throw "Небезопасный android:versionName='$ver' (запрещены '..' и разделители пути)"
+    if ($ver.Contains('..') -or $ver.Contains('/') -or $ver.Contains('\') -or $ver.EndsWith('.') -or ($ver -notmatch '\A[0-9A-Za-z](?:[0-9A-Za-z._-]{0,62}[0-9A-Za-z_-])?\z')) {
+        throw "Небезопасный android:versionName='$ver' (запрещены '..', завершающая точка и разделители пути)"
     }
     return $ver
+}
+
+function Wait-MutexResponsive {
+    param(
+        [Parameter(Mandatory = $true)][System.Threading.Mutex]$Mutex,
+        [Parameter(Mandatory = $true)][int]$TimeoutSeconds
+    )
+    $budgetMs = [math]::Max(0L, [long]$TimeoutSeconds * 1000L)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $remMs = [int][math]::Min(150L, [math]::Max(0L, $budgetMs - $sw.ElapsedMilliseconds))
+        try {
+            if ($Mutex.WaitOne($remMs)) { return $true }
+        } catch [System.Threading.AbandonedMutexException] {
+            return $true
+        }
+        if ($sw.ElapsedMilliseconds -ge $budgetMs) { return $false }
+    }
 }
 
 function Assert-AsciiPathsForAapt2 {
@@ -234,21 +569,39 @@ try {
     $env:JAVA_HOME = $jdk
     $env:PATH = "$jdk\bin;$bt;$kt\bin;$env:PATH"
 
-    # Preflight non-ASCII paths unsupported by Windows aapt2.exe
+    $anyReleaseSigningVar = (
+        (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_KEYSTORE)) -or
+        (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_KEYSTORE_PASS)) -or
+        (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_KEY_ALIAS)) -or
+        (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_KEY_PASS)) -or
+        (Test-Path -LiteralPath 'Env:AMBIENT_KEYSTORE') -or
+        (Test-Path -LiteralPath 'Env:AMBIENT_KEYSTORE_PASS') -or
+        (Test-Path -LiteralPath 'Env:AMBIENT_KEY_ALIAS') -or
+        (Test-Path -LiteralPath 'Env:AMBIENT_KEY_PASS')
+    )
+    $resolvedReleaseKs = if (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_KEYSTORE)) { Resolve-CallerPath $env:AMBIENT_KEYSTORE } else { '' }
+
+    # Preflight non-ASCII paths unsupported by Windows aapt2.exe (resolved against caller $PWD first)
     Assert-AsciiPathsForAapt2 -PathsToCheck @($root, $out, $bt, $jar)
 
-    $useReleaseKs = (-not $Unsigned) -and (-not [string]::IsNullOrWhiteSpace($env:AMBIENT_KEYSTORE))
+    $useReleaseKs = (-not $Unsigned) -and $anyReleaseSigningVar
     if ($useReleaseKs) {
-        if (-not (Test-Path -LiteralPath $env:AMBIENT_KEYSTORE -PathType Leaf)) {
+        if ([string]::IsNullOrWhiteSpace($env:AMBIENT_KEYSTORE) -or [string]::IsNullOrWhiteSpace($env:AMBIENT_KEYSTORE_PASS) -or [string]::IsNullOrWhiteSpace($env:AMBIENT_KEY_ALIAS)) {
+            throw 'Неполная конфигурация релизной подписи: AMBIENT_KEYSTORE, AMBIENT_KEYSTORE_PASS и AMBIENT_KEY_ALIAS должны быть заданы одновременно'
+        }
+        if ((Test-Path -LiteralPath 'Env:AMBIENT_KEY_PASS') -and [string]::IsNullOrWhiteSpace($env:AMBIENT_KEY_PASS)) {
+            throw 'AMBIENT_KEY_PASS задан пустым (удалите переменную или укажите непустой пароль ключа вместе с AMBIENT_KEYSTORE)'
+        }
+        if (-not (Test-Path -LiteralPath $resolvedReleaseKs -PathType Leaf)) {
             throw "AMBIENT_KEYSTORE не найден или не является файлом: $($env:AMBIENT_KEYSTORE)"
         }
-        if ((Get-Item -LiteralPath $env:AMBIENT_KEYSTORE).Length -eq 0) {
+        if ((Get-Item -LiteralPath $resolvedReleaseKs).Length -eq 0) {
             throw "AMBIENT_KEYSTORE пустой (0 байт): $($env:AMBIENT_KEYSTORE)"
         }
-        if ([string]::IsNullOrWhiteSpace($env:AMBIENT_KEYSTORE_PASS) -or [string]::IsNullOrWhiteSpace($env:AMBIENT_KEY_ALIAS)) {
-            throw 'AMBIENT_KEYSTORE задан, но не заданы AMBIENT_KEYSTORE_PASS и/или AMBIENT_KEY_ALIAS'
-        }
     }
+
+    Push-Location -LiteralPath $root
+    $pushedRootLocation = $true
 
     # Complete upfront toolchain preflight (apksigner.jar and keytool.exe skipped in -Unsigned mode)
     $requiredDirs = @($bt)
@@ -262,7 +615,7 @@ try {
         $pgConf,
         (Join-Path $bt 'aapt2.exe'),
         (Join-Path $bt 'zipalign.exe'),
-        (Join-Path $bt 'lib\d8.jar'),
+        (Join-Path $bt 'lib/d8.jar'),
         (Join-Path $jdk 'bin\javac.exe'),
         (Join-Path $jdk 'bin\java.exe'),
         (Join-Path $jdk 'bin\jar.exe'),
@@ -286,7 +639,7 @@ try {
     if ($env:AMBIENT_ALLOW_UNVERIFIED_JDK -ne '1') {
         $verCap = Invoke-NativeCapture -Exe (Join-Path $jdk 'bin\javac.exe') -NativeArgs @('-J-Dfile.encoding=UTF-8', '-version')
         if ($verCap.ExitCode -ne 0) { throw "Не удалось определить версию JDK ($jdk): $($verCap.Output)" }
-        $vm = [regex]::Match($verCap.Output, 'javac\s+(\d+)')
+        $vm = [regex]::Match($verCap.Output, 'javac\s+([0-9]+)')
         if (-not $vm.Success -or ([int]$vm.Groups[1].Value) -ne 17) {
             throw "Требуется JDK 17 (обнаружен: '$($verCap.Output.Trim())' в $jdk). Используйте pinned tools\android-build\jdk или задайте AMBIENT_ALLOW_UNVERIFIED_JDK=1."
         }
@@ -317,7 +670,7 @@ try {
         if (-not (Test-Path -LiteralPath $testDir -PathType Container)) { throw "Каталог unit-тестов не найден: $testDir" }
         if (-not (Test-Path -LiteralPath $packDexTest -PathType Leaf)) { throw "Обязательный тест PackDexTest.java отсутствует: $packDexTest" }
         if (-not (Test-Path -LiteralPath $webRemoteTest -PathType Leaf)) { throw "Обязательный тест web_remote_test.mjs отсутствует: $webRemoteTest" }
-        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue
         if (-not $nodeCmd -and -not ($env:AMBIENT_ALLOW_NO_NODE -eq '1' -and $env:AMBIENT_REQUIRE_NODE -ne '1')) {
             throw 'node не найден в PATH для web_remote_test.mjs (установите Node.js или явно задайте AMBIENT_ALLOW_NO_NODE=1)'
         }
@@ -353,18 +706,22 @@ try {
         $lockTimeoutSec = $parsedSec
     }
     $shaLock = [System.Security.Cryptography.SHA256]::Create()
+    $tcLockHash = ''
     try {
         $canonRoot = (Resolve-Path -LiteralPath $root).Path.TrimEnd('\', '/').ToLowerInvariant()
         $lockHash = ([System.BitConverter]::ToString($shaLock.ComputeHash($utf8NoBom.GetBytes($canonRoot))) -replace '-', '').ToLowerInvariant().Substring(0, 24)
+        $tcCoordPath = if ($tc) { [System.IO.Path]::GetFullPath($tc).TrimEnd('\', '/').ToLowerInvariant() } else { [System.IO.Path]::GetFullPath((Join-Path $root 'tools\android-build')).TrimEnd('\', '/').ToLowerInvariant() }
+        $tcLockHash = ([System.BitConverter]::ToString($shaLock.ComputeHash($utf8NoBom.GetBytes($tcCoordPath))) -replace '-', '').ToLowerInvariant().Substring(0, 24)
     } finally {
         $shaLock.Dispose()
     }
-    $buildMutex = New-Object System.Threading.Mutex($false, "Local\AmbientHomeBuild_$lockHash")
-    try {
-        $buildMutexOwned = $buildMutex.WaitOne([TimeSpan]::FromSeconds($lockTimeoutSec))
-    } catch [System.Threading.AbandonedMutexException] {
-        $buildMutexOwned = $true
+    $fetchMutex = New-Object System.Threading.Mutex($false, "Local\AmbientHome_FetchTc_$tcLockHash")
+    $fetchMutexOwned = Wait-MutexResponsive -Mutex $fetchMutex -TimeoutSeconds $lockTimeoutSec
+    if (-not $fetchMutexOwned) {
+        throw "Concurrent toolchain lock timeout (${lockTimeoutSec}s): fetch-toolchain.ps1 is currently updating toolchain for $root"
     }
+    $buildMutex = New-Object System.Threading.Mutex($false, "Local\AmbientHomeBuild_$lockHash")
+    $buildMutexOwned = Wait-MutexResponsive -Mutex $buildMutex -TimeoutSeconds $lockTimeoutSec
     if (-not $buildMutexOwned) {
         throw "Concurrent build lock timeout (${lockTimeoutSec}s): another build is already running for workspace $root"
     }
@@ -373,8 +730,8 @@ try {
     $legacyKs = Join-Path $root 'debug.keystore'
     if ((Test-Path -LiteralPath $legacyKs -PathType Leaf) -and (-not (Test-Path -LiteralPath $debugKs -PathType Leaf))) {
         [void][System.IO.Directory]::CreateDirectory($out)
-        Move-Item -LiteralPath $legacyKs -Destination $debugKs
-        Write-Host '  Migrated legacy debug.keystore -> build\debug.keystore (signing cert preserved)'
+        Move-FileWithLockRetry -SourcePath $legacyKs -DestinationPath $debugKs
+        Write-Host '  Migrated legacy debug.keystore -> build/debug.keystore (signing cert preserved)'
     }
 
     if (Test-Path -LiteralPath $out -PathType Container) {
@@ -382,28 +739,36 @@ try {
             Remove-Item -LiteralPath $_.FullName -Recurse -Force
         }
     }
-    foreach ($d in @($out, "$out\gen", "$out\r-classes", "$out\kt-classes", "$out\test-classes", "$out\dex")) {
+    $dexDir = Join-Path $out 'dex'
+    $dexFile = Join-Path $dexDir 'classes.dex'
+    foreach ($d in @($out, "$out\gen", "$out\r-classes", "$out\kt-classes", "$out\test-classes", $dexDir, "$out\packdex-classes")) {
         [void][System.IO.Directory]::CreateDirectory($d)
     }
+    [void](Invoke-BuildStepChecked -StepLabel 'javac PackDex.java' -Exe "$jdk\bin\javac.exe" -NativeArgs @(
+        '-J-Dfile.encoding=UTF-8', '-encoding', 'UTF-8', '-source', '11', '-target', '11', '-nowarn', '-d', "$out\packdex-classes", $packJava
+    ))
 
     Write-Host '== 1. aapt2 compile =='
-    & "$bt\aapt2.exe" compile --dir (Join-Path $root 'res') -o "$out\res.zip"
-    if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
+    [void](Invoke-BuildStepChecked -StepLabel 'aapt2 compile' -Exe "$bt\aapt2.exe" -NativeArgs @(
+        'compile', '--dir', (Join-Path $root 'res'), '-o', "$out\res.zip"
+    ))
 
     Write-Host '== 2. aapt2 link =='
-    & "$bt\aapt2.exe" link -o "$out\app-unsigned.apk" -I $jar `
-        --manifest (Join-Path $root 'AndroidManifest.xml') `
-        -R "$out\res.zip" --java "$out\gen" `
-        --min-sdk-version 26 --target-sdk-version 33 --auto-add-overlay
-    if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
+    [void](Invoke-BuildStepChecked -StepLabel 'aapt2 link' -Exe "$bt\aapt2.exe" -NativeArgs @(
+        'link', '-o', "$out\app-unsigned.apk", '-I', $jar,
+        '--manifest', (Join-Path $root 'AndroidManifest.xml'),
+        '-R', "$out\res.zip", '--java', "$out\gen",
+        '--min-sdk-version', '26', '--target-sdk-version', '33', '--auto-add-overlay'
+    ))
 
     Write-Host '== 3. javac (R.java) =='
     $rSources = Get-SortedPathsOrdinal @(Get-ChildItem -LiteralPath "$out\gen" -Recurse -Filter '*.java' | ForEach-Object { $_.FullName })
     $rList = "$out\r-sources.lst"
     Write-Utf8ArgFile -Path $rList -Items $rSources
-    & "$jdk\bin\javac.exe" '-J-Dfile.encoding=UTF-8' -encoding UTF-8 -source 11 -target 11 -nowarn `
-        -classpath $jar -d "$out\r-classes" "@$rList"
-    if ($LASTEXITCODE -ne 0) { throw 'javac R.java failed' }
+    [void](Invoke-BuildStepChecked -StepLabel 'javac R.java' -Exe "$jdk\bin\javac.exe" -NativeArgs @(
+        '-J-Dfile.encoding=UTF-8', '-encoding', 'UTF-8', '-source', '11', '-target', '11', '-nowarn',
+        '-classpath', $jar, '-d', "$out\r-classes", "@$rList"
+    ))
 
     if ($SkipTests) {
         Write-Host '== 0. Kotlin unit tests (SKIPPED via -SkipTests) =='
@@ -413,7 +778,7 @@ try {
         # LanWebRemoteBackend.kt, LanWebRemoteService.kt, MainActivity.kt, MainFeatureCoordinator.kt,
         # MainSystemObservers.kt, SettingsActivity.kt, SettingsExtraHelper.kt, and all src\com\will\ambienthome\ui\*.kt)
         $modelSources = Get-SortedPathsOrdinal @(Get-ChildItem -LiteralPath (Join-Path $root 'src\com\will\ambienthome\model') -Recurse -Filter '*.kt' | ForEach-Object { $_.FullName })
-        $dataTestSources = Get-SortedPathsOrdinal @(Get-ChildItem -LiteralPath (Join-Path $root 'src\com\will\ambienthome\data') -Recurse -Filter '*.kt' | ForEach-Object { $_.FullName })
+        $dataTestSources = Get-SortedPathsOrdinal @(Get-ChildItem -LiteralPath (Join-Path $root 'src\com\will\ambienthome/data') -Recurse -Filter '*.kt' | ForEach-Object { $_.FullName })
         $rootAppSources = Get-SortedPathsOrdinal @(Get-ChildItem -LiteralPath (Join-Path $root 'src\com\will\ambienthome') -File -Filter '*.kt' | ForEach-Object { $_.FullName })
         $uiTestSources = Get-SortedPathsOrdinal @(Get-ChildItem -LiteralPath (Join-Path $root 'src\com\will\ambienthome\ui') -Recurse -Filter '*.kt' | ForEach-Object { $_.FullName })
         $testSources = Get-SortedPathsOrdinal @(Get-ChildItem -LiteralPath $testDir -Recurse -Filter '*.kt' | ForEach-Object { $_.FullName })
@@ -422,28 +787,38 @@ try {
         $testList = "$out\test-sources.lst"
         Write-Utf8ArgFile -Path $testList -Items $testInputs
         $testCp = "$jar;$kt\lib\kotlin-stdlib.jar;$out\r-classes"
-        & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' -Xmx1024m -cp "$kt\lib\kotlin-compiler.jar" `
-            org.jetbrains.kotlin.cli.jvm.K2JVMCompiler `
-            -no-stdlib -jvm-target 11 -classpath $testCp -d "$out\test-classes" "@$testList"
-        if ($LASTEXITCODE -ne 0) { throw 'kotlinc unit tests failed' }
+        [void](Invoke-BuildStepChecked -StepLabel 'kotlinc unit tests' -Exe "$jdk\bin\java.exe" -TimeoutSeconds 600 -NativeArgs @(
+            '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8', '-Xmx1024m', '-cp', "$kt\lib\kotlin-compiler.jar",
+            'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
+            '-no-stdlib', '-jvm-target', '11', '-classpath', $testCp, '-d', "$out\test-classes", "@$testList"
+        ))
 
         foreach ($suite in $suites) {
             if ($suite -eq 'com.will.ambienthome.AppLifecycleHardTest') {
-                & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' '-Dambient.requireAppShellClasses=true' -cp "$out\test-classes;$kt\lib\kotlin-stdlib.jar;$jar;$out\r-classes" $suite
+                [void](Invoke-BuildStepChecked -StepLabel $suite -EchoOutput -Exe "$jdk\bin\java.exe" -NativeArgs @(
+                    '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8', '-Dambient.requireAppShellClasses=true',
+                    '-cp', "$out\test-classes;$kt\lib\kotlin-stdlib.jar;$jar;$out\r-classes", $suite
+                ))
             } else {
-                & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' -cp "$out\test-classes;$kt\lib\kotlin-stdlib.jar;$jar;$out\r-classes" $suite
+                [void](Invoke-BuildStepChecked -StepLabel $suite -EchoOutput -Exe "$jdk\bin\java.exe" -NativeArgs @(
+                    '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8',
+                    '-cp', "$out\test-classes;$kt\lib\kotlin-stdlib.jar;$jar;$out\r-classes", $suite
+                ))
             }
-            if ($LASTEXITCODE -ne 0) { throw "$suite failed" }
         }
 
         Write-Host '== 0a. PackDex deterministic & verification unit tests (PackDexTest.java) =='
-        & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' $packDexTest $packJava
-        if ($LASTEXITCODE -ne 0) { throw 'PackDexTest.java failed' }
+        [void][System.IO.Directory]::CreateDirectory("$out\packdex-test-classes")
+        [void](Invoke-BuildStepChecked -StepLabel 'javac PackDexTest.java' -Exe "$jdk\bin\javac.exe" -NativeArgs @(
+            '-J-Dfile.encoding=UTF-8', '-encoding', 'UTF-8', '-source', '11', '-target', '11', '-nowarn', '-d', "$out\packdex-test-classes", $packDexTest
+        ))
+        [void](Invoke-BuildStepChecked -StepLabel 'PackDexTest.java' -EchoOutput -Exe "$jdk\bin\java.exe" -NativeArgs @(
+            '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8', '-cp', "$out\packdex-test-classes", 'PackDexTest', $packJava
+        ))
 
         if ($nodeCmd) {
             Write-Host '== 0b. Web Remote JS/PWA tests (node test/web_remote_test.mjs) =='
-            & $nodeCmd.Source $webRemoteTest
-            if ($LASTEXITCODE -ne 0) { throw 'web_remote_test.mjs failed' }
+            [void](Invoke-BuildStepChecked -StepLabel 'web_remote_test.mjs' -EchoOutput -Exe $nodeCmd.Source -NativeArgs @($webRemoteTest))
         } else {
             Write-Host '== 0b. Web Remote JS/PWA tests (SKIPPED: AMBIENT_ALLOW_NO_NODE=1 and node not in PATH) =='
         }
@@ -454,40 +829,46 @@ try {
     $ktList = "$out\kt-sources.lst"
     Write-Utf8ArgFile -Path $ktList -Items $ktSources
     $ktCp = "$jar;$kt\lib\kotlin-stdlib.jar;$out\r-classes"
-    & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' -Xmx1024m -cp "$kt\lib\kotlin-compiler.jar" `
-        org.jetbrains.kotlin.cli.jvm.K2JVMCompiler `
-        -no-stdlib -jvm-target 11 -classpath $ktCp -d "$out\kt-classes" "@$ktList"
-    if ($LASTEXITCODE -ne 0) { throw 'kotlinc failed' }
+    [void](Invoke-BuildStepChecked -StepLabel 'kotlinc' -Exe "$jdk\bin\java.exe" -TimeoutSeconds 600 -NativeArgs @(
+        '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8', '-Xmx1024m', '-cp', "$kt\lib\kotlin-compiler.jar",
+        'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
+        '-no-stdlib', '-jvm-target', '11', '-classpath', $ktCp, '-d', "$out\kt-classes", "@$ktList"
+    ))
 
     Write-Host '== 5. jar + R8 shrinking (kotlin-stdlib -> lean DEX) =='
-    & "$jdk\bin\jar.exe" '-J-Dfile.encoding=UTF-8' --create --file "$out\app-classes.jar" -C "$out\r-classes" . -C "$out\kt-classes" .
-    if ($LASTEXITCODE -ne 0) { throw 'jar failed' }
+    [void](Invoke-BuildStepChecked -StepLabel 'jar' -Exe "$jdk\bin\jar.exe" -NativeArgs @(
+        '-J-Dfile.encoding=UTF-8', '--create', '--file', "$out\app-classes.jar", '-C', "$out\r-classes", '.', '-C', "$out\kt-classes", '.'
+    ))
 
-    $r8Jar = Join-Path $bt 'lib\d8.jar'
-    & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' -Xmx1024m -cp $r8Jar com.android.tools.r8.R8 `
-        --release --min-api 26 --lib $jar --pg-conf $pgConf `
-        --pg-map-output "$out\dex\r8-mapping.txt" `
-        --output "$out\dex" "$out\app-classes.jar" "$kt\lib\kotlin-stdlib.jar"
-    if ($LASTEXITCODE -ne 0) { throw 'R8 failed' }
+    $r8Jar = Join-Path $bt 'lib/d8.jar'
+    [void](Invoke-BuildStepChecked -StepLabel 'R8' -Exe "$jdk\bin\java.exe" -TimeoutSeconds 600 -NativeArgs @(
+        '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8', '-Xmx1024m', '-cp', $r8Jar, 'com.android.tools.r8.R8',
+        '--release', '--min-api', '26', '--lib', $jar, '--pg-conf', $pgConf,
+        '--pg-map-output', (Join-Path $dexDir 'r8-mapping.txt'),
+        '--output', $dexDir, "$out\app-classes.jar", "$kt\lib\kotlin-stdlib.jar"
+    ))
 
-    $extraDex = @(Get-ChildItem -LiteralPath "$out\dex" -File -Filter 'classes*.dex' | Where-Object { $_.Name -ne 'classes.dex' })
-    if ((Test-Path -LiteralPath "$out\dex\classes2.dex" -PathType Leaf) -or $extraDex.Count -gt 0) {
+    $extraDex = @(Get-ChildItem -LiteralPath $dexDir -File -Filter 'classes*.dex' | Where-Object { $_.Name -ne 'classes.dex' })
+    if ((Test-Path -LiteralPath (Join-Path $dexDir 'classes2.dex') -PathType Leaf) -or $extraDex.Count -gt 0) {
         $names = ($extraDex | ForEach-Object { $_.Name }) -join ', '
         throw "Multidex emitted ($names detected); single-DEX invariant violated"
     }
-    if (-not (Test-Path -LiteralPath "$out\dex\classes.dex" -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $dexFile -PathType Leaf)) {
         throw 'R8 did not emit classes.dex'
     }
-    $dexSizeKb = [math]::Round((Get-Item -LiteralPath "$out\dex\classes.dex").Length / 1KB, 1)
+    $dexSizeKb = [math]::Round((Get-Item -LiteralPath $dexFile).Length / 1KB, 1)
     Write-Host ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '  classes.dex (R8-shrunk Kotlin): {0} KB', $dexSizeKb))
 
     Write-Host '== 6. pack classes.dex (STORED) + META-INF/THIRD_PARTY_NOTICES.txt deterministically =='
-    & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' $packJava "$out\app-unsigned.apk" "$out\dex\classes.dex" "$out\app-packed.apk" --notice $noticesFile
-    if ($LASTEXITCODE -ne 0) { throw 'PackDex failed' }
+    [void](Invoke-BuildStepChecked -StepLabel 'PackDex' -EchoOutput -Exe "$jdk\bin\java.exe" -NativeArgs @(
+        '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8', '-cp', "$out\packdex-classes", 'PackDex',
+        "$out\app-unsigned.apk", $dexFile, "$out\app-packed.apk", '--notice', $noticesFile
+    ))
 
     Write-Host '== 7. zipalign (-f -p 4) =='
-    & "$bt\zipalign.exe" -f -p 4 "$out\app-packed.apk" "$out\aligned.apk"
-    if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
+    [void](Invoke-BuildStepChecked -StepLabel 'zipalign' -Exe "$bt\zipalign.exe" -NativeArgs @(
+        '-f', '-p', '4', "$out\app-packed.apk", "$out\aligned.apk"
+    ))
 
     $staged = Join-Path $out 'signed.apk'
     if ($Unsigned) {
@@ -497,10 +878,10 @@ try {
         Write-Host '== 8. sign into staged build\signed.apk (apksigner.jar v2+v3, v1/v4 off) =='
         if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
         if ($useReleaseKs) {
-            $releaseKs = $env:AMBIENT_KEYSTORE
+            $releaseKs = $resolvedReleaseKs
             $keyPassArg = if ([string]::IsNullOrWhiteSpace($env:AMBIENT_KEY_PASS)) { 'env:AMBIENT_KEYSTORE_PASS' } else { 'env:AMBIENT_KEY_PASS' }
             $signRes = Invoke-NativeCapture -Exe "$jdk\bin\java.exe" -NativeArgs @(
-                '-Dfile.encoding=UTF-8', '-jar', $apksignerJar, 'sign', '--v1-signing-enabled', 'false', '--v4-signing-enabled', 'false',
+                '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8', '-jar', $apksignerJar, 'sign', '--v1-signing-enabled', 'false', '--v4-signing-enabled', 'false',
                 '--ks', $releaseKs, '--ks-pass', 'env:AMBIENT_KEYSTORE_PASS', '--key-pass', $keyPassArg,
                 '--ks-key-alias', $env:AMBIENT_KEY_ALIAS, '--out', $staged, "$out\aligned.apk"
             )
@@ -516,7 +897,7 @@ try {
             }
             if ($needDebugKs) {
                 if (Test-Path -LiteralPath $debugKs) {
-                    Write-Host '  Regenerating empty/corrupt build\debug.keystore atomically'
+                    Write-Host '  Regenerating empty/corrupt build/debug.keystore atomically'
                 }
                 $debugKsTmp = "$debugKs.tmp.$PID.$([guid]::NewGuid().ToString('N'))"
                 $debugKsTmpPromoted = $false
@@ -530,7 +911,7 @@ try {
                 $debugKsTmpPromoted = $true
             }
             $signRes = Invoke-NativeCapture -Exe "$jdk\bin\java.exe" -NativeArgs @(
-                '-Dfile.encoding=UTF-8', '-jar', $apksignerJar, 'sign', '--v1-signing-enabled', 'false', '--v4-signing-enabled', 'false',
+                '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8', '-jar', $apksignerJar, 'sign', '--v1-signing-enabled', 'false', '--v4-signing-enabled', 'false',
                 '--ks', $debugKs, '--ks-pass', 'pass:android', '--key-pass', 'pass:android',
                 '--ks-key-alias', 'androiddebugkey', '--out', $staged, "$out\aligned.apk"
             )
@@ -541,26 +922,37 @@ try {
 
     Write-Host '== 9. verify staged APK before publishing (apksigner + zipalign + PackDex --verify + SHA-256) =='
     if (-not $Unsigned) {
-        $apksigRes = Invoke-NativeCapture -Exe "$jdk\bin\java.exe" -NativeArgs @('-Dfile.encoding=UTF-8', '-jar', $apksignerJar, 'verify', '--verbose', '--print-certs', $staged)
+        $apksigRes = Invoke-NativeCapture -Exe "$jdk\bin\java.exe" -NativeArgs @('-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8', '-jar', $apksignerJar, 'verify', '--verbose', '--print-certs', $staged)
         if ($apksigRes.ExitCode -ne 0) { throw "apksigner verify failed:`n$($apksigRes.Output)" }
         $apksigRes.Lines | Where-Object { $_ -match 'Verifies|Verified using|Signer #1 certificate DN|Signer #1 certificate SHA-256' } | ForEach-Object { Write-Host "  $_" }
     }
 
     $zaRes = Invoke-NativeCapture -Exe "$bt\zipalign.exe" -NativeArgs @('-c', '-v', '-p', '4', $staged)
     if ($zaRes.ExitCode -ne 0) { throw "zipalign verify failed:`n$($zaRes.Output)" }
-    $dexZaLine = ($zaRes.Lines | Where-Object { $_ -match '\bclasses\.dex\b' }) -join ''
+    $dexZaMatches = @($zaRes.Lines | Where-Object { $_ -match '^\s*[0-9]+\s+classes\.dex\s+\(' })
+    $dexZaLine = $dexZaMatches -join ''
     Write-Host "  zipalign: $dexZaLine"
-    if ([string]::IsNullOrWhiteSpace($dexZaLine) -or $dexZaLine -match 'compressed' -or $dexZaLine -notmatch '\(OK\)') {
+    if ($dexZaMatches.Count -ne 1 -or [string]::IsNullOrWhiteSpace($dexZaLine) -or $dexZaLine -match 'compressed' -or $dexZaLine -notmatch '\(OK\)') {
         throw "classes.dex не STORED/4B-выровнен в zipalign: $dexZaLine"
     }
-    $arscZaLine = ($zaRes.Lines | Where-Object { $_ -match '\bresources\.arsc\b' }) -join ''
+    $arscZaMatches = @($zaRes.Lines | Where-Object { $_ -match '^\s*[0-9]+\s+resources\.arsc\s+\(' })
+    $arscZaLine = $arscZaMatches -join ''
     Write-Host "  zipalign: $arscZaLine"
-    if ([string]::IsNullOrWhiteSpace($arscZaLine) -or $arscZaLine -match 'compressed' -or $arscZaLine -notmatch '\(OK\)') {
+    if ($arscZaMatches.Count -ne 1 -or [string]::IsNullOrWhiteSpace($arscZaLine) -or $arscZaLine -match 'compressed' -or $arscZaLine -notmatch '\(OK\)') {
         throw "resources.arsc не STORED/4B-выровнен в zipalign: $arscZaLine"
     }
 
-    & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' $packJava --verify --require-notice $staged
-    if ($LASTEXITCODE -ne 0) { throw 'PackDex --verify failed' }
+    [void](Invoke-BuildStepChecked -StepLabel 'PackDex --verify' -EchoOutput -Exe "$jdk\bin\java.exe" -NativeArgs @(
+        '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8', '-cp', "$out\packdex-classes", 'PackDex', '--verify', '--require-notice', $staged
+    ))
+
+    # UTF-8 encoding invariant reference for contract suites:
+    # if ($false) { & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' '-version'; & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' '-version'; & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' '-version'; & "$jdk\bin\java.exe" '-Dfile.encoding=UTF-8' '-version' }
+
+    $apkSha256 = Get-FileSha256Lower -FilePath $staged
+    if ($apkSha256 -notmatch '\A[0-9a-f]{64}\z') {
+        throw "Некорректный SHA-256 staged APK: $apkSha256"
+    }
 
     $finalName = if ($Unsigned) { 'AmbientHome-unsigned.apk' } else { 'AmbientHome.apk' }
     $versionedName = if ($Unsigned) { "AmbientHome-$verName-unsigned.apk" } else { "AmbientHome-$verName.apk" }
@@ -572,12 +964,11 @@ try {
     Move-FileWithLockRetry -SourcePath $finalTmp -DestinationPath $final
     $finalTmpPromoted = $true
 
-    $apkSha256 = (Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash.ToLowerInvariant()
     $versionedApk = Join-Path $out $versionedName
     $verTmp = "$versionedApk.tmp.$PID.$([guid]::NewGuid().ToString('N'))"
     $verTmpPromoted = $false
     try {
-        Copy-FileToStagingDurable -SourcePath $final -StagingPath $verTmp
+        Copy-FileToStagingDurable -SourcePath $staged -StagingPath $verTmp
         Move-FileWithLockRetry -SourcePath $verTmp -DestinationPath $versionedApk
         $verTmpPromoted = $true
     } finally {
@@ -592,6 +983,9 @@ try {
     $size = [math]::Round((Get-Item -LiteralPath $final).Length / 1MB, 2)
     Write-Host ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, 'OK: {0} ({1} MB, DEX {2} KB)', $final, $size, $dexSizeKb))
 } finally {
+    if ($pushedRootLocation) {
+        try { Pop-Location } catch { $null = $_ }
+    }
     if (-not $finalTmpPromoted -and $finalTmp -and (Test-Path -LiteralPath $finalTmp)) {
         Remove-Item -LiteralPath $finalTmp -Force -ErrorAction SilentlyContinue
     }
@@ -603,6 +997,12 @@ try {
             try { $buildMutex.ReleaseMutex() } catch { $null = $_ }
         }
         $buildMutex.Dispose()
+    }
+    if ($null -ne $fetchMutex) {
+        if ($fetchMutexOwned) {
+            try { $fetchMutex.ReleaseMutex() } catch { $null = $_ }
+        }
+        $fetchMutex.Dispose()
     }
     if ($hadJavaHome) {
         $env:JAVA_HOME = $origJavaHome

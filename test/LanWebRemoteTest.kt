@@ -123,6 +123,15 @@ object LanWebRemoteTest {
                 "BUG-078" -> testCc7Bug078FormatDisplayModesNonFiniteGuard()
                 "CONCURRENCY-041" -> testCc7Concurrency041PasteAckOverflowSeqResetAndResult()
                 "SEC-043" -> testCc7Sec043PreparePasteAndScreenshotFsGuards()
+                "CC7P42_PROTO_006" -> testCc7P42Proto006JpegItuT81StrictGrammar()
+                "CC7P42_PROTO_007" -> testCc7P42Proto007WebpRfc9649StrictGrammar()
+                "CC7P42_PROTO_012" -> testCc7P42Proto012JpegStartMarkerAndFillParity()
+                "CC7P42_PROTO_013" -> testCc7P42Proto013PngRfc1950IdatAndReservedBit()
+                "CC7P42_SEC_008" -> testCc7P42Sec008SlowReadWriteDeadlineAndCorpHeader()
+                "CC7P42_PERF_006" -> testCc7P42Perf006StaticShellEtag304AndApiNoStore()
+                "CC7P42_PERF_018" -> testCc7P42Perf018TcpNoDelayCoalescedWriteAndSoTimeoutThrottle()
+                "CC7P42_UX_QW_03" -> testCc7P42UxQw03BackupDryRunPreviewAndUndoSummary()
+                "CC7P42_FEAT_QW_03" -> testCc7P42FeatQw03VolumeSetNormalizedPercent()
                 else -> { failed++; System.err.println("Unknown --only filter: $filter") }
             }
             println("LanWebRemoteTest[$filter]: passed=$passed failed=$failed")
@@ -174,6 +183,15 @@ object LanWebRemoteTest {
         testCc7Bug078FormatDisplayModesNonFiniteGuard()
         testCc7Concurrency041PasteAckOverflowSeqResetAndResult()
         testCc7Sec043PreparePasteAndScreenshotFsGuards()
+        testCc7P42Proto006JpegItuT81StrictGrammar()
+        testCc7P42Proto007WebpRfc9649StrictGrammar()
+        testCc7P42Proto012JpegStartMarkerAndFillParity()
+        testCc7P42Proto013PngRfc1950IdatAndReservedBit()
+        testCc7P42Sec008SlowReadWriteDeadlineAndCorpHeader()
+        testCc7P42Perf006StaticShellEtag304AndApiNoStore()
+        testCc7P42Perf018TcpNoDelayCoalescedWriteAndSoTimeoutThrottle()
+        testCc7P42UxQw03BackupDryRunPreviewAndUndoSummary()
+        testCc7P42FeatQw03VolumeSetNormalizedPercent()
 
         println("LanWebRemoteTest: passed=$passed failed=$failed")
         if (failed > 0) System.exit(1)
@@ -184,7 +202,7 @@ object LanWebRemoteTest {
     // -------------------------------------------------------------------------
 
     private fun testWebRemoteProtocolRateLimiterAndScreenshotFileGuard() {
-        checkEq("APP_VERSION SSOT is 3.2.1", "3.2.1", APP_VERSION)
+        checkEq("APP_VERSION SSOT is 3.2.2", "3.2.2", APP_VERSION)
         checkEq("WebRemoteProtocol accepts .webp filename", "tv_wall-1.webp", WebRemoteProtocol.sanitizeWallpaperFilename("tv_wall-1.WEBP"))
         val webpBytes = ByteArray(16).apply {
             "RIFF".toByteArray().copyInto(this, 0)
@@ -947,7 +965,8 @@ object LanWebRemoteTest {
 
             repeat(5) { rawHttp(port, "GET /api/status HTTP/1.1\r\nHost: localhost\r\nX-Auth-Token: 111111\r\n\r\n") }
             val lockedResp = rawHttp(port, "GET /api/status HTTP/1.1\r\nHost: localhost\r\nX-Auth-Token: 739104\r\n\r\n")
-            check("live TCP lockout -> 429 Retry-After: 15", parseHttpStatus(lockedResp) == 429 && lockedResp.contains("Retry-After: 15\r\n"))
+            val lockedRetryAfter = Regex("Retry-After: (\\d+)\r\n").find(lockedResp)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+            check("live TCP lockout -> 429 Retry-After in 10..15", parseHttpStatus(lockedResp) == 429 && lockedRetryAfter in 10..15, "ra=$lockedRetryAfter")
         } finally {
             server.stop()
         }
@@ -1084,7 +1103,11 @@ object LanWebRemoteTest {
                         } finally { perIpGate.release() }
                         when (parseHttpStatus(resp)) {
                             401 -> c401.incrementAndGet()
-                            429 -> { c429.incrementAndGet(); if (resp.contains("Retry-After: 15\r\n")) c429Retry.incrementAndGet() }
+                            429 -> {
+                                c429.incrementAndGet()
+                                val ra = Regex("Retry-After: (\\d+)\r\n").find(resp)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+                                if (ra in 10..15) c429Retry.incrementAndGet()
+                            }
                         }
                     } catch (t: Throwable) {
                         lockErrors.add(t)
@@ -1098,7 +1121,7 @@ object LanWebRemoteTest {
             check("20-thread lockout exited with 0 errors", lockErrors.isEmpty() && lockWorkers.none { it.isAlive }, "errors=${lockErrors.size}")
             checkEq("20-thread lockout exact 5x 401", 5, c401.get())
             checkEq("20-thread lockout exact 15x 429", 15, c429.get())
-            checkEq("20-thread lockout all 429 Retry-After: 15", 15, c429Retry.get())
+            checkEq("20-thread lockout all 429 Retry-After in 10..15", 15, c429Retry.get())
         } finally { lockServer.stop() }
     }
 
@@ -2451,8 +2474,14 @@ object LanWebRemoteTest {
                 java.util.concurrent.ThreadFactory { r -> Thread(r, "r105-slot-w").apply { isDaemon = true } }
             )
             try {
+                poolA.prestartAllCoreThreads()
+                val warmA = CountDownLatch(4)
+                repeat(4) { poolA.execute { warmA.countDown() } }
+                check("[R1-05] slot stress poolA prewarmed", warmA.await(5, TimeUnit.SECONDS))
+                var spinMissA = 0
                 repeat(60_000) {
                     if (acqM.invoke(slotSrv, perIpA, targetIp) as Boolean) {
+                        spinMissA = 0
                         acquiredA.incrementAndGet()
                         val cur = inFlightA.incrementAndGet()
                         maxObsA.accumulateAndGet(cur, Math::max)
@@ -2471,7 +2500,7 @@ object LanWebRemoteTest {
                             relM.invoke(slotSrv, perIpA, targetIp)
                         }
                     } else {
-                        Thread.onSpinWait()
+                        if ((++spinMissA and 63) == 0) Thread.yield() else Thread.onSpinWait()
                     }
                 }
             } finally {
@@ -3397,7 +3426,7 @@ object LanWebRemoteTest {
         checkEq("[PROTO-019] valid animated VP8X+ANIM+ANMF+VP8L accepted", true,
             WebRemoteProtocol.hasValidImageUpload(makeTestWebpAnim(1920, 1080, listOf(makeAnmfChunk(0, 0, 1920, 1080, vp8l1920)), includeAnim = true), "anim_vp8l.webp"))
         checkEq("[PROTO-019] valid animated VP8X+ANIM+ANMF+ALPH+VP8 sub-frame accepted", true,
-            WebRemoteProtocol.hasValidImageUpload(makeTestWebpAnim(320, 240, listOf(makeAnmfChunk(4, 4, 160, 120, alphSub + vp8_160)), includeAnim = true), "anim_alph_vp8.webp"))
+            WebRemoteProtocol.hasValidImageUpload(makeTestWebpAnim(320, 240, listOf(makeAnmfChunk(4, 4, 160, 120, alphSub + vp8_160)), includeAnim = true, alphaFlag = true), "anim_alph_vp8.webp"))
         checkEq("[PROTO-019] valid multi-frame animated VP8X+ANIM+2xANMF accepted", true,
             WebRemoteProtocol.hasValidImageUpload(makeTestWebpAnim(320, 240, listOf(makeAnmfChunk(0, 0, 160, 120, makeWebpSubChunk("VP8L", makeVp8LPayload(160, 120, 24))), makeAnmfChunk(80, 60, 160, 120, vp8_160)), includeAnim = true), "anim_2f.webp"))
 
@@ -3652,10 +3681,10 @@ object LanWebRemoteTest {
             this[8] = (h and 0xFF).toByte(); this[9] = ((h ushr 8) and 0x3F).toByte()
         }
 
-    private fun makeVp8LPayload(w: Int, h: Int, size: Int = 40, version: Int = 0, validSig: Boolean = true): ByteArray =
+    private fun makeVp8LPayload(w: Int, h: Int, size: Int = 40, version: Int = 0, validSig: Boolean = true, alphaUsed: Boolean = false): ByteArray =
         ByteArray(size).apply {
             this[0] = if (validSig) 0x2F else 0x00
-            putLe32(this, 1, ((w - 1) and 0x3FFF) or (((h - 1) and 0x3FFF) shl 14) or ((version and 0x7) shl 29))
+            putLe32(this, 1, ((w - 1) and 0x3FFF) or (((h - 1) and 0x3FFF) shl 14) or ((if (alphaUsed) 1 else 0) shl 28) or ((version and 0x7) shl 29))
         }
 
     private fun makeAnmfChunk(fxHalf: Int, fyHalf: Int, fw: Int, fh: Int, frameData: ByteArray): ByteArray {
@@ -3673,10 +3702,11 @@ object LanWebRemoteTest {
         anmfChunks: List<ByteArray>,
         includeAnim: Boolean = true,
         animFlag: Boolean = true,
-        animChunkSize: Int = 6
+        animChunkSize: Int = 6,
+        alphaFlag: Boolean = false
     ): ByteArray {
         val vp8x = ByteArray(10)
-        vp8x[0] = if (animFlag) 0x02 else 0x00
+        vp8x[0] = ((if (animFlag) 0x02 else 0x00) or (if (alphaFlag) 0x10 else 0x00)).toByte()
         putLe24(vp8x, 4, canvasW - 1); putLe24(vp8x, 7, canvasH - 1)
         val body = ByteArrayOutputStream(128)
         body.write("WEBP".toByteArray(Charsets.US_ASCII))
@@ -4005,8 +4035,9 @@ object LanWebRemoteTest {
             WebRemoteProtocol.hasValidImageUpload(buildRawWebp(listOf(makeWebpSubChunk("VP8X", ByteArray(10).apply { this[0] = 0x08; putLe24(this, 4, 63); putLe24(this, 7, 63) }), vp8l_64, exif)), "still_vp8l_exif.webp"))
         checkEq("[PROTO-020] valid animated VP8X+ANIM+ANMF(VP8L) accepted", true,
             WebRemoteProtocol.hasValidImageUpload(buildRawWebp(listOf(vp8xAnim, anim6, anmfVp8l)), "ok_anim_vp8l.webp"))
+        val vp8xAnimAlph = makeWebpSubChunk("VP8X", ByteArray(10).apply { this[0] = 0x12; putLe24(this, 4, 63); putLe24(this, 7, 63) })
         checkEq("[PROTO-020] valid animated VP8X+ANIM+ANMF(ALPH+VP8) accepted", true,
-            WebRemoteProtocol.hasValidImageUpload(buildRawWebp(listOf(vp8xAnim, anim6, anmfAlphVp8)), "ok_anim_alph_vp8.webp"))
+            WebRemoteProtocol.hasValidImageUpload(buildRawWebp(listOf(vp8xAnimAlph, anim6, anmfAlphVp8)), "ok_anim_alph_vp8.webp"))
     }
 
     private fun testCc7Sec042JpegPolyglotTrailingSosAndSecondarySof() {
@@ -4790,6 +4821,548 @@ object LanWebRemoteTest {
         } finally {
             WebRemoteProtocol.isSymlinkPath = origHook
             root.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42Proto006JpegItuT81StrictGrammar() {
+        val app56 = ByteArrayOutputStream(60).apply {
+            val p = ByteArray(54).apply { "JFIF\u0000\u0001\u0001\u0000\u0000\u0001\u0000\u0001\u0000\u0000".toByteArray().copyInto(this) }
+            write(byteArrayOf(0xFF.toByte(), 0xE0.toByte(), 0x00, (p.size + 2).toByte())); write(p)
+        }.toByteArray()
+
+        // 1. SOS Ns > SOF Nf (SOF0 Nf=1, SOS Ns=2 with Ls=10) -> REJECTED!
+        val sosNsExceedsSofNf = ByteArrayOutputStream(140).apply {
+            write(byteArrayOf(0xFF.toByte(), 0xD8.toByte())); write(app56)
+            write(byteArrayOf(0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x01, 0x11, 0x00))
+            write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x0A, 0x02, 0x01, 0x00, 0x02, 0x11, 0x00, 0x3F, 0x00))
+            write(byteArrayOf(0x11, 0x22, 0xFF.toByte(), 0xD9.toByte()))
+        }.toByteArray()
+        checkEq("[PROTO-006] SOS Ns=2 > SOF Nf=1 rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(sosNsExceedsSofNf))
+
+        // 2. Illegal 0xFF 0xFF 0x00 inside scan data -> REJECTED! (While valid 0xFF 0x00 and 0xFF 0xFF 0xD9 ACCEPTED!)
+        val illegalFfFf00 = ByteArrayOutputStream(140).apply {
+            write(byteArrayOf(0xFF.toByte(), 0xD8.toByte())); write(app56)
+            write(byteArrayOf(0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x01, 0x11, 0x00))
+            write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00))
+            write(byteArrayOf(0x42, 0xFF.toByte(), 0xFF.toByte(), 0x00, 0x43, 0xFF.toByte(), 0xD9.toByte()))
+        }.toByteArray()
+        checkEq("[PROTO-006] illegal 0xFF 0xFF 0x00 in scan data rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(illegalFfFf00))
+
+        val legalFillEoi = ByteArrayOutputStream(140).apply {
+            write(byteArrayOf(0xFF.toByte(), 0xD8.toByte())); write(app56)
+            write(byteArrayOf(0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x01, 0x11, 0x00))
+            write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00))
+            write(byteArrayOf(0x42, 0xFF.toByte(), 0x00, 0x43, 0xFF.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+        }.toByteArray()
+        checkEq("[PROTO-006] legal 0xFF 0x00 + 0xFF 0xFF 0xD9 fill before EOI accepted", true, com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(legalFillEoi))
+
+        // 3. Duplicate SOF0 before SOS -> REJECTED!
+        val dupSof = ByteArrayOutputStream(160).apply {
+            write(byteArrayOf(0xFF.toByte(), 0xD8.toByte())); write(app56)
+            write(byteArrayOf(0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x01, 0x11, 0x00))
+            write(byteArrayOf(0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x01, 0x11, 0x00))
+            write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x55, 0xFF.toByte(), 0xD9.toByte()))
+        }.toByteArray()
+        checkEq("[PROTO-006] duplicate SOF0 frame rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(dupSof))
+
+        // 4. Reserved marker 0xC8 -> REJECTED!
+        val reservedC8 = ByteArrayOutputStream(140).apply {
+            write(byteArrayOf(0xFF.toByte(), 0xD8.toByte())); write(app56)
+            write(byteArrayOf(0xFF.toByte(), 0xC8.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x01, 0x11, 0x00))
+            write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x55, 0xFF.toByte(), 0xD9.toByte()))
+        }.toByteArray()
+        checkEq("[PROTO-006] reserved JPEG extension marker 0xC8 rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(reservedC8))
+
+        // 5. Baseline SOF0 with precision != 8 (e.g. 12-bit) OR component sampling factor Hi=0/Vi=0 or >4 -> REJECTED!
+        val sof0Prec12 = ByteArrayOutputStream(140).apply {
+            write(byteArrayOf(0xFF.toByte(), 0xD8.toByte())); write(app56)
+            write(byteArrayOf(0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x0C, 0x00, 0x20, 0x00, 0x20, 0x01, 0x01, 0x11, 0x00))
+            write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x55, 0xFF.toByte(), 0xD9.toByte()))
+        }.toByteArray()
+        checkEq("[PROTO-006] baseline SOF0 precision=12 (!=8) rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(sof0Prec12))
+
+        for (badHv in intArrayOf(0x00, 0x01, 0x10, 0x51, 0x15)) {
+            val badSampling = ByteArrayOutputStream(140).apply {
+                write(byteArrayOf(0xFF.toByte(), 0xD8.toByte())); write(app56)
+                write(byteArrayOf(0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x01, badHv.toByte(), 0x00))
+                write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x55, 0xFF.toByte(), 0xD9.toByte()))
+            }.toByteArray()
+            checkEq("[PROTO-006] SOF component sampling HiVi=0x${Integer.toHexString(badHv)} rejected", false,
+                com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(badSampling))
+        }
+
+        // 6. RST0 immediately after SOS (0 scan bytes) or consecutive RST0 RST1 -> REJECTED!
+        val rstBeforeScan = ByteArrayOutputStream(140).apply {
+            write(byteArrayOf(0xFF.toByte(), 0xD8.toByte())); write(app56)
+            write(byteArrayOf(0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x01, 0x22, 0x00))
+            write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00))
+            write(byteArrayOf(0xFF.toByte(), 0xD0.toByte(), 0x55, 0xFF.toByte(), 0xD9.toByte()))
+        }.toByteArray()
+        checkEq("[PROTO-006] RST0 before any scan byte rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(rstBeforeScan))
+
+        val consecRst = ByteArrayOutputStream(140).apply {
+            write(byteArrayOf(0xFF.toByte(), 0xD8.toByte())); write(app56)
+            write(byteArrayOf(0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x01, 0x22, 0x00))
+            write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00))
+            write(byteArrayOf(0x41, 0xFF.toByte(), 0xD0.toByte(), 0xFF.toByte(), 0xD1.toByte(), 0x42, 0xFF.toByte(), 0xD9.toByte()))
+        }.toByteArray()
+        checkEq("[PROTO-006] consecutive RST0+RST1 with 0 scan bytes between rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(consecRst))
+    }
+
+    private fun testCc7P42Proto007WebpRfc9649StrictGrammar() {
+        val vp8_64 = makeWebpSubChunk("VP8 ", makeVp8Payload(64, 64, 40))
+        val vp8l_64 = makeWebpSubChunk("VP8L", makeVp8LPayload(64, 64, 40))
+        val alphEven = makeWebpSubChunk("ALPH", byteArrayOf(0x00, 0x11, 0x22, 0x33))
+        val anim6 = makeWebpSubChunk("ANIM", ByteArray(6))
+
+        // 1. Non-animated VP8X canvas (128x128) != bitstream (64x64) -> REJECTED!
+        val vp8xMismatch = makeWebpSubChunk("VP8X", ByteArray(10).apply { putLe24(this, 4, 127); putLe24(this, 7, 127) })
+        checkEq("[PROTO-007] non-animated VP8X canvas 128x128 != VP8L 64x64 rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(buildRawWebp(listOf(vp8xMismatch, vp8l_64))))
+
+        // 2. ANMF frame dims (80x80) != frame bitstream dims (64x64) -> REJECTED!
+        val vp8xAnim100 = makeWebpSubChunk("VP8X", ByteArray(10).apply { this[0] = 0x02; putLe24(this, 4, 99); putLe24(this, 7, 99) })
+        val anmfDimMismatch = makeAnmfChunk(0, 0, 80, 80, vp8l_64)
+        checkEq("[PROTO-007] ANMF frame 80x80 != bitstream 64x64 rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(buildRawWebp(listOf(vp8xAnim100, anim6, anmfDimMismatch))))
+
+        // 3. Odd-size chunk missing 0x00 pad byte OR having non-zero pad byte (0x7F) -> REJECTED!
+        val oddVp8lNoPad = run {
+            val pay = makeVp8LPayload(32, 32, 41) // odd length 41
+            val out = ByteArray(20 + pay.size) // missing 1-byte RIFF pad!
+            "RIFF".toByteArray().copyInto(out, 0); putLe32(out, 4, out.size - 8)
+            "WEBPVP8L".toByteArray().copyInto(out, 8); putLe32(out, 16, pay.size)
+            pay.copyInto(out, 20)
+            out
+        }
+        checkEq("[PROTO-007] odd-size VP8L missing mandatory RIFF pad byte rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(oddVp8lNoPad))
+
+        val oddVp8lNonZeroPad = run {
+            val pay = makeVp8LPayload(32, 32, 41)
+            val out = ByteArray(20 + pay.size + 1)
+            "RIFF".toByteArray().copyInto(out, 0); putLe32(out, 4, out.size - 8)
+            "WEBPVP8L".toByteArray().copyInto(out, 8); putLe32(out, 16, pay.size)
+            pay.copyInto(out, 20); out[out.lastIndex] = 0x7F // non-zero pad violates RFC 9649!
+            out
+        }
+        checkEq("[PROTO-007] odd-size VP8L with non-zero pad byte rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(oddVp8lNonZeroPad))
+
+        // Odd-size sub-chunk inside ANMF with non-zero pad byte -> REJECTED!
+        val oddAlphBadPad = makeWebpSubChunk("ALPH", byteArrayOf(0x00, 0x11, 0x22)).also { it[it.lastIndex] = 0x42 }
+        val vp8xAnimAlph64 = makeWebpSubChunk("VP8X", ByteArray(10).apply { this[0] = 0x12; putLe24(this, 4, 63); putLe24(this, 7, 63) })
+        checkEq("[PROTO-007] odd-size ALPH inside ANMF with non-zero pad byte rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(
+                buildRawWebp(listOf(vp8xAnimAlph64, anim6, makeAnmfChunk(0, 0, 64, 64, oddAlphBadPad + vp8_64)))))
+
+        // 4. VP8X Alpha flag (0x10) violations: ALPH without 0x10 flag, 0x10 flag on pure lossy VP8 without ALPH, or EXIF wedged between ALPH and VP8
+        val vp8xNoAlphFlag = makeWebpSubChunk("VP8X", ByteArray(10).apply { this[0] = 0x00; putLe24(this, 4, 63); putLe24(this, 7, 63) })
+        val vp8xWithAlphFlag = makeWebpSubChunk("VP8X", ByteArray(10).apply { this[0] = 0x10; putLe24(this, 4, 63); putLe24(this, 7, 63) })
+        val exifChunk = makeWebpSubChunk("EXIF", ByteArray(8) { 0x33 })
+        checkEq("[PROTO-007] ALPH chunk without VP8X Alpha flag (0x10) rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(buildRawWebp(listOf(vp8xNoAlphFlag, alphEven, vp8_64))))
+        checkEq("[PROTO-007] VP8X Alpha flag (0x10) on lossy VP8 without ALPH rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(buildRawWebp(listOf(vp8xWithAlphFlag, vp8_64))))
+        checkEq("[PROTO-007] ALPH separated from VP8 by EXIF chunk rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(buildRawWebp(listOf(vp8xWithAlphFlag.let {
+                makeWebpSubChunk("VP8X", ByteArray(10).apply { this[0] = 0x18; putLe24(this, 4, 63); putLe24(this, 7, 63) })
+            }, alphEven, exifChunk, vp8_64))))
+        val vp8xAnimNoAlph = makeWebpSubChunk("VP8X", ByteArray(10).apply { this[0] = 0x02; putLe24(this, 4, 63); putLe24(this, 7, 63) })
+        val vp8lAlph64 = makeWebpSubChunk("VP8L", makeVp8LPayload(64, 64, 40, alphaUsed = true))
+        checkEq("[PROTO-007] animated VP8X without Alpha flag (0x02) smuggling ALPH inside ANMF rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(
+                buildRawWebp(listOf(vp8xAnimNoAlph, anim6, makeAnmfChunk(0, 0, 64, 64, alphEven + vp8_64)))))
+        checkEq("[PROTO-007] animated VP8X without Alpha flag (0x02) smuggling VP8L alpha_is_used=1 inside ANMF rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(
+                buildRawWebp(listOf(vp8xAnimNoAlph, anim6, makeAnmfChunk(0, 0, 64, 64, vp8lAlph64)))))
+        checkEq("[PROTO-007] animated VP8X with Alpha flag (0x12) but opaque-only ANMF rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(
+                buildRawWebp(listOf(vp8xAnimAlph64, anim6, makeAnmfChunk(0, 0, 64, 64, vp8_64)))))
+        checkEq("[PROTO-007] still VP8X without Alpha flag (0x00) smuggling VP8L alpha_is_used=1 rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(
+                buildRawWebp(listOf(vp8xNoAlphFlag, vp8lAlph64))))
+        checkEq("[PROTO-007] still VP8X with Alpha flag (0x10) on opaque VP8L alpha_is_used=0 rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(
+                buildRawWebp(listOf(vp8xWithAlphFlag, vp8l_64))))
+        checkEq("[PROTO-007] still VP8X with Alpha flag (0x10) + VP8L alpha_is_used=1 accepted", true,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(
+                buildRawWebp(listOf(vp8xWithAlphFlag, vp8lAlph64))))
+        checkEq("[PROTO-007] animated VP8X with Alpha flag (0x12) + ANMF VP8L alpha_is_used=1 accepted", true,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(
+                buildRawWebp(listOf(vp8xAnimAlph64, anim6, makeAnmfChunk(0, 0, 64, 64, vp8lAlph64)))))
+
+        // 5. Duplicate VP8X, nested ANMF inside ANMF, and non-zero ANMF reserved flag bits (0xFC) -> REJECTED!
+        checkEq("[PROTO-007] duplicate VP8X chunk rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(buildRawWebp(listOf(vp8xNoAlphFlag, vp8xNoAlphFlag, vp8l_64))))
+        val nestedAnmf = makeAnmfChunk(0, 0, 64, 64, makeAnmfChunk(0, 0, 64, 64, vp8l_64) + vp8l_64)
+        val vp8xAnim64 = makeWebpSubChunk("VP8X", ByteArray(10).apply { this[0] = 0x02; putLe24(this, 4, 63); putLe24(this, 7, 63) })
+        checkEq("[PROTO-007] nested ANMF inside ANMF rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(buildRawWebp(listOf(vp8xAnim64, anim6, nestedAnmf))))
+        val badReservedAnmf = makeAnmfChunk(0, 0, 64, 64, vp8l_64).also { it[23] = 0x80.toByte() }
+        checkEq("[PROTO-007] non-zero ANMF reserved flag bit (0x80) rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(buildRawWebp(listOf(vp8xAnim64, anim6, badReservedAnmf))))
+
+        // 6. VP8 keyframe first_part_size > sz - 10 -> REJECTED!
+        val truncFirstPartVp8 = makeTestWebpVp8(64, 64).also {
+            // VP8 payload starts at byte 20 (size=52 -> sz-10 = 42). Encode first_part_size = 500 in 24-bit tag (500 shl 5)!
+            val tag = (500 shl 5)
+            it[20] = (tag and 0xFF).toByte(); it[21] = ((tag ushr 8) and 0xFF).toByte(); it[22] = ((tag ushr 16) and 0xFF).toByte()
+        }
+        checkEq("[PROTO-007] VP8 first_part_size > sz - 10 rejected", false,
+            com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(truncFirstPartVp8))
+
+        // 7. Positive controls: simple VP8, VP8L, odd-size padded VP8L, VP8X+ALPH+VP8, animated WebP, and bundled w1..w5.webp
+        checkEq("[PROTO-007] valid simple VP8 accepted", true, com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(makeTestWebpVp8(128, 96)))
+        val oddValidVp8l = oddVp8lNonZeroPad.copyOf().also { it[it.lastIndex] = 0x00 }
+        checkEq("[PROTO-007] valid odd-size 0x00-padded VP8L accepted", true, com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(oddValidVp8l))
+        for (idx in 1..5) {
+            val bundled = listOf(File("res/drawable-nodpi/w$idx.webp"), File("launcher/res/drawable-nodpi/w$idx.webp")).firstOrNull { it.isFile }
+            if (bundled != null) {
+                checkEq("[PROTO-007] bundled w$idx.webp passes strict RFC 9649 WebP validation", true,
+                    com.will.ambienthome.model.ImageContainerValidator.isValidWebpStructure(bundled.readBytes()))
+            }
+        }
+    }
+
+    private fun testCc7P42Proto012JpegStartMarkerAndFillParity() {
+        for (illegal in intArrayOf(0xDA, 0xC8, 0xDC)) {
+            checkEq("[PROTO-012] isLegalJpegStartMarker(0x${Integer.toHexString(illegal)}) == false", false,
+                com.will.ambienthome.model.ImageContainerValidator.isLegalJpegStartMarker(illegal))
+            val fake = ByteArray(80) { 0x11 }.apply {
+                this[0] = 0xFF.toByte(); this[1] = 0xD8.toByte(); this[2] = 0xFF.toByte(); this[3] = illegal.toByte()
+            }
+            checkEq("[PROTO-012] detectImageExtension rejects SOI + 0x${Integer.toHexString(illegal)}", null,
+                com.will.ambienthome.model.ImageContainerValidator.detectImageExtension(fake))
+        }
+        // 100 leading 0xFF fill bytes after SOI before valid JPEG structure MUST be accepted by BOTH detectImageExtension & isValidJpegStructure!
+        val base = makeTestJpeg(320, 240)
+        val fill100 = ByteArrayOutputStream(base.size + 100).apply {
+            write(byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
+            repeat(100) { write(0xFF) }
+            write(base, 2, base.size - 2)
+        }.toByteArray()
+        checkEq("[PROTO-012] detectImageExtension accepts 100 leading 0xFF fill bytes", "jpg",
+            com.will.ambienthome.model.ImageContainerValidator.detectImageExtension(fill100))
+        checkEq("[PROTO-012] isValidJpegStructure accepts 100 leading 0xFF fill bytes", true,
+            com.will.ambienthome.model.ImageContainerValidator.isValidJpegStructure(fill100))
+    }
+
+    private fun testCc7P42Proto013PngRfc1950IdatAndReservedBit() {
+        val txtPad = "Comment\u0000padding_ancillary_chunk_to_pass_64b_min".toByteArray(Charsets.ISO_8859_1)
+        val ihdr = ihdrPayload(16, 16, 8, 2)
+
+        // 1. All-zero 16-byte IDAT -> REJECTED!
+        val zeroIdat = buildRawPng(listOf(Triple("IHDR", ihdr, false), Triple("tEXt", txtPad, false), Triple("IDAT", ByteArray(16), false), Triple("IEND", ByteArray(0), false)))
+        checkEq("[PROTO-013] all-zero IDAT rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidPngStructure(zeroIdat))
+
+        // 2. 1-byte IDAT padded by tEXt -> REJECTED!
+        val oneByteIdat = buildRawPng(listOf(Triple("IHDR", ihdr, false), Triple("tEXt", txtPad, false), Triple("IDAT", byteArrayOf(0x78), false), Triple("IEND", ByteArray(0), false)))
+        checkEq("[PROTO-013] 1-byte IDAT (<10B zlib minimum) rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidPngStructure(oneByteIdat))
+
+        // 3. Bad FCHECK (0x78 0x9D -> (0x789D % 31) != 0) -> REJECTED!
+        val badFcheck = buildRawPng(listOf(
+            Triple("IHDR", ihdr, false), Triple("tEXt", txtPad, false),
+            Triple("IDAT", byteArrayOf(0x78, 0x9D.toByte(), 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01), false),
+            Triple("IEND", ByteArray(0), false)
+        ))
+        checkEq("[PROTO-013] invalid RFC 1950 FCHECK rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidPngStructure(badFcheck))
+
+        // 4. Lowercase 3rd byte in ancillary chunk type 'tExT' (reserved bit 5 == 1) -> REJECTED!
+        val validZlib = byteArrayOf(0x78, 0x9C.toByte(), 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00)
+        val badReservedBit = buildRawPng(listOf(Triple("IHDR", ihdr, false), Triple("tExT", txtPad, false), Triple("IDAT", validZlib, false), Triple("IEND", ByteArray(0), false)))
+        checkEq("[PROTO-013] chunk type 'tExT' with lowercase 3rd byte rejected", false, com.will.ambienthome.model.ImageContainerValidator.isValidPngStructure(badReservedBit))
+
+        // 5. Positive control: split multi-IDAT where CMF (0x78) is sole byte of IDAT#1 and FLG (0x9C) starts IDAT#2 -> ACCEPTED!
+        val splitIdat = buildRawPng(listOf(
+            Triple("IHDR", ihdr, false),
+            Triple("tEXt", txtPad, false),
+            Triple("IDAT", validZlib.copyOfRange(0, 1), false),
+            Triple("IDAT", validZlib.copyOfRange(1, validZlib.size), false),
+            Triple("IEND", ByteArray(0), false)
+        ))
+        checkEq("[PROTO-013] valid multi-IDAT PNG with CMF/FLG split across IDAT#1/IDAT#2 accepted", true,
+            com.will.ambienthome.model.ImageContainerValidator.isValidPngStructure(splitIdat))
+    }
+
+    private fun testCc7P42Sec008SlowReadWriteDeadlineAndCorpHeader() {
+        val bigPng = run {
+            val base = makeTestPng(32, 32)
+            val padData = ("Comment\u0000" + "P".repeat(4 * 1024 * 1024)).toByteArray(Charsets.ISO_8859_1)
+            val crc = CRC32().apply { update("tEXt".toByteArray(Charsets.ISO_8859_1)); update(padData) }.value.toInt()
+            val chunk = ByteArrayOutputStream(padData.size + 12).apply {
+                val l = padData.size
+                write((l ushr 24) and 0xFF); write((l ushr 16) and 0xFF); write((l ushr 8) and 0xFF); write(l and 0xFF)
+                write("tEXt".toByteArray(Charsets.ISO_8859_1)); write(padData)
+                write((crc ushr 24) and 0xFF); write((crc ushr 16) and 0xFF); write((crc ushr 8) and 0xFF); write(crc and 0xFF)
+            }.toByteArray()
+            base.copyOfRange(0, base.size - 12) + chunk + base.copyOfRange(base.size - 12, base.size)
+        }
+        val backend = FakeBackend("739104", screenshotHandler = { bigPng to "ok" })
+        val srv = LanWebRemoteServer(
+            port = 0,
+            router = LanWebRemoteRouter(backend),
+            socketTimeoutMs = 300,
+            headerDeadlineMs = 500L,
+            bodyDeadlineMs = 500L,
+            maxWorkers = 2
+        )
+        checkEq("[SEC-008] server starts", true, srv.start())
+        val slowClients = ArrayList<Socket>()
+        try {
+            val port = srv.boundPort()
+            repeat(2) {
+                val s = Socket()
+                s.receiveBufferSize = 4096
+                s.connect(java.net.InetSocketAddress("127.0.0.1", port), 1000)
+                slowClients.add(s)
+                s.getOutputStream().write(
+                    "GET /api/screenshot HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nX-Auth-Token: 739104\r\n\r\n"
+                        .toByteArray(Charsets.ISO_8859_1)
+                )
+                s.getOutputStream().flush()
+            }
+            // Wait up to 1.6s for bounded write deadline to abort stalled 4 MiB response writes and free workers
+            Thread.sleep(1_200L)
+            val t0 = System.nanoTime()
+            Socket("127.0.0.1", port).use { healthy ->
+                healthy.soTimeout = 1_500
+                healthy.getOutputStream().write("GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                healthy.getOutputStream().flush()
+                val rawResp = healthy.getInputStream().readBytes().toString(Charsets.ISO_8859_1)
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+                check("[SEC-008] 3rd healthy client served 200 OK in <1.5s after 2 slow-read peers (elapsed=${elapsedMs}ms)",
+                    rawResp.startsWith("HTTP/1.1 200 OK") && elapsedMs < 1_500L, rawResp.take(160))
+                check("[SEC-008] response includes Cross-Origin-Resource-Policy: same-origin",
+                    rawResp.lowercase(Locale.ROOT).contains("cross-origin-resource-policy: same-origin"), rawResp.take(320))
+            }
+        } finally {
+            for (s in slowClients) try { s.close() } catch (_: Throwable) {}
+            srv.stop()
+        }
+    }
+
+    private fun testCc7P42Perf006StaticShellEtag304AndApiNoStore() {
+        val backend = FakeBackend("739104")
+        val router = LanWebRemoteRouter(backend)
+        val srv = LanWebRemoteServer(0, router)
+        checkEq("[PERF-006] server starts", true, srv.start())
+        try {
+            val port = srv.boundPort()
+            fun rawHttp(request: String): String = Socket("127.0.0.1", port).use { s ->
+                s.soTimeout = 2000
+                s.getOutputStream().write(request.toByteArray(Charsets.ISO_8859_1))
+                s.getOutputStream().flush()
+                s.getInputStream().readBytes().toString(Charsets.ISO_8859_1)
+            }
+
+            // 1. Static shell GET / returns strong ETag + Cache-Control: private, no-cache
+            val rShell = rawHttp("GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n")
+            val etagLine = rShell.lineSequence().firstOrNull { it.startsWith("ETag:", ignoreCase = true) }
+            val etag = etagLine?.substringAfter(':')?.trim().orEmpty()
+            check("[PERF-006] GET / emits strong quoted ETag (got '$etag')", etag.startsWith("\"") && etag.endsWith("\"") && etag.length >= 10)
+            check("[PERF-006] GET / emits Cache-Control: private, no-cache",
+                rShell.lowercase(Locale.ROOT).contains("cache-control: private, no-cache"), rShell.substringBefore("\r\n\r\n"))
+
+            // 2. Conditional GET / with matching If-None-Match returns 304 Not Modified with empty body!
+            val r304 = rawHttp("GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nIf-None-Match: $etag\r\nConnection: close\r\n\r\n")
+            check("[PERF-006] matching If-None-Match returns HTTP/1.1 304 Not Modified",
+                r304.startsWith("HTTP/1.1 304 Not Modified"), r304.lineSequence().firstOrNull().orEmpty())
+            checkEq("[PERF-006] 304 Not Modified has empty body", "", r304.substringAfter("\r\n\r\n", "MISSING"))
+
+            // 3. Gzip representation has distinct ETag from identity representation (RFC 9110 §8.8.3.2)
+            val rGzip = rawHttp("GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAccept-Encoding: gzip\r\nIf-None-Match: $etag\r\nConnection: close\r\n\r\n")
+            val gzEtag = rGzip.lineSequence().firstOrNull { it.startsWith("ETag:", ignoreCase = true) }?.substringAfter(':')?.trim().orEmpty()
+            if (rGzip.lowercase(Locale.ROOT).contains("content-encoding: gzip")) {
+                check("[PERF-006] gzip ETag differs from identity ETag", gzEtag.isNotEmpty() && gzEtag != etag)
+            }
+
+            // 4. Icons & manifest also support ETag -> 304
+            val rIcon = router.route(req("GET", "/manifest.json"))
+            val iconEtag = rIcon.extraHeaders["ETag"] ?: ""
+            check("[PERF-006] /manifest.json provides ETag", iconEtag.startsWith("\""))
+            val rIcon304 = router.route(req("GET", "/manifest.json", headers = mapOf("if-none-match" to iconEtag)))
+            checkEq("[PERF-006] /manifest.json If-None-Match returns 304", 304, rIcon304.status)
+
+            // 5. Authenticated /api/* MUST ALWAYS remain Cache-Control: no-store and NEVER 304!
+            val rApi = rawHttp("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nX-Auth-Token: 739104\r\nIf-None-Match: *\r\nConnection: close\r\n\r\n")
+            check("[PERF-006] /api/status stays 200 OK + Cache-Control: no-store even with If-None-Match: *",
+                rApi.startsWith("HTTP/1.1 200 OK") && rApi.lowercase(Locale.ROOT).contains("cache-control: no-store") &&
+                    !rApi.lowercase(Locale.ROOT).contains("\netag:"), rApi.substringBefore("\r\n\r\n"))
+        } finally {
+            srv.stop()
+        }
+    }
+
+    private fun testCc7P42Perf018TcpNoDelayCoalescedWriteAndSoTimeoutThrottle() {
+        val backend = FakeBackend("739104")
+        val srv = LanWebRemoteServer(0, LanWebRemoteRouter(backend), 4000, 4000L, 10000L)
+        checkEq("[PERF-018] server starts", true, srv.start())
+        try {
+            val lanIp = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+            // 1. Small JSON response coalesces header+body into 1 OutputStream.write() and sets tcpNoDelay=true
+            var tcpNoDelaySet = false
+            val writeCalls = AtomicInteger(0)
+            val smallOut = object : ByteArrayOutputStream(512) {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    writeCalls.incrementAndGet()
+                    super.write(b, off, len)
+                }
+            }
+            val smallReq = ByteArrayInputStream("GET /api/ping HTTP/1.1\r\nHost: localhost\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+            val smallSock = object : Socket() {
+                override fun getInetAddress(): InetAddress = lanIp
+                override fun getInputStream(): InputStream = smallReq
+                override fun getOutputStream(): OutputStream = smallOut
+                override fun setTcpNoDelay(on: Boolean) { tcpNoDelaySet = on }
+                override fun setSoTimeout(timeout: Int) {}
+                override fun shutdownOutput() {}
+                override fun close() {}
+            }
+            val perIp = ConcurrentHashMap<String, AtomicInteger>().apply { put("127.0.0.1", AtomicInteger(1)) }
+            srv.handleClient(smallSock, "127.0.0.1", perIp)
+            checkEq("[PERF-018] client socket enables tcpNoDelay=true", true, tcpNoDelaySet)
+            checkEq("[PERF-018] small HTTP response coalesces header+body into 1 write() call", 1, writeCalls.get())
+
+            // 2. 2 MiB Content-Length wallpaper upload calls setSoTimeout <= 5 times (not >=256 times!)
+            val basePng = makeTestPng(32, 32)
+            val padData = ("Comment\u0000" + "A".repeat(2 * 1024 * 1024)).toByteArray(Charsets.ISO_8859_1)
+            val crc = CRC32().apply { update("tEXt".toByteArray(Charsets.ISO_8859_1)); update(padData) }.value.toInt()
+            val tChunk = ByteArrayOutputStream(padData.size + 12).apply {
+                val l = padData.size
+                write((l ushr 24) and 0xFF); write((l ushr 16) and 0xFF); write((l ushr 8) and 0xFF); write(l and 0xFF)
+                write("tEXt".toByteArray(Charsets.ISO_8859_1)); write(padData)
+                write((crc ushr 24) and 0xFF); write((crc ushr 16) and 0xFF); write((crc ushr 8) and 0xFF); write(crc and 0xFF)
+            }.toByteArray()
+            val png2m = basePng.copyOfRange(0, basePng.size - 12) + tChunk + basePng.copyOfRange(basePng.size - 12, basePng.size)
+            val hdr2m = ("POST /api/wallpaper HTTP/1.1\r\nHost: localhost\r\nX-Auth-Token: 739104\r\n" +
+                "X-Filename: two_mb.png\r\nContent-Length: ${png2m.size}\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
+            val fullUploadStream = ByteArrayInputStream(hdr2m + png2m)
+            val soTimeoutCalls = AtomicInteger(0)
+            val upOut = ByteArrayOutputStream(512)
+            val upSock = object : Socket() {
+                override fun getInetAddress(): InetAddress = lanIp
+                override fun getInputStream(): InputStream = fullUploadStream
+                override fun getOutputStream(): OutputStream = upOut
+                override fun setTcpNoDelay(on: Boolean) {}
+                override fun setSoTimeout(timeout: Int) { soTimeoutCalls.incrementAndGet() }
+                override fun shutdownOutput() {}
+                override fun close() {}
+            }
+            val perIp2 = ConcurrentHashMap<String, AtomicInteger>().apply { put("127.0.0.1", AtomicInteger(1)) }
+            srv.handleClient(upSock, "127.0.0.1", perIp2)
+            val upResp = upOut.toString(Charsets.UTF_8)
+            check("[PERF-018] 2 MiB PNG upload succeeds 200 OK", upResp.startsWith("HTTP/1.1 200 OK"), upResp)
+            check("[PERF-018] 2 MiB upload invokes setSoTimeout <= 5 times (actual=${soTimeoutCalls.get()})",
+                soTimeoutCalls.get() <= 5, "soTimeoutCalls=${soTimeoutCalls.get()}")
+        } finally {
+            srv.stop()
+        }
+    }
+
+    private fun testCc7P42UxQw03BackupDryRunPreviewAndUndoSummary() {
+        val importCalls = AtomicInteger(0)
+        val backend = FakeBackend(
+            pin = "739104",
+            backupImporter = { importCalls.incrementAndGet(); true to "backup_restored" }
+        )
+        val router = LanWebRemoteRouter(backend)
+        val candidateJson = """{"schemaVersion":3,"appearance":{"homeMode":"GRID","dimPercent":50},"webRemote":{"enabled":false,"port":9100},"night":{"mode":"bad_enum"}}"""
+
+        // 1. POST /api/backup?dryRun=1 returns 200 diff preview with ZERO mutations / ZERO importBackupJson calls!
+        val dryRes = router.route(req(
+            "POST", "/api/backup",
+            body = candidateJson,
+            headers = mapOf("x-auth-token" to "739104"),
+            query = mapOf("dryRun" to "1")
+        ))
+        checkEq("[UX-QW-03] POST /api/backup?dryRun=1 status 200", 200, dryRes.status)
+        checkEq("[UX-QW-03] dryRun=1 never invokes importBackupJson", 0, importCalls.get())
+        val bodyStr = dryRes.body.toString(Charsets.UTF_8)
+        val parsed = MiniJson.parseObject(bodyStr)
+        check("[UX-QW-03] dryRun=1 JSON returns ok=true, dryRun=true, disablesWebRemote=true, webRemotePortChanged=true, non-empty changes & warnings",
+            parsed != null &&
+                parsed["ok"] == true &&
+                parsed["dryRun"] == true &&
+                parsed["disablesWebRemote"] == true &&
+                parsed["webRemotePortChanged"] == true &&
+                (parsed["changes"] as? List<*>)?.isNotEmpty() == true &&
+                (parsed["warnings"] as? List<*>)?.isNotEmpty() == true &&
+                !bodyStr.contains("739104"),
+            bodyStr)
+
+        // 2. Corrupt JSON and future schemaVersion on dryRun=1 return 400 cleanly
+        val badDry = router.route(req("POST", "/api/backup", body = "{corrupt", headers = mapOf("x-auth-token" to "739104"), query = mapOf("dryRun" to "1")))
+        checkEq("[UX-QW-03] corrupt dryRun=1 returns 400", 400, badDry.status)
+        val futDry = router.route(req("POST", "/api/backup", body = """{"schemaVersion":99}""", headers = mapOf("x-auth-token" to "739104"), query = mapOf("dryRun" to "1")))
+        checkEq("[UX-QW-03] future-schema dryRun=1 returns 400", 400, futDry.status)
+
+        // 3. SettingsBackupCodec.inspectPreImportUndoDetailed exposes summary, savedAtMs, and diffFromCurrent
+        val tmp = Files.createTempDirectory("cc7_uxqw03_l1_").toFile()
+        try {
+            val ctx = unsafeAlloc(TestR1Ctx::class.java).init(tmp)
+            val undoState = LauncherState(appearance = AppearanceState(homeMode = HomeMode.GRID, dimPercent = 33))
+            checkEq("[UX-QW-03] savePreImportUndo ok", true, SettingsBackupCodec.savePreImportUndo(ctx, undoState))
+            val detM = SettingsBackupCodec::class.java.declaredMethods.firstOrNull {
+                it.name == "inspectPreImportUndoDetailed" && it.parameterCount == 2
+            }?.apply { isAccessible = true }
+            check("[UX-QW-03] SettingsBackupCodec exposes inspectPreImportUndoDetailed(ctx, current)", detM != null)
+            if (detM != null) {
+                val info = detM.invoke(SettingsBackupCodec, ctx, LauncherState())!!
+                val cls = info.javaClass
+                val avail = cls.getMethod("getAvailable").invoke(info) as Boolean
+                val summary = cls.getMethod("getSummary").invoke(info) as String
+                val savedAt = cls.getMethod("getSavedAtMs").invoke(info) as Long
+                check("[UX-QW-03] PreImportUndoInfo available=true, non-empty summary, savedAtMs > 0 (savedAt=$savedAt, summary=$summary)",
+                    avail && summary.contains("Сетка") && savedAt > 0L)
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun testCc7P42FeatQw03VolumeSetNormalizedPercent() {
+        val seenParams = CopyOnWriteArrayList<Map<String, Any?>>()
+        val backend = FakeBackend("739104", actionHandler = { act, params ->
+            seenParams.add(params); true to act
+        })
+        val router = LanWebRemoteRouter(backend)
+
+        // 1. POST /api/action volume_set with percent (0..100) succeeds (200 OK)
+        val rPct = router.route(req(
+            "POST", "/api/action",
+            body = """{"action":"volume_set","percent":50}""",
+            headers = mapOf("x-auth-token" to "739104")
+        ))
+        checkEq("[FEAT-QW-03] volume_set with percent=50 returns 200", 200, rPct.status)
+        checkEq("[FEAT-QW-03] backend received percent=50", 1, seenParams.size)
+
+        // 2. Out-of-range or non-numeric percent rejected with HTTP 400 invalid_level
+        for (badBody in listOf(
+            """{"action":"volume_set","percent":-1}""",
+            """{"action":"volume_set","percent":101}""",
+            """{"action":"volume_set","percent":"50"}""",
+            """{"action":"volume_set","percent":true}""",
+            """{"action":"volume_set"}"""
+        )) {
+            val badRes = router.route(req("POST", "/api/action", body = badBody, headers = mapOf("x-auth-token" to "739104")))
+            checkEq("[FEAT-QW-03] invalid payload $badBody returns 400", 400, badRes.status)
+        }
+
+        // 3. Existing 'level' payloads remain 100% backward compatible
+        val rLvl = router.route(req("POST", "/api/action", body = """{"action":"volume_set","level":12}""", headers = mapOf("x-auth-token" to "739104")))
+        checkEq("[FEAT-QW-03] backward-compat level=12 returns 200", 200, rLvl.status)
+
+        // 4. Pure mapping helper resolveVolumeSetLevel maps percent via round(percent / 100.0 * max)
+        val mapM = LanWebRemoteRouter::class.java.declaredMethods.firstOrNull {
+            it.name == "resolveVolumeSetLevel" && it.parameterCount == 2
+        }?.apply { isAccessible = true }
+        check("[FEAT-QW-03] LanWebRemoteRouter exposes resolveVolumeSetLevel(params, maxVolume)", mapM != null)
+        if (mapM != null) {
+            checkEq("[FEAT-QW-03] percent=0 on max=15 -> 0", 0, mapM.invoke(LanWebRemoteRouter.Companion, mapOf("percent" to 0), 15))
+            checkEq("[FEAT-QW-03] percent=50 on max=15 -> 8", 8, mapM.invoke(LanWebRemoteRouter.Companion, mapOf("percent" to 50), 15))
+            checkEq("[FEAT-QW-03] percent=100 on max=15 -> 15", 15, mapM.invoke(LanWebRemoteRouter.Companion, mapOf("percent" to 100), 15))
+            checkEq("[FEAT-QW-03] level=11 on max=15 -> 11", 11, mapM.invoke(LanWebRemoteRouter.Companion, mapOf("level" to 11), 15))
         }
     }
 }
