@@ -808,13 +808,23 @@ object LauncherStoreTest {
                 targetStore.updateAppearance { deviceFallback.appearance }
                 targetStore.updateFeatures { deviceFallback.features }
                 val appliesBefore = targetSp.applyCount
+                val liveBootId = SettingsBackupCodec.bootIdProvider()
+                val expectedApplied = expectedDecoded.copy(
+                    features = expectedDecoded.features.copy(
+                        bootAutoLaunch = com.will.ambienthome.model.BackupSchemaCodec.resolveRestoredBootConfig(
+                            expectedDecoded.features.bootAutoLaunch,
+                            deviceFallback.features.bootAutoLaunch,
+                            liveBootId
+                        )
+                    )
+                )
                 val applied = SettingsBackupCodec.applyImportedState(targetStore, decoded)
                 val appliesDelta = targetSp.applyCount - appliesBefore
                 val targetReloaded = LauncherStore(targetSp, legacySp = null).readState()
-                if (appliesDelta != 1 || applied != expectedDecoded || targetReloaded != expectedDecoded) {
+                if (appliesDelta != 1 || applied != expectedApplied || targetReloaded != expectedApplied) {
                     applyAllExact = false
                     if (firstFailureDetail.isEmpty()) {
-                        firstFailureDetail = "round=$round applyImportedState mismatch: appliesDelta=$appliesDelta\n  expected=$expectedDecoded\n  applied =$applied\n  reloaded=$targetReloaded"
+                        firstFailureDetail = "round=$round applyImportedState mismatch: appliesDelta=$appliesDelta\n  expected=$expectedApplied\n  applied =$applied\n  reloaded=$targetReloaded"
                     }
                 }
             }
