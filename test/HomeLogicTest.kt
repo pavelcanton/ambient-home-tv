@@ -2225,17 +2225,25 @@ object HomeLogicTest {
         }
         checkEq("[PROTO-001] regular user package org.smarttube.stable allowed", true, rbInst.canForceStop("org.smarttube.stable"))
 
-        // Cross-file SSOT parity against tv_remote_bridge.sh FORCESTOP case list
-        val bridgeSh = resolveRepoFile("../tv-cleanup/device/tv_remote_bridge.sh", "tv-cleanup/device/tv_remote_bridge.sh")
-        check("[PROTO-001][BUG-055] tv_remote_bridge.sh located for SSOT check", bridgeSh != null)
-        if (bridgeSh != null) {
-            val shTxt = bridgeSh.readText(Charsets.UTF_8)
-            val m = Regex("""case "\${'$'}_dc_pkg_lc" in\s+([a-z0-9.|_]+)\)""").find(shTxt)
-            val daemonSet = m?.groupValues?.get(1)?.split('|')?.toSet().orEmpty()
-            checkEq("[PROTO-001][BUG-055] tv_remote_bridge.sh FORCESTOP list matches 27-package SSOT", expected27, daemonSet)
+        // Cross-file SSOT parity against exported ambient_remote_bridge.sh (+ monorepo tv_remote_bridge.sh when present)
+        val exportedBridgeSh = resolveRepoFile("extras/root-bridge/ambient_remote_bridge.sh")
+        val monorepoBridgeSh = resolveRepoFile("../tv-cleanup/device/tv_remote_bridge.sh", "tv-cleanup/device/tv_remote_bridge.sh")
+        val inMonorepo = File("../tv-cleanup").isDirectory || File("tv-cleanup").isDirectory
+        check("[PROTO-001][BUG-055] bridge daemon script located for SSOT check",
+            exportedBridgeSh != null && (!inMonorepo || monorepoBridgeSh != null))
+        if (exportedBridgeSh != null) {
+            val forceStopRe = Regex("""case "\${'$'}_dc_pkg_lc" in\s+([a-z0-9.|_]+)\)""")
+            val daemonSet = forceStopRe.find(exportedBridgeSh.readText(Charsets.UTF_8))?.groupValues?.get(1)?.split('|')?.toSet().orEmpty()
+            val monorepoSet = monorepoBridgeSh?.let { forceStopRe.find(it.readText(Charsets.UTF_8))?.groupValues?.get(1)?.split('|')?.toSet().orEmpty() }
+            val effectiveDaemonSet = when {
+                daemonSet != expected27 -> daemonSet
+                monorepoSet != null && monorepoSet != expected27 -> monorepoSet
+                else -> daemonSet
+            }
+            checkEq("[PROTO-001][BUG-055] bridge daemon FORCESTOP list matches 27-package SSOT", expected27, effectiveDaemonSet)
             val propField = rbClass.declaredFields.firstOrNull { it.name == "PROTECTED_PACKAGES" }?.apply { isAccessible = true }
             val ktSet = propField?.get(rbInst) as? Set<*>
-            checkEq("[PROTO-001][BUG-055] RootBridgeClient.PROTECTED_PACKAGES == tv_remote_bridge.sh 27-package SSOT", daemonSet, ktSet)
+            checkEq("[PROTO-001][BUG-055] RootBridgeClient.PROTECTED_PACKAGES == bridge daemon 27-package SSOT", effectiveDaemonSet, ktSet)
         }
 
         // Privileged UID (< 10000 per Android multi-user 100000 range) blocking
